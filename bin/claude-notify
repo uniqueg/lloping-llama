@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+# Send a push notification via ntfy: claude-notify "<message>"
+#
+# Without arguments, reads a Claude Code Notification hook event from stdin
+# and sends its `message` (the plugin's hook on permission prompts). The ntfy
+# URL (and optional access token) come from ~/.config/claude-notify/config
+# (override: CLAUDE_NOTIFY_CONFIG), which Claude may not read:
+#
+#   NTFY_URL=https://ntfy.sh/<long random topic>
+#   NTFY_TOKEN=tk_...        (optional)
+#
+# Without a config, a hook call does nothing (opt-in) and a call with a
+# message fails. Keep messages free of content (no repository names for
+# client work, no code): they pass through the ntfy server.
+
+set -uo pipefail
+
+config=${CLAUDE_NOTIFY_CONFIG:-$HOME/.config/claude-notify/config}
+url="" token=""
+if [[ -r $config ]]; then
+    # Plain KEY=value lines; surrounding quotes, CR and a missing final
+    # newline are tolerated
+    while IFS='=' read -r key value || [[ -n $key ]]; do
+        value=${value%$'\r'}
+        value=${value#[\"\']}
+        value=${value%[\"\']}
+        case $key in
+            NTFY_URL) url=$value ;;
+            NTFY_TOKEN) token=$value ;;
+        esac
+    done <"$config"
+fi
+if [[ -z $url ]]; then
+    # Hook call without a config: not set up, nothing to do
+    [[ $# -eq 0 ]] && exit 0
+    echo "claude-notify: NTFY_URL not set in $config" >&2
+    exit 1
+fi
+
+if [[ $# -gt 0 ]]; then
+    message=$*
+else
+    message=$(jq -r '.message // "Claude needs your attention"' 2>/dev/null) ||
+        message="Claude needs your attention"
+fi
+# The profile: $PERSONA if set, else the suffix of CLAUDE_CONFIG_DIR
+# (~/.claude-<profile>), else none
+profile=${PERSONA:-}
+if [[ -z $profile && ${CLAUDE_CONFIG_DIR:-} == */.claude-* ]]; then
+    profile=${CLAUDE_CONFIG_DIR##*/.claude-}
+fi
+title="Claude${profile:+ ($profile)}"
+
+# The body goes through stdin: curl would read a message starting with @ as
+# a file name
+# The token goes in a curl config on a file descriptor, not in argv,
+# where other users could read it
+printf '%s' "${message:0:200}" | curl -fsS --max-time 10 -o /dev/null \
+    -K <(printf 'header = "Title: %s"\n' "$title"
+         [[ -z $token ]] || printf 'header = "Authorization: Bearer %s"\n' "$token") \
+    --data-binary @- "$url"

@@ -25,6 +25,10 @@ Or in two steps, which also works in older versions:
 
 Then restart Claude Code. Updates: `/plugin marketplace update lloping-llama`.
 
+The plugin's hooks need `bash` and `jq`: without jq, the `.env` guard blocks every file tool
+call (and says so). The push checks need `xargs` too and want `semgrep` (and `ast-grep` in repositories with
+an `sgconfig.yml`); without them they only warn.
+
 ### Status line
 
 Plugins can't set the status line, so add it to your `~/.claude/settings.json` yourself (needs
@@ -41,11 +45,13 @@ Plugins can't set the status line, so add it to your `~/.claude/settings.json` y
 agents/           adversarial-reviewer, quality-reviewer, contract-reviewer
 skills/           align-repo, message-drafts
 hooks/            slack_send_guard.py (blocks Slack sends the people file doesn't allow),
-                  profile-gate (applies the repository profiles to gh and git commands)
+                  profile-gate (applies the repository profiles to gh and git commands),
+                  pre-push-checks.sh (semgrep and ast-grep before git push), deny-env-files.sh
+                  (no file tools on .env files); a Notification hook runs bin/claude-notify
 workflows/        Workflow tool scripts (none yet)
 output-styles/    Terse: short replies, context only for decisions, minimal to-dos
-bin/              claude-statusline, agent-sweep, agent-ledger (on the Bash tool's PATH while the
-                  plugin is enabled)
+bin/              claude-statusline, agent-sweep, agent-ledger, claude-notify (on the Bash tool's PATH
+                  while the plugin is enabled)
 sweeper/          Python package of agent-sweep and agent-ledger, with its tests
 rules/            global.md: generic global rules to import
 templates/        overlay/: the structure of your private overlay, with fill-in instructions;

@@ -16,7 +16,12 @@ docs page "Messages".
 Hook          Files                               Docs
 ------------  ----------------------------------  ---------------------
 profile-gate  profile-gate, profile_gate.py       docs/profile-gate.md
+pre-push      pre-push-checks.sh                  docs/reference.md#hooks
+deny-env      deny-env-files.sh                   docs/reference.md#hooks
+notify        ../bin/claude-notify                docs/reference.md#bin
 ```
+
+The shell hooks are tested in `tests/smoke.sh`.
 
 Every hook script is checked in CI (shell scripts with shellcheck; Python scripts with ruff,
 mypy and pytest at 100% coverage, `tests/`) and gets a full review (adversarial and quality
