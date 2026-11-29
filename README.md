@@ -43,12 +43,13 @@ Plugins can't set the status line, so add it to your `~/.claude/settings.json` y
 ```text
 .claude-plugin/   plugin.json and marketplace.json
 agents/           adversarial-reviewer, quality-reviewer, contract-reviewer
-skills/           align-repo, message-drafts
+skills/           align-repo, architect, code-reviewer, implement-issue, message-drafts,
+                  software-engineer
 hooks/            slack_send_guard.py (blocks Slack sends the people file doesn't allow),
                   profile-gate (applies the repository profiles to gh and git commands),
                   pre-push-checks.sh (semgrep and ast-grep before git push), deny-env-files.sh
                   (no file tools on .env files); a Notification hook runs bin/claude-notify
-workflows/        Workflow tool scripts (none yet)
+workflows/        Workflow tool scripts: pre-release-review
 output-styles/    Terse: short replies, context only for decisions, minimal to-dos
 bin/              claude-statusline, agent-sweep, agent-ledger, claude-notify (on the Bash tool's PATH
                   while the plugin is enabled)
