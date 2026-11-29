@@ -20,17 +20,18 @@ repository's profile add to them.
 2. **Size:** the PR must close the whole issue. If the issue is too big for one clean, small or
    moderate PR, don't start: propose child issues (and a parent issue that lists them) instead.
 3. **Branch:** work on a feature branch, never on the default branch, in a clone or worktree as
-   your rules say; name it `issue-<n>-<slug>`. Note the base:
-   `BASE=origin/$(gh repo view <owner>/<repo> --json defaultBranchRef -q .defaultBranchRef.name)`
-   (or the repository's integration branch, e.g. `origin/dev`, where PRs target it).
+   your rules say; name it `issue-<n>-<slug>`. Note the base ref for later steps (shell variables
+   don't survive between tool calls): `origin/<default branch>`, from
+   `gh repo view <owner>/<repo> --json defaultBranchRef -q .defaultBranchRef.name`, or the
+   repository's integration branch (e.g. `origin/dev`) where PRs target it.
 4. **Implement** following the `software-engineer` skill: test first, the smallest change, the
    docs the change affects, and the project's **existing** tests, linters, type checks and build
    green.
 5. **Commit** in small logical steps, with Conventional Commit subjects of at most 50 characters;
    reference the issue (`Refs #<n>`) in the body.
-6. **Review and push** as in steps 6–7 of the coding workflow (the reviewer agents before the
-   first push of code changes). Push with a standalone command, not chained with `&&`:
-   `git push -u origin HEAD`. Where the repository's profile gives you no push rights, fork first
+6. **Review and push** as the coding workflow's review and push steps say (the reviewer agents on
+   `git diff <base>...HEAD` before the first push of code changes). Push with a standalone command,
+   not chained with `&&`: `git push -u origin HEAD`. Where the repository's profile gives you no push rights, fork first
    (`gh repo fork --remote`) and push to the fork. Never push to the default branch, never
    force-push.
 7. **Draft PR,** with `--draft` as the first flag:
@@ -38,11 +39,12 @@ repository's profile add to them.
    `<title>` is a Conventional Commit subject of at most 50 characters. The body (in a file under
    `$TMPDIR` or the session scratchpad): `Closes #<n>`, summary, verification (commands and
    results), declined review findings, open questions.
-8. **CI and automated reviews:** follow steps 8–9 of the coding workflow, including marking the PR
-   ready as soon as all its conditions hold.
+8. **CI and automated reviews:** follow the coding workflow's CI and ready steps: watch CI and fix
+   failures (at most 3 iterations), mark the PR ready as soon as all its conditions hold, then
+   handle the automated reviewers' threads.
 9. **Merge or report,** as the repository's profile allows (the profile-gate hook enforces it). When
-   you don't merge, run `python3 ${CLAUDE_SKILL_DIR}/scripts/codeowners.py "$BASE"` in the
-   repository and report:
+   you don't merge, run `python3 ${CLAUDE_SKILL_DIR}/scripts/codeowners.py <base>` in the
+   repository, with the base ref from step 3 written out, and report:
    - the PR URL and whether it is a **draft**, **ready** or **merged**, and why if it is still a
      draft, with its merge gate
    - fixes made for automated reviewers, and findings you declined, with reasons

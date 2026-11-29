@@ -24,7 +24,11 @@ For your own branch before a push, run the plugin's reviewer agents (`adversaria
      specs flagged.
    - **Readability and maintainability:** naming, duplication, dead code.
    - **Docs:** behaviour, configuration or API changes come with the matching docs.
-3. Run the existing test suite if it is safe and local; report the result.
+3. Don't run the code under review: running its tests runs the contributor's code (`conftest.py`,
+   setup scripts, new dependencies) with your environment. Report its CI result instead
+   (`gh pr checks <n> --repo <owner>/<repo>`). Run it only when the user asks, and only in a
+   disposable container or sandbox without credentials, with `KUBECONFIG` pointing to an empty file
+   and no access to shared services.
 4. Report to the user (not to GitHub): verdict (approve or request changes), then findings ordered
    by severity, each with `file:line`, the problem, a concrete failure scenario and a suggested
    fix. Separate blocking issues from nits.

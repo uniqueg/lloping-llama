@@ -29,13 +29,13 @@ Skill              Call                                          Overlay files
 align-repo         /lloping-llama:align-repo <owner/repo>        profiles.yaml,
                                                                  orgs/<org>/repo-policy.md,
                                                                  me/machine.md
-architect          /lloping-llama:architect                      none
+architect          /lloping-llama:architect <topic>              none
 code-reviewer      /lloping-llama:code-reviewer <PR or branch>   none
 implement-issue    /lloping-llama:implement-issue <issue>        profiles.yaml (via the profile
                                                                  gate)
 message-drafts     /lloping-llama:message-drafts <to> <about>    me/people.md; writes
                                                                  todos/drafts.md
-software-engineer  /lloping-llama:software-engineer              none
+software-engineer  /lloping-llama:software-engineer <change>     none
 ```
 
 `architect` designs cloud, zero-trust and standards-based architectures and writes ADRs.
@@ -182,7 +182,9 @@ the changes since `since`), four reviewers check security, function, best practi
 parts work together, an adversarial verifier tries to refute each high and medium finding, and a
 last agent writes a ranked Markdown report with a release recommendation. `repo` is the absolute
 path of a clean checkout of the candidate; `context` is free text such as the version and the API
-standard it implements. All agents work read-only and post nothing. If the Workflow tool doesn't
+standard it implements. The agents don't change the repository and post nothing; the functional
+reviewer runs the checks and the app locally, with scratch data in a directory next to the
+checkout. Findings the verifier downgrades to low are listed with the low ones. If the Workflow tool doesn't
 find it by name, read `workflows/pre-release-review.js` and pass its text inline as `script` (see
 [Gotchas](gotchas.md)).
 

@@ -25,7 +25,8 @@ bin/<name>                executables, on the Bash tool's PATH while the plugin 
 sweeper/                  Python package behind bin/agent-sweep and bin/agent-ledger, with tests
 rules/                    global rules users import (not loaded by the plugin)
 templates/                files users copy (not loaded by the plugin)
-tests/                    smoke tests, the shell lint script and the hook tests (not loaded)
+tests/                    smoke tests, the shell lint script, and the tests of the Python hooks
+                          and skill scripts (not loaded)
 ```
 
 Only plugin components go into `agents/` and `bin/`: every Markdown file in `agents/` is loaded as
@@ -52,7 +53,7 @@ cd sweeper && python3 -m venv .venv && .venv/bin/pip install -e '.[test]' && .ve
   && .venv/bin/ruff format --check . && .venv/bin/mypy && .venv/bin/pytest; cd ..
 # Docs
 python3 -m venv .venv && .venv/bin/pip install '.[docs]' && .venv/bin/mkdocs build --strict
-# Python hooks: lint, format, types, tests with 100% coverage
+# Python hooks and skill scripts: lint, format, types, tests with 100% coverage
 .venv/bin/pip install '.[test]'
 .venv/bin/ruff check . && .venv/bin/ruff format --check . && .venv/bin/mypy && .venv/bin/pytest
 ```

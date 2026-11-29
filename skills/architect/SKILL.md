@@ -1,6 +1,7 @@
 ---
 name: architect
 description: Cloud, zero-trust and standards architecture work - Kubernetes/Helm/ArgoCD/Terraform/Istio/OPA designs, trusted research environment (TRE) reference architectures, API design against published standards (e.g. GA4GH, FHIR, OMOP), and architecture decision records (ADRs). Use when asked to design, compare or document an architecture, a deployment or an API, or to write an ADR.
+argument-hint: <what to design or decide>
 ---
 
 # Architect
