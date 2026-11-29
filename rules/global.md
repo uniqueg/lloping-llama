@@ -152,6 +152,7 @@ Tags and published releases can't be fixed afterwards (immutable releases, tag r
 
 ## Learnings and memory
 
-- Save learnings to memory as soon as they come up, not at the end of a session: workarounds for tool or environment failures, my corrections and preferences, and project state that is not in the repo (open PRs, decisions, next steps). Update existing memory files instead of adding duplicates.
+- No handover notes between sessions or agents. Session state (open PRs, to-dos, decisions, next steps) goes on my to-do board and the project's GitHub project boards; project information that is on neither goes into the project's context (committed, pushed, merged; my overlay names where); rules and behaviours are made permanent in the setup (generic ones in the kit's `rules/global.md`, personal ones in my overlay), not in memory or project files.
+- Save learnings to memory as soon as they come up, not at the end of a session: workarounds for tool or environment failures, and my corrections and preferences. Update existing memory files instead of adding duplicates.
 - Memory holds gotchas, corrections and pointers. When a learning suggests a change to my settings, skills or these rules, put it on my learnings list (my overlay names it) with a recommendation; I approve them in batches. Never turn a learning into a rule without my approval.
 - When I give you a general rule, or approve a learning, propose it as a pull request: generic rules to the kit's `rules/global.md`, rules that name my people, orgs, hosts or paths to my overlay. Rules must not stay only in memory.
