@@ -45,28 +45,35 @@ while IFS= read -r path; do
     is_env "$(basename -- "$(resolve "$path")")" && deny "$path"
 done <<<"$paths"
 
-# A glob whose last part matches a .env name, e.g. **/.env* or {a,.env};
-# brace alternatives are checked one by one
+# A glob whose last part can match a .env name, e.g. **/.env*, .env.prod,
+# .e* or {a,.env}: brace groups are expanded (all of them), then each
+# alternative is checked as a literal name and as a pattern. Patterns that
+# start with * or ? and don't name env are skipped (Grep skips hidden
+# files for them), so *.md stays allowed.
 glob=$(jq -r '.tool_input.glob // empty | strings' <<<"$input")
 if [[ -n $glob ]]; then
-    last=${glob##*/}
-    alternatives=$last
-    if [[ $last =~ ^(.*)\{([^{}]*)\}(.*)$ ]]; then
-        alternatives=""
-        IFS=',' read -ra parts <<<"${BASH_REMATCH[2]}"
-        for part in "${parts[@]}"; do
-            alternatives+="${BASH_REMATCH[1]}$part${BASH_REMATCH[3]}"$'\n'
-        done
-    fi
-    while IFS= read -r pattern; do
-        # Only patterns that name env (a bare * doesn't reach hidden files
-        # in Grep, which skips them)
-        [[ $pattern == *env* ]] || continue
-        for name in .env .env.local; do
+    queue=("${glob##*/}")
+    alternatives=()
+    while [[ ${#queue[@]} -gt 0 && ${#alternatives[@]} -lt 1000 ]]; do
+        p=${queue[0]}
+        queue=("${queue[@]:1}")
+        if [[ $p =~ ^([^{}]*)\{([^{}]*)\}(.*)$ ]]; then
+            IFS=',' read -ra parts <<<"${BASH_REMATCH[2]},"
+            for part in "${parts[@]}"; do
+                queue+=("${BASH_REMATCH[1]}$part${BASH_REMATCH[3]}")
+            done
+        else
+            alternatives+=("$p")
+        fi
+    done
+    for pattern in "${alternatives[@]}"; do
+        is_env "$pattern" && deny "$glob"
+        [[ $pattern == [*?]* && $pattern != *env* ]] && continue
+        for name in .env .env.local .env.production .env.development .env.test; do
             # shellcheck disable=SC2053 # $pattern is a glob on purpose
             [[ $name == $pattern ]] && deny "$glob"
         done
-    done <<<"$alternatives"
+    done
 fi
 
 exit 0

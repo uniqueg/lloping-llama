@@ -26,7 +26,7 @@ Or in two steps, which also works in older versions:
 Then restart Claude Code. Updates: `/plugin marketplace update lloping-llama`.
 
 The plugin's hooks need `bash` and `jq`: without jq, the `.env` guard blocks every file tool
-call (and says so). The push checks also want `semgrep` (and `ast-grep` in repositories with
+call (and says so). The push checks need `xargs` too and want `semgrep` (and `ast-grep` in repositories with
 an `sgconfig.yml`); without them they only warn.
 
 ### Status line

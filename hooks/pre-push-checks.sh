@@ -8,37 +8,69 @@
 #   to "" to disable), plus the repository's .semgrep.yml / .semgrep/ if
 #   present.
 # - ast-grep: runs only if the repository has an sgconfig.yml.
-# Missing tools and tool errors (e.g. no network for registry rules) are
-# reported as a warning, not a block.
+# Missing tools and semgrep errors (e.g. no network for registry rules) are
+# reported as a warning, not a block; any ast-grep failure blocks.
 
 set -uo pipefail
 
 input=$(cat)
+for tool in jq xargs; do
+    if ! command -v "$tool" >/dev/null 2>&1; then
+        echo "warning: pre-push checks need $tool; not checked" >&2
+        exit 0
+    fi
+done
 command=$(jq -r '.tool_input.command // empty' <<<"$input")
 cwd=$(jq -r '.cwd // empty' <<<"$input")
 
-# Find a `git push` in the command: in any part of a chain (&&, ||, ;, |),
-# after variable assignments, with git's global options (-C <dir>, -c
-# <key=value>, ...) and quoted arguments; a `cd <dir>` earlier in the chain
-# and -C change the directory, relative ones against the session's.
+# Find a `git push` in the command: in any part of a chain or group (&&,
+# ||, ;, |, &, ( ), { }), after keywords (then, do, else, !), variable
+# assignments and wrappers (command, env, time, nohup, sudo), with git's
+# global options (-C <dir>, -c <key=value>, ...) and quoted arguments. A
+# `cd <dir>` earlier in the chain and -C change the directory, relative
+# ones against the session's; a directory that needs the shell to expand
+# it ($VAR other than $HOME, $(...), `cd -`) leaves the directory as it was.
 at() {  # at <base> <dir>: <dir> resolved against <base>
-    local d=${2/#\~/$HOME}
-    [[ $d == /* ]] && printf '%s' "$d" || printf '%s' "$1/$d"
+    local d=$2
+    d=${d/#\~/$HOME}
+    d=${d/#\$\{HOME\}/$HOME}
+    d=${d/#\$HOME/$HOME}
+    if [[ $d == - || $d == *[\$\`]* ]]; then
+        printf '%s' "$1"
+    elif [[ $d == /* ]]; then
+        printf '%s' "$d"
+    else
+        printf '%s' "$1/$d"
+    fi
 }
 dir=${cwd:-$PWD}
 repo=""
 nl=$'\n'
-segments=${command//&&/$nl}
-segments=${segments//||/$nl}
-segments=${segments//;/$nl}
-segments=${segments//|/$nl}
+segments=$command
+for sep in '&&' '||' ';' '|' '&' '(' ')' '{' '}'; do
+    segments=${segments//"$sep"/$nl}
+done
+# Redirections end a word (git push>log)
+segments=${segments//>/ }
+segments=${segments//</ }
 while IFS= read -r segment && [[ -z $repo ]]; do
     tokens=()
     # xargs splits like a shell, quotes included; on bad quoting, skip
     mapfile -t tokens < <(xargs -n 1 printf '%s\n' <<<"$segment" 2>/dev/null)
     i=0
-    while [[ $i -lt ${#tokens[@]} && ${tokens[i]} =~ ^[A-Za-z_][A-Za-z0-9_]*= ]]; do
-        i=$((i + 1))
+    while [[ $i -lt ${#tokens[@]} ]]; do
+        case ${tokens[i]} in
+            then | do | else | ! | command | env | time | nohup | sudo) i=$((i + 1)) ;;
+            -*)
+                # Options of a wrapper (env -i, sudo -E)
+                if [[ $i -eq 0 ]]; then break; fi
+                i=$((i + 1))
+                ;;
+            *)
+                [[ ${tokens[i]} =~ ^[A-Za-z_][A-Za-z0-9_]*= ]] || break
+                i=$((i + 1))
+                ;;
+        esac
     done
     [[ $i -lt ${#tokens[@]} ]] || continue
     case ${tokens[i]##*/} in
@@ -128,5 +160,11 @@ if [[ $status -ne 0 ]]; then
     echo "Fix the findings (or justify ignoring them with an inline suppression), commit, and push again." >&2
     exit 2
 fi
-[[ -n $report ]] && echo "$report" >&2
+# A warning (e.g. semgrep not run) reaches Claude as context, not only on
+# stderr, which Claude Code doesn't show it for an allowed call
+if [[ -n $report ]]; then
+    echo "$report" >&2
+    jq -n --arg c "pre-push checks: $report" \
+        '{hookSpecificOutput: {hookEventName: "PreToolUse", additionalContext: $c}}'
+fi
 exit 0

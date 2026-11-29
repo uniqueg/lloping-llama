@@ -53,7 +53,9 @@ title="Claude${profile:+ ($profile)}"
 
 # The body goes through stdin: curl would read a message starting with @ as
 # a file name
+# The token goes in a curl config on a file descriptor, not in argv,
+# where other users could read it
 printf '%s' "${message:0:200}" | curl -fsS --max-time 10 -o /dev/null \
-    -H "Title: $title" \
-    ${token:+-H "Authorization: Bearer $token"} \
+    -K <(printf 'header = "Title: %s"\n' "$title"
+         [[ -z $token ]] || printf 'header = "Authorization: Bearer %s"\n' "$token") \
     --data-binary @- "$url"

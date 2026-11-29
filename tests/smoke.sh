@@ -154,6 +154,11 @@ check "deny-env allows .env.example" \
 check "deny-env blocks a *env glob" test "$(hook_rc '{"tool_input":{"glob":"*env"}}')" = 2
 check "deny-env blocks a brace glob" \
   test "$(hook_rc '{"tool_input":{"glob":"{.envrc,.env}"}}')" = 2
+for g in .env.production '.e*' '.*' '{.e,x}{nv,y}' '**/.env.staging'; do
+  check "deny-env blocks the glob $g" \
+    test "$(hook_rc "$(jq -n --arg g "$g" '{tool_input: {glob: $g}}')")" = 2
+done
+check "deny-env allows *.md" test "$(hook_rc '{"tool_input":{"glob":"**/*.md"}}')" = 0
 check "deny-env allows *.environment.ts" \
   test "$(hook_rc '{"tool_input":{"glob":"**/*.environment.ts"}}')" = 0
 mkdir -p "$work/no-jq"
@@ -209,21 +214,29 @@ rc=$?
 set -e
 check "pre-push passes without semgrep" test "$rc" = 0
 check "pre-push warns without semgrep" grep -q 'semgrep not installed' <<<"$out"
+mkdir -p "$repo/sub"
+mkdir -p "$repo/sub"
 for cmd in "git -C '$repo' push" "cd '$repo' && git push" "FOO=1 git -c core.x=y push" \
-  "git status; git push"; do
+  "git status; git push" "echo x | git push" "true || git push" "cd sub && git push" "(git push)" "{ git push; }" "if true; then git push; fi" \
+  "command git push" "git status & git push" "git push>log" "(cd sub && git push)"; do
   json=$(jq -n --arg c "$cmd" --arg d "$repo" '{tool_input: {command: $c}, cwd: $d}')
   check "pre-push catches: $cmd" test "$(push_rc "$json")" = 2
 done
-mkdir -p "$repo/sub"
 check "pre-push runs from the top level" \
   test "$(push_rc "{\"tool_input\":{\"command\":\"git push\"},\"cwd\":\"$repo/sub\"}")" = 2
 check "pre-push scans from the top level" grep -q "^$repo .* new.py$" "$work/semgrep.args"
+# shellcheck disable=SC2016 # commands for the hook, not this shell
+for cmd in 'git -C "$REPO" push' 'cd "$(git rev-parse --show-toplevel)" && git push' 'cd - && git push'; do
+  json=$(jq -n --arg c "$cmd" --arg d "$repo" '{tool_input: {command: $c}, cwd: $d}')
+  check "pre-push falls back to the directory for: $cmd" test "$(push_rc "$json")" = 2
+done
 check "pre-push blocks a -C it can't enter" \
   test "$(push_rc "{\"tool_input\":{\"command\":\"git -C $work/nowhere push\"},\"cwd\":\"$repo\"}")" = 2
 printf '#!/bin/sh\necho "registry unreachable"\nexit 2\n' >"$work/semgrep-bin/semgrep"
 check "pre-push warns on semgrep errors" \
   test "$(push_rc "{\"tool_input\":{\"command\":\"git push\"},\"cwd\":\"$repo\"}")" = 0
 check "pre-push says semgrep failed" grep -q 'semgrep failed (exit 2)' "$work/push.out"
+check "pre-push passes the warning to Claude" grep -q '"additionalContext"' "$work/push.out"
 git -C "$repo" checkout -q main
 check "pre-push passes without changed files" \
   test "$(push_rc "{\"tool_input\":{\"command\":\"git push\"},\"cwd\":\"$repo\"}")" = 0
@@ -238,8 +251,16 @@ check "notify message without config fails" \
 printf 'NTFY_URL=https://ntfy.example.invalid/topic\n' >"$work/notify.conf"
 mkdir -p "$work/curl-bin"
 # The stub records its arguments and the body it gets on stdin
-printf '#!/bin/sh\nprintf "%%s\\n" "$@" >"%s/curl.args"\ncat >"%s/curl.body"\n' "$work" "$work" \
-  >"$work/curl-bin/curl"
+cat >"$work/curl-bin/curl" <<EOF
+#!/bin/sh
+: >"$work/curl.args"
+while [ \$# -gt 0 ]; do
+  printf '%s\\n' "\$1" >>"$work/curl.args"
+  if [ "\$1" = -K ]; then sed -n 's/^header = "\\(.*\\)"\$/\\1/p' "\$2" >>"$work/curl.args"; fi
+  shift
+done
+cat >"$work/curl.body"
+EOF
 chmod +x "$work/curl-bin/curl"
 notify_run() {
   PATH="$work/curl-bin:$PATH" CLAUDE_NOTIFY_CONFIG="${conf:-$work/notify.conf}" \
@@ -266,6 +287,7 @@ conf=$work/notify2.conf notify_run hi
 check "notify reads quoted, CRLF and unterminated lines" \
   grep -qx 'https://ntfy.example.invalid/q' "$work/curl.args"
 check "notify sends the token" grep -qx 'Authorization: Bearer tk_test' "$work/curl.args"
+check "notify keeps the token out of argv" lacks 'Bearer tk_test' "$(grep -v '^Authorization' "$work/curl.args")"
 
 echo "$failures failure(s)"
 [[ $failures -eq 0 ]]
