@@ -74,4 +74,5 @@ nav:
   - Messages: messages.md
   - Agent sweeper: sweeper.md
   - Reference: reference.md
+  - Gotchas: gotchas.md
   - Contributing: contributing.md
