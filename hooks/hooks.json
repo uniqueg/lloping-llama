@@ -1,5 +1,5 @@
 {
-  "description": "Block Slack sends that the people file doesn't allow (lloping-llama message-drafts); profile-gate: applies the repository profiles of the overlay's profiles.yaml to gh and git commands (opt-in via LLOPING_LLAMA_PROFILES)",
+  "description": "Block Slack sends that the people file doesn't allow (lloping-llama message-drafts); profile-gate: applies the repository profiles of the overlay's profiles.yaml to gh and git commands (opt-in via LLOPING_LLAMA_PROFILES); pre-push-checks: semgrep and ast-grep before git push; deny-env-files: no file tools on .env files; claude-notify: a push notification on permission prompts (opt-in via its config file)",
   "hooks": {
     "PreToolUse": [
       {
@@ -19,6 +19,38 @@
             "type": "command",
             "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/profile-gate\"",
             "timeout": 60
+          }
+        ]
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/pre-push-checks.sh\"",
+            "timeout": 300
+          }
+        ]
+      },
+      {
+        "matcher": "Read|Edit|Write|NotebookEdit|Grep",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/deny-env-files.sh\"",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "Notification": [
+      {
+        "matcher": "permission_prompt",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/bin/claude-notify\"",
+            "timeout": 15
           }
         ]
       }

@@ -55,6 +55,11 @@ agent-sweep         Linux,     autonomous cleanup of the agent clone root: build
 agent-ledger        POSIX,     records which agent owns which clone and resources
                     python3
                     >= 3.12
+claude-notify       bash, jq,  claude-notify "<message>": push notification via ntfy; the URL
+                    curl       (and an optional token) come from ~/.config/claude-notify/config
+                               (NTFY_URL=..., NTFY_TOKEN=...; override: CLAUDE_NOTIFY_CONFIG),
+                               which Claude must not read; the title names the profile
+                               ($PERSONA, else the suffix of CLAUDE_CONFIG_DIR=~/.claude-<name>)
 ```
 
 The sweeper's Python package lives in `sweeper/` (standard library only, nothing to install); see
@@ -102,6 +107,33 @@ profile-gate  PreToolUse (Bash)   bash; python3 with PyYAML  denies or asks befo
 ```
 
 See [Profile gate](profile-gate.md).
+
+```text
+Hook                Event                     Needs                 Does
+------------------  ------------------------  --------------------  ---------------------------------
+pre-push-checks.sh  PreToolUse (Bash)         bash, jq, git;        on `git push` and `git -C <dir>
+                                              semgrep; ast-grep     push`: runs semgrep and ast-grep
+                                              (optional)            on the files the branch changes
+                                                                    and blocks the push on findings
+deny-env-files.sh   PreToolUse (Read, Edit,   bash, jq              blocks file tools on `.env` and
+                    Write, NotebookEdit,                            `.env.*` files in every folder,
+                    Grep)                                           also through symlinks and globs
+claude-notify       Notification              bash, jq, curl;       push notification via ntfy when
+                    (permission_prompt)       its config file       Claude waits for a permission;
+                                                                    does nothing without a config
+```
+
+`pre-push-checks.sh` compares `HEAD` with its merge base with the remote's default branch
+(`origin/HEAD`, else `origin/dev`, `origin/main`, `origin/master`). Semgrep uses
+`$SEMGREP_CONFIGS` (default `p/python p/secrets`; an empty value turns the defaults off) plus the
+repository's `.semgrep.yml` or `.semgrep/`; it skips `.semgrep/` and `rule-tests/`, which hold
+findings on purpose. ast-grep runs only in repositories with an `sgconfig.yml`. A missing tool is
+a warning, not a block. Fix findings, or suppress them inline with a justification; don't bypass
+the hook.
+
+`deny-env-files.sh` fails closed: input it can't parse is blocked. It can't see what a `Grep` over
+a whole directory reads; the sandbox's `denyRead` list covers Bash and those cases (see
+[Gotchas](gotchas.md)).
 
 ## Workflows
 

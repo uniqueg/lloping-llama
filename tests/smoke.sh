@@ -134,5 +134,83 @@ chmod +x "$work/nopython/python3"
 out=$(PATH="$work/nopython:/usr/bin:/bin" LLOPING_LLAMA_PROFILES=$profiles bash "$gate" <<<"$merge")
 check "profile-gate asks when python3 fails" grep -q 'the hook failed to run' <<<"$out"
 
+# deny-env-files.sh: blocks .env and .env.* by path, symlink and glob, and on
+# broken input; lets other files and a path-less Grep through
+deny=$root/hooks/deny-env-files.sh
+hook_rc() { set +e; bash "$deny" <<<"$1" >/dev/null 2>&1; local rc=$?; set -e; echo "$rc"; }
+check "deny-env blocks .env" test "$(hook_rc '{"tool_input":{"file_path":"/x/.env"}}')" = 2
+check "deny-env blocks .env.local" test "$(hook_rc '{"tool_input":{"file_path":"/x/.env.local"}}')" = 2
+check "deny-env blocks a notebook path" test "$(hook_rc '{"tool_input":{"notebook_path":"~/.env"}}')" = 2
+ln -s "$work/.env.secret" "$work/harmless.txt"
+check "deny-env follows symlinks" \
+  test "$(hook_rc "{\"tool_input\":{\"file_path\":\"$work/harmless.txt\"}}")" = 2
+check "deny-env blocks an .env glob" test "$(hook_rc '{"tool_input":{"glob":"**/.env*"}}')" = 2
+check "deny-env allows .envrc globs" test "$(hook_rc '{"tool_input":{"glob":"**/.envrc"}}')" = 0
+check "deny-env allows other files" test "$(hook_rc '{"tool_input":{"file_path":"/x/env.md"}}')" = 0
+check "deny-env allows a path-less Grep" test "$(hook_rc '{"tool_input":{"pattern":"x"}}')" = 0
+check "deny-env blocks broken input" test "$(hook_rc 'not json')" = 2
+
+# pre-push-checks.sh: ignores other commands; on `git push` (also with -C,
+# relative to the session's directory) runs semgrep on the changed files and
+# blocks on findings; warns when semgrep is missing
+push=$root/hooks/pre-push-checks.sh
+repo=$work/push-repo
+git init -q --bare "$work/push-remote.git"
+git init -q -b main "$repo"
+git -C "$repo" -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false \
+  commit -q --allow-empty -m init
+git -C "$repo" remote add origin "$work/push-remote.git"
+git -C "$repo" push -q origin main
+git -C "$repo" checkout -q -b feature
+printf 'x = 1\n' >"$repo/new.py"
+git -C "$repo" add new.py
+git -C "$repo" -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false \
+  commit -q -m change
+mkdir -p "$work/semgrep-bin"
+printf '#!/bin/sh\necho "$@" >"%s/semgrep.args"\necho "finding in new.py"\nexit 1\n' "$work" \
+  >"$work/semgrep-bin/semgrep"
+chmod +x "$work/semgrep-bin/semgrep"
+push_rc() {
+  set +e
+  PATH="$work/semgrep-bin:$PATH" bash "$push" <<<"$1" >"$work/push.out" 2>&1
+  local rc=$?
+  set -e
+  echo "$rc"
+}
+check "pre-push ignores other commands" \
+  test "$(push_rc "{\"tool_input\":{\"command\":\"git status\"},\"cwd\":\"$repo\"}")" = 0
+check "pre-push blocks on semgrep findings" \
+  test "$(push_rc "{\"tool_input\":{\"command\":\"git push -u origin HEAD\"},\"cwd\":\"$repo\"}")" = 2
+check "pre-push shows the findings" grep -q 'finding in new.py' "$work/push.out"
+check "pre-push scans only the changed files" grep -q 'new.py$' "$work/semgrep.args"
+check "pre-push resolves a relative -C" \
+  test "$(push_rc "{\"tool_input\":{\"command\":\"git -C push-repo push\"},\"cwd\":\"$work\"}")" = 2
+mkdir -p "$work/no-semgrep"
+for tool in cat git jq grep; do ln -s "$(command -v "$tool")" "$work/no-semgrep/$tool"; done
+set +e
+out=$(PATH="$work/no-semgrep" "$(command -v bash)" "$push" \
+  <<<"{\"tool_input\":{\"command\":\"git push\"},\"cwd\":\"$repo\"}" 2>&1)
+rc=$?
+set -e
+check "pre-push passes without semgrep" test "$rc" = 0
+check "pre-push warns without semgrep" grep -q 'semgrep not installed' <<<"$out"
+
+# claude-notify: a hook call without a config does nothing; a message without
+# a config fails; with a config it posts the message with the profile title
+notify=$root/bin/claude-notify
+check "notify hook call without config is a no-op" \
+  env CLAUDE_NOTIFY_CONFIG="$work/none" bash "$notify" <<<'{"message":"m"}'
+check "notify message without config fails" \
+  fails env CLAUDE_NOTIFY_CONFIG="$work/none" bash "$notify" hello
+printf 'NTFY_URL=https://ntfy.example.invalid/topic\n' >"$work/notify.conf"
+mkdir -p "$work/curl-bin"
+printf '#!/bin/sh\nprintf "%%s\\n" "$@" >"%s/curl.args"\n' "$work" >"$work/curl-bin/curl"
+chmod +x "$work/curl-bin/curl"
+PATH="$work/curl-bin:$PATH" CLAUDE_NOTIFY_CONFIG="$work/notify.conf" PERSONA="" \
+  CLAUDE_CONFIG_DIR="$work/.claude-example" bash "$notify" <<<'{"message":"needs you"}'
+check "notify posts the hook message" grep -qx 'needs you' "$work/curl.args"
+check "notify names the profile" grep -qx 'Title: Claude (example)' "$work/curl.args"
+check "notify posts to the configured URL" grep -qx 'https://ntfy.example.invalid/topic' "$work/curl.args"
+
 echo "$failures failure(s)"
 [[ $failures -eq 0 ]]
