@@ -111,29 +111,40 @@ See [Profile gate](profile-gate.md).
 ```text
 Hook                Event                     Needs                 Does
 ------------------  ------------------------  --------------------  ---------------------------------
-pre-push-checks.sh  PreToolUse (Bash)         bash, jq, git;        on `git push` and `git -C <dir>
-                                              semgrep; ast-grep     push`: runs semgrep and ast-grep
-                                              (optional)            on the files the branch changes
-                                                                    and blocks the push on findings
+pre-push-checks.sh  PreToolUse (Bash)         bash, jq, git,        on `git push`: runs semgrep and
+                                              xargs; semgrep;       ast-grep on the files the branch
+                                              ast-grep (optional)   changes and blocks the push on
+                                                                    findings
 deny-env-files.sh   PreToolUse (Read, Edit,   bash, jq              blocks file tools on `.env` and
-                    Write, NotebookEdit,                            `.env.*` files in every folder,
-                    Grep)                                           also through symlinks and globs
+                    Write, NotebookEdit,                            `.env.*` files (not
+                    Grep)                                           `.env.example`) in every folder,
+                                                                    also through symlinks and globs
 claude-notify       Notification              bash, jq, curl;       push notification via ntfy when
                     (permission_prompt)       its config file       Claude waits for a permission;
                                                                     does nothing without a config
 ```
 
-`pre-push-checks.sh` compares `HEAD` with its merge base with the remote's default branch
-(`origin/HEAD`, else `origin/dev`, `origin/main`, `origin/master`). Semgrep uses
-`$SEMGREP_CONFIGS` (default `p/python p/secrets`; an empty value turns the defaults off) plus the
-repository's `.semgrep.yml` or `.semgrep/`; it skips `.semgrep/` and `rule-tests/`, which hold
-findings on purpose. ast-grep runs only in repositories with an `sgconfig.yml`. A missing tool is
-a warning, not a block. Fix findings, or suppress them inline with a justification; don't bypass
-the hook.
+`pre-push-checks.sh` finds `git push` in any part of a command chain (`&&`, `||`, `;`, `|`),
+after variable assignments, with git's global options (`-C <dir>`, `-c <key>=<value>`, ...) and
+quoted arguments; a `cd <dir>` earlier in the chain and `-C` set the repository, relative to the
+session's directory. A `-C` directory it can't enter blocks the push. It doesn't see pushes
+inside scripts, aliases or `sh -c` strings. It compares `HEAD` with its merge base with the
+remote's default branch (`origin/HEAD`, else `origin/dev`, `origin/main`, `origin/master`) and
+runs the tools from the repository's top level. Semgrep uses `$SEMGREP_CONFIGS` (default
+`p/python p/secrets`, fetched from the Semgrep registry; an empty value turns the defaults off)
+plus the repository's `.semgrep.yml` or `.semgrep/`; it skips `.semgrep/` and `rule-tests/`,
+which hold findings on purpose. ast-grep runs only in repositories with an `sgconfig.yml`. A
+missing tool, or a tool error such as an unreachable registry, is a warning, not a block. Fix
+findings, or suppress them inline with a justification; don't bypass the hook.
 
-`deny-env-files.sh` fails closed: input it can't parse is blocked. It can't see what a `Grep` over
-a whole directory reads; the sandbox's `denyRead` list covers Bash and those cases (see
-[Gotchas](gotchas.md)).
+`deny-env-files.sh` fails closed: without jq, or with input it can't parse, it blocks every file
+tool call and says why. A glob is checked by its last part (brace alternatives one by one) against
+`.env` and `.env.local`. It can't see what a `Grep` over a whole directory reads; your own
+sandbox settings (`sandbox.filesystem.denyRead`, e.g. `~/**/.env` and `~/**/.env.*` with
+`allowRead` for `~/**/.env.example`) cover Bash and those cases (see [Gotchas](gotchas.md)).
+
+`claude-notify` reads plain `KEY=value` lines (surrounding quotes, CRLF and a missing final
+newline are tolerated) and sends the message on stdin, so a message is never read as a file name.
 
 ## Workflows
 

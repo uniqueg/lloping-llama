@@ -18,7 +18,12 @@ set -uo pipefail
 config=${CLAUDE_NOTIFY_CONFIG:-$HOME/.config/claude-notify/config}
 url="" token=""
 if [[ -r $config ]]; then
-    while IFS='=' read -r key value; do
+    # Plain KEY=value lines; surrounding quotes, CR and a missing final
+    # newline are tolerated
+    while IFS='=' read -r key value || [[ -n $key ]]; do
+        value=${value%$'\r'}
+        value=${value#[\"\']}
+        value=${value%[\"\']}
         case $key in
             NTFY_URL) url=$value ;;
             NTFY_TOKEN) token=$value ;;
@@ -46,7 +51,9 @@ if [[ -z $profile && ${CLAUDE_CONFIG_DIR:-} == */.claude-* ]]; then
 fi
 title="Claude${profile:+ ($profile)}"
 
-curl -fsS --max-time 10 -o /dev/null \
+# The body goes through stdin: curl would read a message starting with @ as
+# a file name
+printf '%s' "${message:0:200}" | curl -fsS --max-time 10 -o /dev/null \
     -H "Title: $title" \
     ${token:+-H "Authorization: Bearer $token"} \
-    --data-binary "${message:0:200}" "$url"
+    --data-binary @- "$url"

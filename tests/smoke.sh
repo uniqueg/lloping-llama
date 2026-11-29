@@ -149,6 +149,20 @@ check "deny-env allows .envrc globs" test "$(hook_rc '{"tool_input":{"glob":"**/
 check "deny-env allows other files" test "$(hook_rc '{"tool_input":{"file_path":"/x/env.md"}}')" = 0
 check "deny-env allows a path-less Grep" test "$(hook_rc '{"tool_input":{"pattern":"x"}}')" = 0
 check "deny-env blocks broken input" test "$(hook_rc 'not json')" = 2
+check "deny-env allows .env.example" \
+  test "$(hook_rc '{"tool_input":{"file_path":"/x/.env.example"}}')" = 0
+check "deny-env blocks a *env glob" test "$(hook_rc '{"tool_input":{"glob":"*env"}}')" = 2
+check "deny-env blocks a brace glob" \
+  test "$(hook_rc '{"tool_input":{"glob":"{.envrc,.env}"}}')" = 2
+check "deny-env allows *.environment.ts" \
+  test "$(hook_rc '{"tool_input":{"glob":"**/*.environment.ts"}}')" = 0
+mkdir -p "$work/no-jq"
+for tool in cat basename realpath; do ln -s "$(type -P "$tool")" "$work/no-jq/$tool"; done
+set +e
+out=$(PATH="$work/no-jq" "$(command -v bash)" "$deny" <<<'{"tool_input":{"file_path":"/x/a.md"}}' 2>&1)
+rc=$?
+set -e
+check "deny-env blocks without jq and says why" test "$rc:$(grep -c 'needs jq' <<<"$out")" = 2:1
 
 # pre-push-checks.sh: ignores other commands; on `git push` (also with -C,
 # relative to the session's directory) runs semgrep on the changed files and
@@ -167,7 +181,8 @@ git -C "$repo" add new.py
 git -C "$repo" -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false \
   commit -q -m change
 mkdir -p "$work/semgrep-bin"
-printf '#!/bin/sh\necho "$@" >"%s/semgrep.args"\necho "finding in new.py"\nexit 1\n' "$work" \
+# shellcheck disable=SC2016 # the stub expands $PWD and $*, not this shell
+printf '#!/bin/sh\necho "$PWD $*" >"%s/semgrep.args"\necho "finding in new.py"\nexit 1\n' "$work" \
   >"$work/semgrep-bin/semgrep"
 chmod +x "$work/semgrep-bin/semgrep"
 push_rc() {
@@ -186,7 +201,7 @@ check "pre-push scans only the changed files" grep -q 'new.py$' "$work/semgrep.a
 check "pre-push resolves a relative -C" \
   test "$(push_rc "{\"tool_input\":{\"command\":\"git -C push-repo push\"},\"cwd\":\"$work\"}")" = 2
 mkdir -p "$work/no-semgrep"
-for tool in cat git jq grep; do ln -s "$(command -v "$tool")" "$work/no-semgrep/$tool"; done
+for tool in cat git jq grep xargs printf; do ln -s "$(type -P "$tool")" "$work/no-semgrep/$tool"; done
 set +e
 out=$(PATH="$work/no-semgrep" "$(command -v bash)" "$push" \
   <<<"{\"tool_input\":{\"command\":\"git push\"},\"cwd\":\"$repo\"}" 2>&1)
@@ -194,6 +209,24 @@ rc=$?
 set -e
 check "pre-push passes without semgrep" test "$rc" = 0
 check "pre-push warns without semgrep" grep -q 'semgrep not installed' <<<"$out"
+for cmd in "git -C '$repo' push" "cd '$repo' && git push" "FOO=1 git -c core.x=y push" \
+  "git status; git push"; do
+  json=$(jq -n --arg c "$cmd" --arg d "$repo" '{tool_input: {command: $c}, cwd: $d}')
+  check "pre-push catches: $cmd" test "$(push_rc "$json")" = 2
+done
+mkdir -p "$repo/sub"
+check "pre-push runs from the top level" \
+  test "$(push_rc "{\"tool_input\":{\"command\":\"git push\"},\"cwd\":\"$repo/sub\"}")" = 2
+check "pre-push scans from the top level" grep -q "^$repo .* new.py$" "$work/semgrep.args"
+check "pre-push blocks a -C it can't enter" \
+  test "$(push_rc "{\"tool_input\":{\"command\":\"git -C $work/nowhere push\"},\"cwd\":\"$repo\"}")" = 2
+printf '#!/bin/sh\necho "registry unreachable"\nexit 2\n' >"$work/semgrep-bin/semgrep"
+check "pre-push warns on semgrep errors" \
+  test "$(push_rc "{\"tool_input\":{\"command\":\"git push\"},\"cwd\":\"$repo\"}")" = 0
+check "pre-push says semgrep failed" grep -q 'semgrep failed (exit 2)' "$work/push.out"
+git -C "$repo" checkout -q main
+check "pre-push passes without changed files" \
+  test "$(push_rc "{\"tool_input\":{\"command\":\"git push\"},\"cwd\":\"$repo\"}")" = 0
 
 # claude-notify: a hook call without a config does nothing; a message without
 # a config fails; with a config it posts the message with the profile title
@@ -204,13 +237,35 @@ check "notify message without config fails" \
   fails env CLAUDE_NOTIFY_CONFIG="$work/none" bash "$notify" hello
 printf 'NTFY_URL=https://ntfy.example.invalid/topic\n' >"$work/notify.conf"
 mkdir -p "$work/curl-bin"
-printf '#!/bin/sh\nprintf "%%s\\n" "$@" >"%s/curl.args"\n' "$work" >"$work/curl-bin/curl"
+# The stub records its arguments and the body it gets on stdin
+printf '#!/bin/sh\nprintf "%%s\\n" "$@" >"%s/curl.args"\ncat >"%s/curl.body"\n' "$work" "$work" \
+  >"$work/curl-bin/curl"
 chmod +x "$work/curl-bin/curl"
-PATH="$work/curl-bin:$PATH" CLAUDE_NOTIFY_CONFIG="$work/notify.conf" PERSONA="" \
-  CLAUDE_CONFIG_DIR="$work/.claude-example" bash "$notify" <<<'{"message":"needs you"}'
-check "notify posts the hook message" grep -qx 'needs you' "$work/curl.args"
+notify_run() {
+  PATH="$work/curl-bin:$PATH" CLAUDE_NOTIFY_CONFIG="${conf:-$work/notify.conf}" \
+    PERSONA="${persona:-}" CLAUDE_CONFIG_DIR="$work/.claude-example" bash "$notify" "$@"
+}
+notify_run <<<'{"message":"needs you"}'
+check "notify posts the hook message" test "$(cat "$work/curl.body")" = 'needs you'
 check "notify names the profile" grep -qx 'Title: Claude (example)' "$work/curl.args"
 check "notify posts to the configured URL" grep -qx 'https://ntfy.example.invalid/topic' "$work/curl.args"
+check "notify sends no token without one" lacks 'Authorization' "$(cat "$work/curl.args")"
+notify_run <<<'not json'
+check "notify falls back on bad hook input" \
+  test "$(cat "$work/curl.body")" = 'Claude needs your attention'
+printf 'secret\n' >"$work/secret.txt"
+notify_run "@$work/secret.txt"
+check "notify never uploads a file named with @" \
+  test "$(cat "$work/curl.body")" = "@$work/secret.txt"
+notify_run "$(printf 'x%.0s' {1..300})"
+check "notify cuts the message at 200 characters" test "$(wc -c <"$work/curl.body")" -eq 200
+persona=work notify_run hi
+check "notify prefers PERSONA for the title" grep -qx 'Title: Claude (work)' "$work/curl.args"
+printf 'NTFY_URL="https://ntfy.example.invalid/q"\r\nNTFY_TOKEN=tk_test' >"$work/notify2.conf"
+conf=$work/notify2.conf notify_run hi
+check "notify reads quoted, CRLF and unterminated lines" \
+  grep -qx 'https://ntfy.example.invalid/q' "$work/curl.args"
+check "notify sends the token" grep -qx 'Authorization: Bearer tk_test' "$work/curl.args"
 
 echo "$failures failure(s)"
 [[ $failures -eq 0 ]]

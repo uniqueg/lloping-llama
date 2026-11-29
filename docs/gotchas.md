@@ -15,9 +15,9 @@ them. Each line says what goes wrong and what works. Copy the ones that apply in
   (repository and issue in the name) and absolute paths, or another agent commits or posts yours.
 - **Read-only config paths**: sandboxed Bash can't write paths in `denyWrite` (agent config,
   memory); use the Write and Edit tools, which go through the permission rules instead.
-- **`.env.example` is readable**, every other `.env*` is denied (sandbox `denyRead`, the
-  `deny-env-files.sh` hook): never work around the deny, and never test it by creating and
-  reading such a file.
+- **`.env.example` is readable**, every other `.env*` is denied (in your sandbox settings'
+  `denyRead` and `allowRead`, and by the plugin's `deny-env-files.sh` hook): never work around
+  the deny, and never test it by creating and reading such a file.
 - **AppArmor can break the sandbox**: on Ubuntu 24.04 and later the `bwrap-userns-restrict` profile
   makes sandboxed commands fail with `apply-seccomp: write /proc/self/setgroups`. Disabling the
   profile needs root; until then run only read-only commands and `gh` outside the sandbox, no
