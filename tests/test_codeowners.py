@@ -95,6 +95,8 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         ("file?.txt", "file10.txt", False),
         ("build", "build/out.js", True),
         ("a.b", "axb", False),
+        ("/*", "root.txt", True),
+        ("/*", "sub/deep.txt", False),
     ],
 )
 def test_to_regex(pattern: str, path: str, matches: bool) -> None:
@@ -111,7 +113,7 @@ def test_to_regex(pattern: str, path: str, matches: bool) -> None:
 def test_parse_and_last_match_wins() -> None:
     """Comments are skipped, the last matching line wins, and a bare pattern removes owners."""
     rules = codeowners.parse(
-        "# a comment\n\n*  @everyone\n/docs/ @writers @editors # trailing comment\n/docs/x.md\n"
+        "# a comment\n\n*  @everyone\n/docs/ @writers @editors\t# trailing comment\n/docs/x.md\n"
     )
     assert [r.pattern for r in rules] == ["*", "/docs/", "/docs/x.md"]
     found = codeowners.owner_of(rules, "docs/a.md")
@@ -145,6 +147,29 @@ def test_main_reports_owners(repo: Path, capsys: pytest.CaptureFixture[str]) -> 
     assert "  docs/free.md: (no owner)" in out
     assert "  other.txt: (no owner)" in out
     assert out.endswith("Owners to expect as reviewers: @dev\n")
+
+
+def test_main_counts_old_path_of_a_rename(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """A file moved out of an owned directory still reports the owners of its old path.
+
+    Args:
+        repo: The test repository.
+        capsys: Pytest's output capture.
+    """
+    run_git(repo, "checkout", "--quiet", "base")
+    commit(
+        repo,
+        {"CODEOWNERS": "/* @root\n/secure/ @sec\n", "secure/key.py": "secret = 1\n" * 20},
+        "owners",
+    )
+    run_git(repo, "checkout", "--quiet", "-B", "feature")
+    run_git(repo, "mv", "secure/key.py", "public.py")
+    run_git(repo, "commit", "--quiet", "--message", "move")
+    assert codeowners.main(["base"]) == 0
+    out = capsys.readouterr().out
+    assert "  secure/key.py: @sec   [/secure/]" in out
+    assert "  public.py: @root   [/*]" in out
+    assert out.endswith("Owners to expect as reviewers: @root @sec\n")
 
 
 def test_main_no_owners_to_expect(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:

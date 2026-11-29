@@ -30,6 +30,8 @@ test = [
 [tool.setuptools]
 packages = []
 
+# Skill scripts: add each skill's scripts/ folder to pytest's pythonpath and mypy_path
+# (module names must be unique across skills) and its modules to known-first-party
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["hooks", "skills/implement-issue/scripts"]
@@ -51,7 +53,7 @@ convention = "google"
 [tool.ruff.lint.per-file-ignores]
 # subprocess runs git with fixed arguments; tests use assert
 "hooks/profile_gate.py" = ["S603", "S607"]
-"skills/implement-issue/scripts/codeowners.py" = ["S603", "S607"]
+"skills/*/scripts/*.py" = ["S603", "S607"]
 "tests/**" = ["S101", "S603", "S607"]
 
 [tool.ruff.lint.isort]

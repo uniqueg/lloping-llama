@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""Print the CODEOWNERS entries that cover the files changed since a base ref.
+r"""Print the CODEOWNERS entries that cover the files changed since a base ref.
 
 Usage: codeowners.py BASE   (e.g. origin/main; run inside the repository)
 
 Reads CODEOWNERS from BASE (GitHub uses the base branch's file), from the first of
 `.github/CODEOWNERS`, `CODEOWNERS` and `docs/CODEOWNERS`. Matching follows GitHub's rules:
 gitignore-style patterns, the last matching line wins, `dir/*` matches direct children only, and
-a pattern without owners leaves its paths without an owner.
+a pattern without owners leaves its paths without an owner. Not supported: escaped `\#` and
+`\ ` in patterns, and `[...]` character ranges.
 """
 
 from __future__ import annotations
@@ -56,6 +57,7 @@ def to_regex(pattern: str) -> re.Pattern[str]:
     Returns:
         A regular expression that matches the paths the pattern covers.
     """
+    children_only = pattern.endswith("/*")
     dir_only = pattern.endswith("/")
     body = pattern.strip("/")
     anchored = pattern.startswith("/") or "/" in body
@@ -74,8 +76,8 @@ def to_regex(pattern: str) -> re.Pattern[str]:
     prefix = "^" if anchored else "^(?:.*/)?"
     if dir_only:
         suffix = "/.*$"
-    elif body.endswith("/*"):
-        suffix = "$"  # GitHub: `docs/*` doesn't match docs/sub/file
+    elif children_only:
+        suffix = "$"  # GitHub: `docs/*` doesn't match docs/sub/file, `/*` only root files
     else:
         suffix = "(?:/.*)?$"
     return re.compile(prefix + out + suffix)
@@ -92,7 +94,7 @@ def parse(text: str) -> list[Rule]:
     """
     rules = []
     for raw in text.splitlines():
-        line = raw.split(" #")[0].strip()
+        line = re.split(r"\s#", raw, maxsplit=1)[0].strip()
         if line and not line.startswith("#"):
             pattern, *owners = line.split()
             rules.append(Rule(to_regex(pattern), pattern, tuple(owners)))
@@ -137,7 +139,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"No CODEOWNERS file on {base} (checked {', '.join(LOCATIONS)}).")
         return 0
     rules = parse(shown.stdout)
-    diff = git("diff", "--name-only", "-z", f"{base}...HEAD")
+    # --no-renames: a moved file counts at its old path too, as on GitHub
+    diff = git("diff", "--name-only", "--no-renames", "-z", f"{base}...HEAD")
     if diff.returncode != 0:
         print(diff.stderr.strip(), file=sys.stderr)
         return 1
