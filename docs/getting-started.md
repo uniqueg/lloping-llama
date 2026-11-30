@@ -23,7 +23,16 @@ Or in two steps:
 Restart Claude Code. Check that the agents are there with `/agents`; the skills show up as
 `/lloping-llama:<name>`.
 
-Update later with `/plugin marketplace update lloping-llama`, then restart.
+Update later with `/plugin marketplace update lloping-llama`, then restart. Claude Code caches the
+plugin by its version, and every release that changes the plugin bumps it (see
+[Contributing](contributing.md#versions)). If an update still says "already at the latest
+version" although the cached copy (`~/.claude/plugins/cache/lloping-llama/lloping-llama/<version>/`)
+lacks recent changes, reinstall it, keeping its data:
+
+```text
+claude plugin uninstall --keep-data lloping-llama@lloping-llama
+claude plugin install lloping-llama@lloping-llama
+```
 
 ## Add the status line
 

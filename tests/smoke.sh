@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Smoke tests of the plugin's shell scripts: the status line, the align-repo
-# scripts and the Linux machine-file collector; and a syntax check of the
-# workflow scripts (with node, if installed). Needs bash, jq; touches no
+# scripts, the Linux machine-file collector, the hooks and the version check;
+# and a syntax check of the workflow scripts (with node, if installed). Needs bash, jq; touches no
 # network and no GitHub (a stub `gh` is put first on the PATH).
 #
 # Usage: bash tests/smoke.sh   (from the repository root; CI job `smoke`)
@@ -289,6 +289,61 @@ check "notify reads quoted, CRLF and unterminated lines" \
   grep -qx 'https://ntfy.example.invalid/q' "$work/curl.args"
 check "notify sends the token" grep -qx 'Authorization: Bearer tk_test' "$work/curl.args"
 check "notify keeps the token out of argv" lacks 'Bearer tk_test' "$(grep -v '^Authorization' "$work/curl.args")"
+
+# check-plugin-version.sh: content changes need a higher version; docs-only
+# changes and bumps without content pass; a lower or malformed version fails
+vcheck=$root/tests/check-plugin-version.sh
+vrepo=$work/version-repo
+vgit() {
+  git -C "$vrepo" -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false "$@"
+}
+# vcommit <version> <file>...: set the version, touch the files, commit
+vcommit() {
+  local v=$1 f
+  shift
+  jq --arg v "$v" '.version = $v' "$vrepo/.claude-plugin/plugin.json" >"$work/plugin.json"
+  mv "$work/plugin.json" "$vrepo/.claude-plugin/plugin.json"
+  for f in "$@"; do mkdir -p "$(dirname "$vrepo/$f")"; echo "$RANDOM" >>"$vrepo/$f"; done
+  vgit add -A
+  vgit commit -q -m "v$v"
+}
+vrc() {
+  set +e
+  (cd "$vrepo" && bash "$vcheck" "$@") >"$work/version.out" 2>&1
+  local rc=$?
+  set -e
+  echo "$rc"
+}
+git init -q -b main "$vrepo"
+mkdir -p "$vrepo/.claude-plugin"
+echo '{"name": "p", "version": "0.1.0"}' >"$vrepo/.claude-plugin/plugin.json"
+vcommit 0.1.0 skills/a/SKILL.md docs/a.md
+base=$(vgit rev-parse HEAD)
+check "version needs a base ref" test "$(vrc)" = 64
+check "version needs a fetched base" test "$(vrc no-such-ref)" = 1
+vcommit 0.1.0 docs/b.md README.md tests/x.sh templates/t.md rules/r.md .github/workflows/ci.yml
+check "version passes docs-only changes" test "$(vrc "$base")" = 0
+vcommit 0.1.0 skills/a/SKILL.md
+check "version fails on content without a bump" test "$(vrc "$base")" = 1
+check "version names the changed files" grep -qx '  skills/a/SKILL.md' "$work/version.out"
+check "version doesn't list docs" fails grep -q 'docs/b.md' "$work/version.out"
+vcommit 0.1.10
+check "version compares numerically (0.1.10 > 0.1.0)" test "$(vrc "$base")" = 0
+vcommit 0.0.9
+check "version fails when it goes down" test "$(vrc "$base")" = 1
+vcommit 0.2.0-rc.1
+check "version fails on a pre-release version" test "$(vrc "$base")" = 1
+vgit reset -q --hard "$base"
+vcommit 0.1.1
+check "version passes a bump without content" test "$(vrc "$base")" = 0
+vgit reset -q --hard "$base"
+jq '.description = "new"' "$vrepo/.claude-plugin/plugin.json" >"$work/plugin.json"
+mv "$work/plugin.json" "$vrepo/.claude-plugin/plugin.json"
+vcommit 0.1.0
+check "version counts other manifest fields as content" test "$(vrc "$base")" = 1
+vgit reset -q --hard "$base"
+vcommit 0.1.0 hooks/new.sh
+check "version counts new files as content" test "$(vrc "$base")" = 1
 
 # Workflow scripts parse: wrapped in an async function, as the Workflow tool
 # runs them (top-level await and return), with `export` dropped from meta.

@@ -13,6 +13,28 @@ Thanks for helping improve lloping-llama. Issues and pull requests are welcome.
   subject at most 50 characters, imperative mood, no trailing period.
 - **Docs in the same PR.** Every change of behaviour updates the docs under `docs/` and the
   README where they describe it.
+- **Bump the plugin version** in every PR that changes shipped content (see "Versions").
+
+## Versions
+
+Claude Code caches an installed plugin by the `version` in `.claude-plugin/plugin.json`. A change
+merged without a version bump never reaches users: `claude plugin update` and
+`/plugin marketplace update` report "already at the latest version" and keep the stale copy, hooks
+included. So:
+
+- **Every PR that changes shipped content bumps the version** in `.claude-plugin/plugin.json`
+  (`MAJOR.MINOR.PATCH`, no pre-release suffix): patch for fixes, minor for new or changed
+  components, major for breaking changes (e.g. a removed or renamed skill, agent or hook).
+- Shipped content is everything except `docs/`, `tests/`, `.github/`, `rules/`, `templates/` and
+  the repository metadata (`README.md`, `CONTRIBUTING.md`, `LICENSE`, `CITATION.cff`,
+  `pyproject.toml`, `mkdocs.yml`, `.gitignore` and the Markdown lint and Read the Docs configs).
+  Rules and templates are read from your own clone, not from the plugin cache.
+- The version never goes down. When two open PRs both bump it, the second to merge bumps again
+  after merging `main`.
+- CI job `version` (`tests/check-plugin-version.sh <base-ref>`) enforces this against the PR's
+  base. Run it locally with `bash tests/check-plugin-version.sh origin/main`.
+
+The marketplace entry carries no version, so the plugin manifest is the only place to bump.
 
 ## Layout
 
