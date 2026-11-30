@@ -24,14 +24,28 @@ followed by the contract reviewer. See [Reviewers](reviewers.md).
 ## Skills
 
 ```text
-Skill           Call                                          Overlay files
---------------  --------------------------------------------  --------------------------------
-align-repo      /lloping-llama:align-repo <owner/repo>        profiles.yaml,
-                                                              orgs/<org>/repo-policy.md,
-                                                              me/machine.md
-message-drafts  /lloping-llama:message-drafts <to> <about>    me/people.md; writes
-                                                              todos/drafts.md
+Skill              Call                                          Overlay files
+-----------------  --------------------------------------------  --------------------------------
+align-repo         /lloping-llama:align-repo <owner/repo>        profiles.yaml,
+                                                                 orgs/<org>/repo-policy.md,
+                                                                 me/machine.md
+architect          /lloping-llama:architect <topic>              none
+code-reviewer      /lloping-llama:code-reviewer <PR or branch>   none
+implement-issue    /lloping-llama:implement-issue <issue>        profiles.yaml (via the profile
+                                                                 gate)
+message-drafts     /lloping-llama:message-drafts <to> <about>    me/people.md; writes
+                                                                 todos/drafts.md
+software-engineer  /lloping-llama:software-engineer <change>     none
 ```
+
+`architect` designs cloud, zero-trust and standards-based architectures and writes ADRs.
+`software-engineer` implements a change test first and ends in a draft PR; `implement-issue` does
+the same for a GitHub issue, end to end, following the coding workflow of the
+[rules](rules.md), and merges or reports as the repository's profile allows. Its
+`scripts/codeowners.py <base>` prints the CODEOWNERS entries that cover the files changed since
+`<base>` (GitHub's matching rules, read from the base's CODEOWNERS file). `code-reviewer` reviews
+someone else's PR or branch read-only and reports to you; for your own branch before a push, use
+the [reviewer agents](reviewers.md).
 
 `message-drafts` turns messages into unsent Slack drafts; see [Messages](messages.md).
 
@@ -157,7 +171,23 @@ and passes the headers in a curl config on a file descriptor, so the token isn't
 
 ## Workflows
 
-None yet. See `workflows/README.md`.
+```text
+Workflow            Call                                  Args
+------------------  ------------------------------------  ------------------------------------
+pre-release-review  /lloping-llama:pre-release-review     {repo, since?, context?}
+```
+
+`pre-release-review` reviews a release candidate before the tag: a scout maps the repository (or
+the changes since `since`), four reviewers check security, function, best practice and how the
+parts work together, an adversarial verifier tries to refute each high and medium finding, and a
+last agent writes a ranked Markdown report with a release recommendation. `repo` is the absolute
+path of a clean checkout of the candidate; `context` is free text such as the version and the API
+standard it implements. The agents don't change the repository and post nothing; the functional
+reviewer runs the checks and the app locally. Scratch data goes into `<repo>-review-scratch` next to
+the checkout (returned as `scratch`); remove it after the review. Findings the verifier downgrades
+to low are listed with the low ones. If the Workflow tool doesn't
+find it by name, read `workflows/pre-release-review.js` and pass its text inline as `script` (see
+[Gotchas](gotchas.md)).
 
 ## Rules
 
