@@ -164,7 +164,7 @@ def test_push_options_and_repo(make_repo: Callable[..., Path], profiles_list: Pa
         origin="git@github.com:you/tool.git",
         upstream="git@github.com:upstream-org/tool.git",
     )
-    assert run("git push -o ci.skip --force-with-lease origin x", repo, profiles_list) is None
+    assert run("git push -o ci.skip origin x", repo, profiles_list) is None
     assert run("git push --repo upstream", repo, profiles_list) is not None
     assert run("git push --repo=upstream", repo, profiles_list) is not None
     assert run("git push --receive-pack", repo, profiles_list) is None
@@ -766,3 +766,173 @@ def test_round_two_regressions(
     result = run(command, repo, profiles_list)
     assert result is not None, command
     assert result[0] == "deny", command
+
+
+# Force pushes
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git push --force origin x",
+        "git push -f origin x",
+        "git push -fu origin x",
+        "git push -uf origin x",
+        "git push origin +x",
+        "git push origin x +HEAD:refs/heads/y",
+        "git push --force-with-lease origin x",
+        "git push --force-with-lease=x:abc origin x",
+        "git push --force-if-includes origin x",
+        "git push --mirror origin",
+        "git push -o ci.skip -f origin x",
+        "git -C {repo} push origin x --force",
+        "git -c push.default=simple push -f",
+        "git fp",
+    ],
+)
+def test_force_pushes_are_denied(
+    make_repo: Callable[..., Path], profiles_list: Path, command: str
+) -> None:
+    """Force pushes are denied in every profile, owner-sole included."""
+    repo = make_repo(origin="git@github.com:you/tool.git")
+    git(repo, "config", "alias.fp", "push --force")
+    result = run(command.format(repo=repo), repo, profiles_list)
+    assert result is not None, command
+    assert result[0] == "deny", command
+    assert "never force-push" in result[1], command
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git push -u origin x",
+        "git push --follow-tags origin x",
+        "git push -o force origin x",
+        "git push -oci.force origin x",
+        "git push --force ../other main",
+        "git push -f /srv/git/x.git main",
+    ],
+)
+def test_other_pushes_are_not_force(
+    make_repo: Callable[..., Path], profiles_list: Path, command: str
+) -> None:
+    """Push options that only look like force, and local targets, pass."""
+    repo = make_repo(origin="git@github.com:you/tool.git")
+    assert run(command, repo, profiles_list) is None, command
+
+
+# Here-documents and quoting
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cat > /tmp/b.md <<'EOF'\nWe can't git push --force; merge isn't 'easy\nEOF\n"
+        "gh pr create --draft --body-file /tmp/b.md",
+        'python3 - <<"PY"\nimport subprocess\nprint("git push \'x")\nPY',
+        "cat <<-EOF\n\tgit push 'x\n\tEOF\ngit status",
+        "cat <<'EOF'\n$(git push)\nEOF",
+        "cat <<\\EOF\n`git push`\nEOF",
+        "cat <<< 'git push'",
+        "sed -i 's|x|`git -C /nowhere push origin`|' f",
+        "echo '$(git push)'",
+    ],
+)
+def test_heredoc_bodies_and_single_quotes_are_data(
+    make_repo: Callable[..., Path], profiles_list: Path, command: str
+) -> None:
+    """Text in here-documents and single quotes is neither parsed nor run."""
+    repo = make_repo(origin="git@github.com:upstream-org/tool.git")
+    assert run(command, repo, profiles_list) is None, command
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "bash <<'EOF'\ngit push\nEOF",
+        "sudo sh -s <<EOF\ngit status\ngit push\nEOF",
+        "cat <<EOF\n$(git push)\nEOF",
+        "cat <<EOF\n`git push`\nEOF",
+        "git commit -F - <<'EOF'\nmessage with a 'quote\nEOF\ngit push",
+        "cat <<A <<B\nx\nA\ny\nB\ngit push",
+        "echo $((1<<2)); git push",
+        "x=$((y<<z))\ngit push",
+        '"$(cat <<EOF\nx\nEOF\n)" ; git push',
+    ],
+)
+def test_heredoc_commands_are_still_seen(
+    make_repo: Callable[..., Path], profiles_list: Path, command: str
+) -> None:
+    """Shells reading a here-document, expanding bodies and later commands count."""
+    repo = make_repo(origin="git@github.com:upstream-org/tool.git")
+    assert run(command, repo, profiles_list) is not None, command
+
+
+def test_heredoc_without_delimiter_line(tmp_path: Path, profiles_list: Path) -> None:
+    """A missing delimiter line leaves the command as it is (and unparsable)."""
+    result = run("cat <<EOF\ngit push 'oops", tmp_path, profiles_list)
+    assert result == ("ask", "profile-gate: cannot parse the command")
+
+
+def test_reads_script() -> None:
+    """Only shells without -c run a here-document as code."""
+    assert pg.reads_script("bash ")
+    assert pg.reads_script("env X=1 sh -s ")
+    assert pg.reads_script("bash 'oops ")
+    assert not pg.reads_script("bash -c 'cat' ")
+    assert not pg.reads_script("cat > f ")
+    assert not pg.reads_script("")
+
+
+# Local remotes and variables
+
+
+def test_local_remotes_made_in_the_same_command(tmp_path: Path, profiles_list: Path) -> None:
+    """Remotes added in the same command line resolve, local ones pass."""
+    s = tmp_path / "pt"
+    command = (
+        f"S={s}; rm -rf $S; mkdir -p $S; cd $S; git init -q --bare remote.git; "
+        "git init -q -b dev work; cd work; git remote add origin ../remote.git; "
+        "git push -q origin dev"
+    )
+    assert run(command, tmp_path, profiles_list) is None
+    command = (
+        f"D={s}; git init -q --bare $D/remote.git; git init -q $D/work; "
+        "git -C $D/work remote add -f -t dev origin $D/remote.git; "
+        'git -C $D/work push origin "${sha}:main"'
+    )
+    assert run(command, tmp_path, profiles_list) is None
+    command = (
+        f"git init -q {s}/new; git -C {s}/new remote add origin "
+        f"git@github.com:upstream-org/tool.git; git -C {s}/new push origin x"
+    )
+    result = run(command, tmp_path, profiles_list)
+    assert result is not None
+    assert result[0] == "deny"
+    command = f"git -C {s}/new remote set-url origin /srv/x.git; git -C {s}/new push origin x"
+    assert run(command, tmp_path, profiles_list) is None
+    assert run(f"git -C {s}/new remote add origin; git -C {s}/new push", tmp_path, profiles_list)
+
+
+def test_variables_resolve(make_repo: Callable[..., Path], profiles_list: Path) -> None:
+    """Variables assigned earlier resolve; loop, read and substitution values don't."""
+    up = make_repo("up", origin="git@github.com:upstream-org/tool.git")
+    local = make_repo("wt", origin="../remote.git")
+    base = up.parent
+    assert run(f"S={base}; git -C $S/wt push origin x", base, profiles_list) is None
+    assert run(f"export S={base} T=1; git -C ${{S}}/wt push", base, profiles_list) is None
+    result = run(f"S={base}; git -C $S/up push origin x", base, profiles_list)
+    assert result is not None
+    assert result[0] == "deny"
+    result = run("r=upstream-org/tool; gh pr merge 1 --repo $r", local, profiles_list)
+    assert result is not None
+    assert result[0] == "deny"
+    for command in [
+        "r=you/tool; for r in upstream-org/tool; do gh pr merge 1 --repo $r; done",
+        "r=you/tool; read -r r; gh pr merge 1 --repo $r",
+        "r=you/tool; unset r; gh pr merge 1 --repo $r",
+        "r=$(echo you/tool); gh pr merge 1 --repo $r",
+    ]:
+        result = run(command, local, profiles_list)
+        assert result is not None, command
+        assert result[0] == "ask", command

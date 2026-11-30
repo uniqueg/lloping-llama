@@ -168,6 +168,12 @@ GIT_BUILTINS = frozenset(
     ]
 )
 PUSH_VALUE_OPTIONS = frozenset({"--repo", "--receive-pack", "--exec", "-o", "--push-option"})
+# Long options of git push that overwrite remote history
+PUSH_FORCE_OPTIONS = ("--force", "--force-with-lease", "--force-if-includes", "--mirror")
+# Here-documents: <<WORD, <<-WORD, <<'WORD', <<"WORD", <<\WORD (not <<<)
+HEREDOC = re.compile(r"<<(-?)[ \t]*(?:'([^'\n]*)'|\"([^\"\n]*)\"|\\?([A-Za-z_][A-Za-z0-9_]*))")
+HEREDOC_DELIMITER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+VARIABLE = re.compile(r"\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))")
 
 GH_PR_MERGE_VALUE_OPTIONS = frozenset(
     {
@@ -247,11 +253,14 @@ class Action:
         repos: The repositories the action may target (``owner/repo``, or
             ``host/owner/repo`` outside github.com); the strictest one counts.
         what: A short description for messages, e.g. ``git push``.
+        force: Whether the push may overwrite remote history (``--force``,
+            ``-f``, ``--force-with-lease``, ``--mirror``, ``+refspec``).
     """
 
     kind: Kind
     repos: tuple[str, ...]
     what: str
+    force: bool = False
 
 
 @dataclass(frozen=True)
@@ -268,6 +277,24 @@ class Decision:
 
 
 @dataclass
+class Shell:
+    """What earlier commands of the same command line set up.
+
+    Attributes:
+        variables: Shell variables assigned on their own (``S=/tmp/x``) or
+            exported, with their values expanded; used to resolve ``$S`` in
+            later commands.
+        remotes: Remotes added with ``git remote add`` (or changed with
+            ``git remote set-url``): name to URLs. Consulted only when git
+            can't resolve a remote yet, e.g. in a repository that the same
+            command line creates.
+    """
+
+    variables: dict[str, str] = field(default_factory=dict)
+    remotes: dict[str, list[str]] = field(default_factory=dict)
+
+
+@dataclass
 class Context:
     """Where a simple command runs.
 
@@ -275,10 +302,12 @@ class Context:
         cwd: The working directory, or None once it can no longer be told
             (e.g. after ``cd -``).
         env: Variables set for the command (``VAR=value`` prefixes).
+        shell: State from earlier commands of the command line.
     """
 
     cwd: Path | None
     env: dict[str, str] = field(default_factory=dict)
+    shell: Shell = field(default_factory=Shell)
 
 
 @dataclass(frozen=True)
@@ -583,16 +612,22 @@ def remote_repos(remote: str, git_opts: Sequence[str], ctx: Context) -> tuple[st
         ctx: The command's context.
 
     Returns:
-        The normalised repositories; none for local paths.
+        The normalised repositories; none for local paths (also remotes
+        whose URLs are local paths).
 
     Raises:
         GateError: If the remote can't be resolved.
     """
     urls = run_git([*git_opts, "remote", "get-url", "--push", "--all", remote], ctx)
     if urls is None:
-        if "/" not in remote and ":" not in remote:
+        if remote in ctx.shell.remotes:
+            # Added earlier in the same command line, e.g. in a repository
+            # that doesn't exist yet when the hook runs
+            urls = "\n".join(ctx.shell.remotes[remote])
+        elif "/" not in remote and ":" not in remote:
             raise GateError(f"cannot resolve the remote {remote!r}")
-        urls = remote
+        else:
+            urls = remote
     repos = (repo_from_url(url) for url in urls.splitlines())
     return tuple(dict.fromkeys(r for r in repos if r))
 
@@ -613,6 +648,7 @@ def push_action(args: Sequence[str], git_opts: Sequence[str], ctx: Context) -> l
     """
     remote: str | None = None
     positionals: list[str] = []
+    force = False
     i = 0
     while i < len(args):
         arg = args[i]
@@ -625,15 +661,21 @@ def push_action(args: Sequence[str], git_opts: Sequence[str], ctx: Context) -> l
             if arg == "--repo" and i + 1 < len(args):
                 remote = args[i + 1]
             i += 1
-        elif not arg.startswith("-"):
+        elif arg.startswith("--"):
+            force = force or arg.partition("=")[0] in PUSH_FORCE_OPTIONS
+        elif arg.startswith("-"):
+            # A cluster of short flags, e.g. -fu; -o takes the rest as its value
+            force = force or "f" in arg[1:].partition("o")[0]
+        else:
             positionals.append(arg)
         i += 1
     if positionals:
         remote = positionals[0]
+        force = force or any(spec.startswith("+") for spec in positionals[1:])
     if remote is None:
         remote = default_push_remote(git_opts, ctx)
     repos = remote_repos(remote, git_opts, ctx)
-    return [Action("push", repos, "git push")] if repos else []
+    return [Action("push", repos, "git push", force)] if repos else []
 
 
 def default_push_remote(git_opts: Sequence[str], ctx: Context) -> str:
@@ -690,6 +732,8 @@ def git_actions(words: Sequence[str], ctx: Context, depth: int) -> list[Action]:
     sub, args = words[i], list(words[i + 1 :])
     if sub == "push":
         return push_action(args, git_opts, ctx)
+    if sub == "remote":
+        record_remote(args, ctx)
     if sub in GIT_BUILTINS:
         return []
     alias = run_git([*git_opts, "config", "--get", f"alias.{sub}"], ctx)
@@ -698,6 +742,32 @@ def git_actions(words: Sequence[str], ctx: Context, depth: int) -> list[Action]:
     if alias.startswith("!"):
         return actions_in(alias[1:] + " " + shlex.join(args), ctx.cwd, depth + 1)
     return git_actions(["git", *git_opts, *shlex.split(alias), *args], ctx, depth + 1)
+
+
+def record_remote(args: Sequence[str], ctx: Context) -> None:
+    """Remember a remote that ``git remote add`` or ``set-url`` defines.
+
+    Options are skipped (``-f``, ``-t <branch>``, ``--push``, ...); an added
+    URL is kept next to earlier ones, so that every URL a name was given in
+    the command line counts.
+
+    Args:
+        args: Arguments after ``remote``.
+        ctx: The command's context; its shell state is updated.
+    """
+    value_options = {"-t", "-m", "--track", "--master"}
+    positionals: list[str] = []
+    i = 1
+    while i < len(args):
+        arg = args[i]
+        if arg in value_options:
+            i += 1
+        elif not arg.startswith("-"):
+            positionals.append(arg)
+        i += 1
+    if args[:1] in (["add"], ["set-url"]) and len(positionals) >= 2:
+        name, url = positionals[0], positionals[1]
+        ctx.shell.remotes.setdefault(name, []).append(url)
 
 
 def gh_default_repos(ctx: Context) -> tuple[str, ...]:
@@ -925,13 +995,185 @@ def graphql_actions(fields: Sequence[str], ctx: Context) -> list[Action]:
     return []
 
 
-def actions_in(command: str, cwd: Path | None, depth: int = 0) -> list[Action]:
+@dataclass(frozen=True)
+class Heredoc:
+    """A here-document taken out of a command line.
+
+    Attributes:
+        body: The lines between the operator's line and the delimiter.
+        expands: Whether the delimiter is unquoted, so that command
+            substitutions in the body run.
+        owner: The command text before ``<<`` (from the last operator on),
+            which reads the body on its standard input.
+    """
+
+    body: str
+    expands: bool
+    owner: str
+
+
+def split_heredocs(command: str) -> tuple[str, str, list[Heredoc]]:
+    """Take here-document bodies out of a command line.
+
+    Bodies are data for the command that reads them (a PR body, a Python
+    script), not shell code, so their words must neither make the command
+    unparsable nor count as commands. The text of single-quoted strings is
+    blanked in a second copy of the command, so that backquotes or ``$(...)``
+    inside them aren't taken for substitutions.
+
+    A ``<<`` whose delimiter isn't a plain word (e.g. ``$((1<<2))``) is not a
+    here-document. If a delimiter line is missing, nothing is taken out.
+
+    Args:
+        command: The command line.
+
+    Returns:
+        The command without bodies, the same with single-quoted text blanked,
+        and the here-documents.
+    """
+    out: list[str] = []
+    masked: list[str] = []
+    docs: list[Heredoc] = []
+    pending: list[tuple[str, bool, bool, str]] = []
+    single = double = False
+    segment = 0
+    i, n = 0, len(command)
+    while i < n:
+        c = command[i]
+        if single:
+            single = c != "'"
+            out.append(c)
+            masked.append(c if c == "'" else " ")
+            i += 1
+            continue
+        if c == "\\" and i + 1 < n:
+            out.append(command[i : i + 2])
+            masked.append(command[i : i + 2])
+            i += 2
+            continue
+        heredoc = None
+        if not double and command.startswith("<<", i) and not command.startswith("<<<", i):
+            heredoc = HEREDOC.match(command, i)
+        delimiter = next((g for g in heredoc.groups()[1:] if g), "") if heredoc else ""
+        if heredoc and HEREDOC_DELIMITER.fullmatch(delimiter):
+            expands = heredoc[4] is not None and "\\" not in heredoc[0]
+            pending.append((delimiter, heredoc[1] == "-", expands, "".join(out[segment:])))
+            out.append(heredoc[0])
+            masked.append(heredoc[0])
+            i = heredoc.end()
+            continue
+        if c == "'" and not double:
+            single = True
+        elif c == '"':
+            double = not double
+        out.append(c)
+        masked.append(c)
+        i += 1
+        if double:
+            continue
+        if c in ";|&(":
+            segment = len(out)
+        elif c == "\n" and pending:
+            for delimiter, strip_tabs, expands, owner in pending:
+                lines: list[str] = []
+                while True:
+                    end = command.find("\n", i)
+                    line = command[i : n if end < 0 else end]
+                    i = n if end < 0 else end + 1
+                    if (line.lstrip("\t") if strip_tabs else line) == delimiter:
+                        break
+                    lines.append(line)
+                    if end < 0:
+                        # No delimiter line: leave the command as it is
+                        return command, command, []
+                docs.append(Heredoc("\n".join(lines), expands, owner))
+            pending = []
+            segment = len(out)
+        elif c == "\n":
+            segment = len(out)
+    return "".join(out), "".join(masked), docs
+
+
+def reads_script(owner: str) -> bool:
+    """Tell whether a here-document's command runs its body as shell code.
+
+    Args:
+        owner: The command text before ``<<``.
+
+    Returns:
+        True for a shell without ``-c`` (``bash``, ``sh -s``, ...), and when
+        the text can't be read; False otherwise.
+    """
+    try:
+        commands = simple_commands(tokenize(owner))
+    except ValueError:
+        return True
+    if not commands:
+        return False
+    words = strip_wrappers(commands[-1], Context(None))
+    if not words or os.path.basename(words[0]) not in SHELLS:
+        return False
+    return shell_script(words[1:]) is None
+
+
+def expand(word: str, shell: Shell) -> str:
+    """Expand ``$NAME`` and ``${NAME}`` from the shell state or the environment.
+
+    Args:
+        word: A word of a command.
+        shell: The shell state.
+
+    Returns:
+        The word with known variables replaced; unknown ones stay as they are.
+    """
+
+    def value(m: re.Match[str]) -> str:
+        name = m[1] or m[2]
+        return shell.variables.get(name, os.environ.get(name, m[0]))
+
+    return VARIABLE.sub(value, word)
+
+
+def remember(assignments: Mapping[str, str], shell: Shell) -> None:
+    """Record variable assignments in the shell state.
+
+    A value that still holds ``$`` or a backquote after expansion (e.g. one
+    set by a command substitution) can't be told: the variable is forgotten,
+    so that a later ``$NAME`` stays unresolved.
+
+    Args:
+        assignments: Names and raw values.
+        shell: The shell state, updated in place.
+    """
+    for name, raw in assignments.items():
+        value = expand(raw, shell)
+        # "$NAME" marks the variable as unknown, also over the environment
+        shell.variables[name] = "$" + name if "$" in value or "`" in value else value
+
+
+def forget(names: Iterable[str], shell: Shell) -> None:
+    """Mark variables as unknown (set by ``for``, ``read`` or ``unset``).
+
+    Args:
+        names: The variable names; options (``-r``) are skipped.
+        shell: The shell state, updated in place.
+    """
+    for name in names:
+        if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
+            shell.variables[name] = "$" + name
+
+
+def actions_in(
+    command: str, cwd: Path | None, depth: int = 0, shell: Shell | None = None
+) -> list[Action]:
     """Find the gated actions in a shell command.
 
     Args:
         command: The command line.
         cwd: The working directory the command starts in.
         depth: The nesting depth (shell strings, aliases).
+        shell: State from earlier commands of the command line (variables,
+            remotes); a new one if None.
 
     Returns:
         The gated actions.
@@ -942,17 +1184,25 @@ def actions_in(command: str, cwd: Path | None, depth: int = 0) -> list[Action]:
     """
     if depth > MAX_DEPTH:
         raise GateError("the command nests too deeply to check")
+    shell = Shell() if shell is None else shell
+    text, masked, heredocs = split_heredocs(command)
     try:
-        tokens = tokenize(command)
+        tokens = tokenize(text)
     except ValueError:
-        if re.search(r"\b(git|gh)\b", command) and re.search(r"\b(push|merge|api)\b", command):
+        if re.search(r"\b(git|gh)\b", text) and re.search(r"\b(push|merge|api)\b", text):
             raise GateError("cannot parse the command") from None
         return []
     actions: list[Action] = []
     # Command and process substitutions, also inside double quotes, where the
-    # tokenizer keeps them in one word
-    for m in SUBSTITUTION.finditer(command):
-        actions += actions_in(m[1] or m[2] or "", cwd, depth + 1)
+    # tokenizer keeps them in one word; not inside single quotes
+    for m in SUBSTITUTION.finditer(masked):
+        actions += actions_in(m[1] or m[2] or "", cwd, depth + 1, shell)
+    for doc in heredocs:
+        if doc.expands:
+            for m in SUBSTITUTION.finditer(doc.body):
+                actions += actions_in(m[1] or m[2] or "", cwd, depth + 1, shell)
+        if reads_script(doc.owner):
+            actions += actions_in(doc.body, cwd, depth + 1, shell)
     stack: list[Path | None] = []
     for words in simple_commands(tokens):
         if words == ["("]:
@@ -961,21 +1211,30 @@ def actions_in(command: str, cwd: Path | None, depth: int = 0) -> list[Action]:
         if words == [")"]:
             cwd = stack.pop() if stack else cwd
             continue
-        ctx = Context(cwd)
+        ctx = Context(cwd, shell=shell)
         words = strip_wrappers(words, ctx)
         if not words:
+            # Assignments on their own stay set for later commands
+            remember(ctx.env, shell)
             continue
+        words = [expand(word, shell) for word in words]
         name = os.path.basename(words[0]).removesuffix(".exe")
-        if name in ("cd", "pushd"):
+        if name in ("export", "declare", "typeset", "local", "readonly"):
+            remember(dict(w.partition("=")[::2] for w in words[1:] if "=" in w), shell)
+        elif name in ("for", "select"):
+            forget(words[1:2], shell)
+        elif name in ("read", "unset"):
+            forget(words[1:], shell)
+        elif name in ("cd", "pushd"):
             cwd = change_dir(cwd, words[1:])
         elif name == "popd":
             cwd = None
         elif name == "eval":
-            actions += actions_in(" ".join(words[1:]), cwd, depth + 1)
+            actions += actions_in(" ".join(words[1:]), cwd, depth + 1, shell)
         elif name in SHELLS:
             script = shell_script(words[1:])
             if script is not None:
-                actions += actions_in(script, cwd, depth + 1)
+                actions += actions_in(script, cwd, depth + 1, shell)
         elif name == "git":
             actions += git_actions(words, ctx, depth)
         elif name == "gh":
@@ -1254,6 +1513,18 @@ def evaluate(command: str, cwd: Path | None, session: str, config: Path) -> Deci
         return Decision("ask", PREFIX + str(exc))
     decisions: list[Decision] = []
     for action in actions:
+        if action.force:
+            # Never, whatever the profile: force pushes rewrite shared history
+            decisions.append(
+                Decision(
+                    "deny",
+                    f"{PREFIX}{action.what} to {', '.join(action.repos)} may overwrite "
+                    "remote history (--force, -f, --force-with-lease, --mirror or "
+                    "+refspec): never force-push; push a new branch, or merge the base "
+                    "branch instead of rebasing a pushed one",
+                )
+            )
+            continue
         if not action.repos:
             decisions.append(
                 Decision("ask", f"{PREFIX}cannot tell which repository {action.what} targets")

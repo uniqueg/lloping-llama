@@ -121,13 +121,26 @@ gh api         repos/<owner>/<repo>/... in the endpoint; {owner}/{repo} as for g
 ```
 
 `git -C <dir>`, `-c`, `--git-dir` and `--work-tree` are honoured, and so is `cd <dir>` earlier in
-the same command (not out of a subshell); after `popd` the directory counts as unknown. Names
+the same command (not out of a subshell); after `popd` the directory counts as unknown. Variables
+assigned or exported earlier in the same command (`S=/tmp/x; git -C $S/work push`) are expanded,
+also from the environment; one set by `for`, `read`, `unset` or a command substitution counts as
+unknown. A remote added with `git remote add` (or changed with `set-url`) earlier in the same
+command is used when git can't resolve it yet, e.g. in a repository the command creates. Remotes
+whose URLs are local paths are nothing to gate. Names
 are matched case-insensitively as `owner/repo`; remotes outside github.com as `host/owner/repo`,
 and, if that has no entry, as `owner/repo`, so that SSH host aliases for GitHub (e.g.
 `github-work:owner/repo`) get the repository's profile.
 
 Where the gate can't tell the target of a gated action (an unknown remote, `cd -`, a directory that
 doesn't exist yet, unbalanced quotes), it asks.
+
+## Force pushes
+
+A push that may overwrite remote history is denied in every profile, `owner-sole` included:
+`--force`, `-f` (also in a cluster such as `-fu`), `--force-with-lease`, `--force-if-includes`,
+`--mirror` and refspecs that start with `+`, also through `git -C <dir>` and git aliases. Pushes to
+local paths are not gated. This backs up the force-push deny rules of your settings, which match
+only the command forms they spell out.
 
 ## Limits
 
@@ -136,10 +149,16 @@ agents write: chains (`&&`, `||`, `;`, `|`, newlines), subshells, command and pr
 (also in double quotes), loops and conditionals (`do`, `then`, `{`, `!`, fish's `and`/`or`),
 `VAR=value` prefixes, wrappers such as `env`, `sudo`, `timeout` and `command`, `bash -c`, `eval`,
 redirections and git aliases. It does
-not see through scripts in files, `export` in an earlier command, functions, `xargs` input or gh
-aliases (`gh alias set`), and a quoted argument made only of operator characters (e.g. `-o ";"`)
-splits the command there.
-Heredocs are read as commands, so a heredoc line that looks like `git push` is checked too.
+not see through scripts in files, functions, `xargs` input or gh aliases (`gh alias set`), and a
+quoted argument made only of operator characters (e.g. `-o ";"`) splits the command there.
+
+Here-document bodies are data (a PR body, a Python script), so they are taken out before the
+command is read: their words neither make it unparsable nor count as commands. Two exceptions: a
+shell that reads the body as its script (`bash <<EOF`, `sh -s <<EOF`) has the body checked as
+commands, and command substitutions in a body with an unquoted delimiter (`<<EOF`) are checked,
+because they run. A `<<` whose delimiter isn't a plain word (e.g. `$((1<<2))`), or a missing
+delimiter line, leaves the command as it is. Backquotes and `$(...)` inside single quotes are
+text, not substitutions.
 
 ## Development
 
