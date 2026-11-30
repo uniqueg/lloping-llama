@@ -1,8 +1,8 @@
 # Lint Markdown, shell and PowerShell scripts; lint, type-check and test the
-# sweeper and the Python hooks; validate the plugin and marketplace manifests;
-# build the docs strictly; run the machine-file collectors on Linux, macOS and
-# Windows. The gate job `passed` ("CI passed") is the only required check of
-# this workflow.
+# sweeper and the Python hooks; validate the plugin and marketplace manifests
+# and check that shipped changes bump the plugin version; build the docs
+# strictly; run the machine-file collectors on Linux, macOS and Windows. The
+# gate job `passed` ("CI passed") is the only required check of this workflow.
 
 name: CI
 
@@ -77,6 +77,29 @@ jobs:
           jq -e --slurpfile p .claude-plugin/plugin.json \
             '.plugins | any(.name == $p[0].name and .source == "./")' \
             .claude-plugin/marketplace.json
+
+  version:
+    name: Plugin version
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      # Claude Code caches plugins by version, so shipped changes need a
+      # bump. Base: the PR's base commit, or the commit before a push (the
+      # parent commit if that one is unknown, e.g. after a new branch)
+      - name: Check the version bump
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          if [[ -z $BASE ]] || ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
+            echo "::warning::base '${BASE}' unknown: checking the last commit only"
+            BASE=HEAD^
+          fi
+          bash tests/check-plugin-version.sh "$BASE"
 
   docs:
     name: Docs
@@ -253,6 +276,7 @@ jobs:
     needs:
       - lint
       - plugin
+      - version
       - docs
       - sweeper
       - smoke
