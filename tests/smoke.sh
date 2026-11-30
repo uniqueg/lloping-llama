@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Smoke tests of the plugin's shell scripts: the status line, the align-repo
 # scripts, the Linux machine-file collector, the hooks and the version check;
-# and a syntax check of the workflow scripts (with node, if installed). Needs bash, jq; touches no
-# network and no GitHub (a stub `gh` is put first on the PATH).
+# and a syntax check of the workflow scripts (with node, if installed). Needs
+# bash, jq; touches no network and no GitHub (a stub `gh` is put first on the
+# PATH).
 #
 # Usage: bash tests/smoke.sh   (from the repository root; CI job `smoke`)
 set -euo pipefail
@@ -322,8 +323,11 @@ vcommit 0.1.0 skills/a/SKILL.md docs/a.md
 base=$(vgit rev-parse HEAD)
 check "version needs a base ref" test "$(vrc)" = 64
 check "version needs a fetched base" test "$(vrc no-such-ref)" = 1
-vcommit 0.1.0 docs/b.md README.md tests/x.sh templates/t.md rules/r.md .github/workflows/ci.yml
+vcommit 0.1.0 docs/b.md README.md tests/x.sh rules/r.md .github/workflows/ci.yml
 check "version passes docs-only changes" test "$(vrc "$base")" = 0
+vcommit 0.1.0 templates/t.md
+check "version counts templates as content" test "$(vrc "$base")" = 1
+vgit reset -q --hard HEAD^
 vcommit 0.1.0 skills/a/SKILL.md
 check "version fails on content without a bump" test "$(vrc "$base")" = 1
 check "version names the changed files" grep -qx '  skills/a/SKILL.md' "$work/version.out"
@@ -347,6 +351,19 @@ check "version counts other manifest fields as content" test "$(vrc "$base")" = 
 vgit reset -q --hard "$base"
 vcommit 0.1.0 hooks/new.sh
 check "version counts new files as content" test "$(vrc "$base")" = 1
+vgit reset -q --hard "$base"
+vcommit 0.1.0-rc.1
+first=$(vgit rev-parse HEAD)
+vcommit 0.1.0 skills/a/SKILL.md
+check "version warns on a base without a comparable version" test "$(vrc "$first")" = 0
+check "version says it didn't compare" grep -q '^warning: .*not compared' "$work/version.out"
+vgit checkout -q --orphan fresh
+vgit rm -q --cached .claude-plugin/plugin.json
+vgit commit -q -m empty
+orphan=$(vgit rev-parse HEAD)
+vgit checkout -q -f main
+check "version passes a manifest that is new" test "$(vrc "$orphan")" = 0
+check "version says the manifest is new" grep -q 'is new' "$work/version.out"
 
 # Workflow scripts parse: wrapped in an async function, as the Workflow tool
 # runs them (top-level await and return), with `export` dropped from meta.

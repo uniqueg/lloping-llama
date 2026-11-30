@@ -25,12 +25,13 @@ included. So:
 - **Every PR that changes shipped content bumps the version** in `.claude-plugin/plugin.json`
   (`MAJOR.MINOR.PATCH`, no pre-release suffix): patch for fixes, minor for new or changed
   components, major for breaking changes (e.g. a removed or renamed skill, agent or hook).
-- Shipped content is everything except `docs/`, `tests/`, `.github/`, `rules/`, `templates/` and
-  the repository metadata (`README.md`, `CONTRIBUTING.md`, `LICENSE`, `CITATION.cff`,
-  `pyproject.toml`, `mkdocs.yml`, `.gitignore` and the Markdown lint and Read the Docs configs).
-  Rules and templates are read from your own clone, not from the plugin cache.
+- Shipped content is everything except docs, tests, CI, rules and repository metadata; the
+  `not_shipped` list in `tests/check-plugin-version.sh` names the exact paths. Rules are imported
+  from your own clone, not from the plugin cache; templates ship, because skills read them from
+  the installed plugin.
 - The version never goes down. When two open PRs both bump it, the second to merge bumps again
-  after merging `main`.
+  after merging `main`. If both merged with the same version anyway, the job fails on `main`:
+  open a follow-up PR that bumps the version at once.
 - CI job `version` (`tests/check-plugin-version.sh <base-ref>`) enforces this against the PR's
   base. Run it locally with `bash tests/check-plugin-version.sh origin/main`.
 

@@ -15,13 +15,14 @@ set -euo pipefail
 
 manifest=.claude-plugin/plugin.json
 # Paths that don't change what an installed plugin does: docs, tests, CI,
-# repository metadata, and the rules and templates users import or copy
-# from their own clone
+# repository metadata, and the rules users import from their own clone.
+# Templates ship: skills read them from the installed plugin.
+# CONTRIBUTING.md ("Versions") names these categories and points here:
+# update it when a category changes
 not_shipped=(
   ':(exclude).github/'
   ':(exclude)docs/'
   ':(exclude)rules/'
-  ':(exclude)templates/'
   ':(exclude)tests/'
   ':(exclude).gitignore'
   ':(exclude).markdownlint-cli2.yaml'
@@ -70,7 +71,8 @@ if [[ $changed == "$manifest" ]] &&
 fi
 
 if [[ ! $old =~ $semver ]]; then
-  echo "ok: the base has no comparable version ('${old}'); version $new"
+  echo "warning: the base has no MAJOR.MINOR.PATCH version ('${old}'): not compared;" \
+    "version $new" >&2
   exit 0
 fi
 # newer <a> <b>: a is a higher version than b
