@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Smoke tests of the plugin's shell scripts: the status line, the align-repo
-# scripts and the Linux machine-file collector. Needs bash, jq; touches no
+# scripts and the Linux machine-file collector; and a syntax check of the
+# workflow scripts (with node, if installed). Needs bash, jq; touches no
 # network and no GitHub (a stub `gh` is put first on the PATH).
 #
 # Usage: bash tests/smoke.sh   (from the repository root; CI job `smoke`)
@@ -288,6 +289,26 @@ check "notify reads quoted, CRLF and unterminated lines" \
   grep -qx 'https://ntfy.example.invalid/q' "$work/curl.args"
 check "notify sends the token" grep -qx 'Authorization: Bearer tk_test' "$work/curl.args"
 check "notify keeps the token out of argv" lacks 'Bearer tk_test' "$(grep -v '^Authorization' "$work/curl.args")"
+
+# Workflow scripts parse: wrapped in an async function, as the Workflow tool
+# runs them (top-level await and return), with `export` dropped from meta.
+# Compiled with vm.Script: `node --check` can pass a broken file, because it
+# retries it as an ES module
+parses() {
+  node -e 'new (require("vm").Script)(require("fs").readFileSync(process.argv[1], "utf8"))' "$1"
+}
+if command -v node >/dev/null; then
+  for wf in "$root"/workflows/*.js; do
+    sed 's/^export const meta/const meta/' "$wf" |
+      { printf '(async () => {\n'; cat; printf '\n})\n'; } >"$work/workflow.js"
+    check "workflow $(basename "$wf") parses" parses "$work/workflow.js"
+  done
+  # shellcheck disable=SC2016 # backticks for JavaScript, not this shell
+  printf 'const x = `a`b`;\n' >"$work/broken.js"
+  check "workflow syntax check catches a stray backtick" fails parses "$work/broken.js"
+else
+  echo "skip  workflow syntax (no node)"
+fi
 
 echo "$failures failure(s)"
 [[ $failures -eq 0 ]]

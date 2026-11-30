@@ -183,8 +183,9 @@ parts work together, an adversarial verifier tries to refute each high and mediu
 last agent writes a ranked Markdown report with a release recommendation. `repo` is the absolute
 path of a clean checkout of the candidate; `context` is free text such as the version and the API
 standard it implements. The agents don't change the repository and post nothing; the functional
-reviewer runs the checks and the app locally, with scratch data in a directory next to the
-checkout. Findings the verifier downgrades to low are listed with the low ones. If the Workflow tool doesn't
+reviewer runs the checks and the app locally. Scratch data goes into `<repo>-review-scratch` next to
+the checkout (returned as `scratch`); remove it after the review. Findings the verifier downgrades
+to low are listed with the low ones. If the Workflow tool doesn't
 find it by name, read `workflows/pre-release-review.js` and pass its text inline as `script` (see
 [Gotchas](gotchas.md)).
 
