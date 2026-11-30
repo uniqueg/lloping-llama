@@ -6,8 +6,8 @@ argument-hint: <what to design or decide>
 
 # Architect
 
-1. Start from requirements and constraints (security boundaries, data classes, compliance, operators'
-   skills, cost). Ask the user for missing ones that change the design.
+1. Start from requirements and constraints (security boundaries, data classes, compliance,
+   operators' skills, cost). Ask the user for missing ones that change the design.
 2. Prefer existing standards and well-maintained components over custom builds; name the standard
    (e.g. GA4GH TES/WES/DRS, OIDC, SPIFFE) and its version.
 3. For each significant decision write an ADR (`docs/adr/NNNN-title.md`, MADR style, or the

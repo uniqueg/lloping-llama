@@ -31,9 +31,9 @@ repository's profile add to them.
    reference the issue (`Refs #<n>`) in the body.
 6. **Review and push** as the coding workflow's review and push steps say (the reviewer agents on
    `git diff <base>...HEAD` before the first push of code changes). Push with a standalone command,
-   not chained with `&&`: `git push -u origin HEAD`. Where the repository's profile gives you no push rights, fork first
-   (`gh repo fork --remote`) and push to the fork. Never push to the default branch, never
-   force-push.
+   not chained with `&&`: `git push -u origin HEAD`. Where the repository's profile gives you no
+   push rights, fork first (`gh repo fork --remote`) and push to the fork. Never push to the
+   default branch, never force-push.
 7. **Draft PR,** with `--draft` as the first flag:
    `gh pr create --draft --repo <owner>/<repo> --base <base-branch> --title "<title>" --body-file <file>`.
    `<title>` is a Conventional Commit subject of at most 50 characters. The body (in a file under

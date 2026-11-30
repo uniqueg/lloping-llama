@@ -12,7 +12,8 @@ The building blocks of a Claude Code setup, and how lloping-llama uses them.
 **Skills**
 :   Folders with a `SKILL.md` (instructions plus a description of when to use them) and optional
     reference files and scripts. Claude loads a skill when its description matches the task, or
-    when you call it as `/<plugin>:<skill>`. Examples: `align-repo`, `implement-issue`, `message-drafts`.
+    when you call it as `/<plugin>:<skill>`. Examples: `align-repo`, `implement-issue`,
+    `message-drafts`.
 
 **Agents**
 :   Subagents: Markdown files with frontmatter (`name`, `description`, `tools`, `model`) that run

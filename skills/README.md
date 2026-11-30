@@ -5,7 +5,7 @@ reference files and scripts. Claude Code loads them when the plugin is enabled; 
 `/lloping-llama:<name>`, or Claude picks them by their description.
 
 ```text
-align-repo/         align a repository with its org's repository policy (policy lives in your overlay)
+align-repo/         align a repository with its org's repository policy (in your overlay)
 architect/          cloud, zero-trust and standards architecture: designs, API design, ADRs
 code-reviewer/      read-only review of someone else's PR or branch; a report, never posted
 implement-issue/    a GitHub issue end to end, up to a ready PR; scripts/codeowners.py lists the
