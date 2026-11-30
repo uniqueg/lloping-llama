@@ -65,7 +65,7 @@ old=$(version "$old_json")
 changed=$(git diff --name-only "$base...HEAD" -- . "${not_shipped[@]}")
 # The version line itself is not a content change of the manifest
 if [[ $changed == "$manifest" ]] &&
-  [[ $(jq -S 'del(.version)' <<<"$old_json") == $(jq -S 'del(.version)' "$manifest") ]]; then
+  [[ $(jq -S 'del(.version)' <<<"$old_json") == "$(jq -S 'del(.version)' "$manifest")" ]]; then
   changed=
 fi
 

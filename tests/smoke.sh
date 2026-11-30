@@ -316,7 +316,8 @@ vrc() {
 }
 git init -q -b main "$vrepo"
 mkdir -p "$vrepo/.claude-plugin"
-echo '{"name": "p", "version": "0.1.0"}' >"$vrepo/.claude-plugin/plugin.json"
+# Brackets and stars in the manifest must not act as glob patterns
+echo '{"name": "p", "version": "0.1.0", "keywords": ["a", "b*"]}' >"$vrepo/.claude-plugin/plugin.json"
 vcommit 0.1.0 skills/a/SKILL.md docs/a.md
 base=$(vgit rev-parse HEAD)
 check "version needs a base ref" test "$(vrc)" = 64
@@ -336,6 +337,8 @@ check "version fails on a pre-release version" test "$(vrc "$base")" = 1
 vgit reset -q --hard "$base"
 vcommit 0.1.1
 check "version passes a bump without content" test "$(vrc "$base")" = 0
+check "version doesn't count the version line as content" \
+  grep -q 'no plugin content changed' "$work/version.out"
 vgit reset -q --hard "$base"
 jq '.description = "new"' "$vrepo/.claude-plugin/plugin.json" >"$work/plugin.json"
 mv "$work/plugin.json" "$vrepo/.claude-plugin/plugin.json"
