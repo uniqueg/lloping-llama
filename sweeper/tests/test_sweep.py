@@ -278,3 +278,26 @@ def test_summary_lists_kept_trash() -> None:
     outcomes = [Outcome(Action("skip", "", "/r/.trash/c-1-kept", KEPT_REASON), "skipped")]
     text = sweep.summarize(outcomes, World(now=0.0), False, True)
     assert "review by hand (tell the user once): /r/.trash/c-1-kept" in text
+
+
+def test_summary_failed_lines_are_complete() -> None:
+    """FAILED lines carry the whole error with its path; extras are counted.
+
+    Regression test (#37): the detail was cut at 80 characters, so the
+    failing path was lost, and lines without a clone (trash pruning)
+    named nothing.
+    """
+    deep = "/r/.trash/c-1/" + "/".join(["very-long-directory-name"] * 6)
+    detail = f"PermissionError: [Errno 13] Permission denied: '{deep}'"
+    outcomes = [
+        Outcome(Action("prune-trash", "", "/r/.trash/c-1", "leftover"), "failed", detail),
+        *(
+            Outcome(Action("delete-clone", f"x{n}", f"/r/x{n}", "safe"), "failed", "boom")
+            for n in range(6)
+        ),
+    ]
+    text = sweep.summarize(outcomes, World(now=0.0), False, True)
+    assert f"FAILED prune-trash /r/.trash/c-1: {detail}\n" in text
+    assert text.count("FAILED ") == 5
+    assert "FAILED delete-clone x3: boom" in text and "FAILED delete-clone x4" not in text
+    assert text.endswith("... and 2 more failures in sweep.log\n")

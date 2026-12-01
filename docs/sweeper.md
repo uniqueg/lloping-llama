@@ -31,6 +31,11 @@ Nothing is installed with pip. `gh`, `docker`, `kind`, `k3d` and `kubectl` are u
   `<root>/.trash/<name>-<ns>`; if anything uses the old or new path after the rename, it is renamed
   back (or kept as `.trash/<name>-<ns>-kept`, never pruned). Other trash leftovers are removed one
   hour after the time in their name, and only if nothing uses them.
+- **Read-only trees are deleted too.** Go's module cache and some tool caches make their files and
+  dirs read-only; a delete adds owner read, write and search permission to the dirs inside the tree
+  it removes when it has to, never outside. Files that another user owns (e.g. a cache a container
+  wrote as `nobody`) can't be changed: that delete fails, and `last-sweep.txt` names the full path
+  and its owner, for you to remove by hand.
 - **Clones in use are never touched**: a process has its working directory, root, executable or an
   open file under the clone, a running container mounts it, or its ledger entry is `running` and
   the clone changed in the last 2 hours.
@@ -43,7 +48,8 @@ Nothing is installed with pip. `gh`, `docker`, `kind`, `k3d` and `kubectl` are u
   14 days and never without a rescue.
 - **One sweep at a time** (lock file), timeouts on every external call, and git runs with
   `--no-optional-locks`, `GIT_TERMINAL_PROMPT=0` and SSH `BatchMode`. The sweeper never writes to
-  a clone's index and fetches with `gc.auto=0`, so it never makes a clone look active.
+  a clone's index and fetches with `gc.auto=0` and without tags, so it never makes a clone look
+  active.
 
 ## Configuration
 
@@ -175,8 +181,9 @@ their resources.
 
 **Last change.** The newest mtime in the clone outside disposable build outputs and `.git` (kept
 build output dirs count), plus `.git/HEAD`, `index`, `logs/HEAD`, the stash and all refs except
-remote-tracking ones (tags and notes count). The sweeper never counts its own fetches, and restores
-the parent's mtime after deleting a build output.
+remote-tracking ones (tags and notes count). The sweeper never counts its own fetches (they don't
+fetch tags, which would land in `refs/tags`), and restores the parent's mtime after deleting a
+build output.
 
 **Build outputs.** `target/ node_modules/ .venv*/ .tox .nox .mypy_cache .pytest_cache .ruff_cache
 dist/ build/ site/ .next/ coverage/ htmlcov/ .nyc_output/ playwright-report/ test-results/
@@ -194,7 +201,10 @@ without git only the unambiguous caches go (`node_modules`, `.venv*`, tool cache
 **Safe work.** A clean tree (untracked files inside untracked unambiguous caches don't count; a
 dir git tracks is work whatever its name; ignored files are disposable), no stash, and every
 commit of HEAD and all local refs (branches, tags, notes) reachable from a ref the remote has now
-(`git ls-remote`, HTTPS first for GitHub, then the remote). Real runs `git fetch --prune` first.
+(`git ls-remote`, HTTPS first for GitHub, then the remote). Real runs first fetch the branches:
+the remote's configured `refs/heads/` refspecs (all branches if there are none), with `--no-tags`
+and `pruneTags` off, so local-only tags stay and fetched ones don't count as activity. They prune
+only if the remote has no other refspecs (e.g. GitHub's `refs/pull/*`), whose refs would go too.
 Without a successful fetch, a tracking ref counts only if GitHub's compare API confirms that the
 branch's current tip still contains it. A local tip inside a PR head that is not local (e.g. after
 "Update branch") is checked with GitHub's compare API.
@@ -259,7 +269,9 @@ All in `<root>/.ledger/`:
 - `sweep.log`: one JSON line per decision (`ts action clone target reason bytes status detail`;
   dry runs do not log), rotated at 5 MB.
 - `last-sweep.txt`: a one-screen summary (freed GB, rescues, totals per action and skip reason),
-  the clones kept for secret-like files and `.trash/*-kept` entries to review by hand.
+  the clones kept for secret-like files and `.trash/*-kept` entries to review by hand, and the
+  first five failures with their whole error, including the failing path (the rest are in
+  `sweep.log`).
 - `gh-cache.json`: gh answers (1 hour for open PRs, 30 days for final ones while a PR head is still
   the branch tip, compare results for good).
 - `state.json`: the time of the last disk notification.
