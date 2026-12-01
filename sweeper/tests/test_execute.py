@@ -21,7 +21,7 @@ from agent_sweeper.ledger import Entry, Ledger, Resource
 from agent_sweeper.rules import SECRETS_REASON, SECRETS_UNKNOWN, Action
 from agent_sweeper.util import Result
 
-from .conftest import FakeRunner, git, pushed
+from .conftest import FakeRunner, age, git, pushed
 
 OK = Result(0, "", "")
 FAIL = Result(1, "", "boom")
@@ -972,3 +972,152 @@ def test_restore_detached_head_and_real_stash_ref(
     names = ("HEAD", "refs/stash-1", "refs/stash", "stash/1")
     got = [git(restored, "rev-parse", f"refs/rescued/{n}").strip() for n in names]
     assert got == [head, head, *stashes]
+
+
+def test_delete_clone_after_own_fetch(
+    make_clone: Callable[[str], Path], root: Path, remote: Path, tmp_path: Path
+) -> None:
+    """The sweep's own fetch does not count as a change since planning.
+
+    Regression test (#37): planning took the last change before
+    ``git fetch``, which also fetched new tags into ``refs/tags``; the
+    re-check before the delete then saw a newer change and skipped the
+    clone, and the next sweeps kept it as recently changed.
+
+    Args:
+        make_clone: Clone factory.
+        root: Clone root.
+        remote: Bare remote.
+        tmp_path: Pytest fixture.
+    """
+    clone = make_clone("c")
+    upstream = tmp_path / "upstream"
+    git(tmp_path, "clone", "-q", str(remote), str(upstream))
+    git(upstream, "commit", "--allow-empty", "-qm", "release")
+    git(upstream, "tag", "-a", "v1.0.0", "-m", "v1.0.0")
+    git(upstream, "push", "-q", "origin", "main", "v1.0.0")
+    age(clone, 3600)
+    planned = last_change(clone, FakeRunner())
+    gitdir = clone / ".git"
+    got = facts.git_facts(clone, gitdir, FakeRunner(), None, time.time(), True, True)
+    assert got.safe
+    assert last_change(clone, FakeRunner()) == planned
+    extra = {"safe": True, "last_change": planned, "fingerprint": fingerprint(clone, FakeRunner())}
+    act = Action("delete-clone", "c", str(clone), "safe", extra=extra)
+    assert one(ex(root), act).status == "done"
+    assert not clone.exists()
+
+
+def test_delete_clone_after_build_output_delete(
+    make_clone: Callable[[str], Path], root: Path
+) -> None:
+    """The sweep's own build output delete does not count as a change.
+
+    Args:
+        make_clone: Clone factory.
+        root: Clone root.
+    """
+    clone = make_clone("c")
+    (clone / "node_modules" / "p").mkdir(parents=True)
+    (clone / "pkg" / ".venv" / "lib").mkdir(parents=True)
+    age(clone, 3600)
+    planned = last_change(clone, FakeRunner())
+    executor = ex(root)
+    for out in (clone / "node_modules", clone / "pkg" / ".venv"):
+        act = Action("delete-build-output", "c", str(out), "idle")
+        assert one(executor, act).status == "done"
+    assert last_change(clone, FakeRunner()) == planned
+    extra = {"safe": True, "last_change": planned}
+    act = Action("delete-clone", "c", str(clone), "safe", extra=extra)
+    assert one(executor, act).status == "done"
+
+
+def read_only_tree(top: Path) -> Path:
+    """Build a tree like Go's module cache: read-only files and dirs.
+
+    Args:
+        top: Directory to create.
+
+    Returns:
+        ``top``.
+    """
+    mod = top / "pkg" / "mod" / "example.org" / "m@v1.0.0"
+    (mod / "sub").mkdir(parents=True)
+    (mod / "go.mod").write_text("module m\n")
+    (mod / "sub" / "a.go").write_text("package sub\n")
+    locked = top / "locked"
+    (locked / "inner").mkdir(parents=True)
+    (locked / "inner" / "f").write_text("x")
+    for dirpath, dirs, files in os.walk(top, topdown=False):
+        for name in files:
+            os.chmod(os.path.join(dirpath, name), 0o400)
+        for name in dirs:
+            os.chmod(os.path.join(dirpath, name), 0o500)
+    os.chmod(locked / "inner", 0o000)
+    os.chmod(locked, 0o000)
+    return top
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores file permissions")
+def test_delete_read_only_trees(make_clone: Callable[[str], Path], root: Path) -> None:
+    """Read-only files and dirs (Go module, pre-commit caches) are deleted.
+
+    Regression test (#37): rmtree failed with PermissionError on them,
+    which left partial deletes behind, in the clone or in the trash.
+
+    Args:
+        make_clone: Clone factory.
+        root: Clone root.
+    """
+    clone = make_clone("c")
+    read_only_tree(clone / ".cache")
+    executor = ex(root)
+    act = Action("delete-build-output", "c", str(clone / ".cache"), "idle")
+    assert one(executor, act).status == "done"
+    assert not (clone / ".cache").exists()
+
+    read_only_tree(clone / ".tools")
+    act = Action("delete-clone", "c", str(clone), "unsafe", extra={"safe": False})
+    assert one(executor, act).status == "done"
+    assert not clone.exists()
+    assert list((root / ".trash").iterdir()) == []
+
+    left = root / ".trash" / "d-1"
+    read_only_tree(left)
+    assert one(executor, Action("prune-trash", "", str(left), "x")).status == "done"
+    assert not left.exists()
+
+    rescue = root / ".rescue" / "d-2026-01-01"
+    read_only_tree(rescue)
+    os.chmod(rescue, 0o000)  # not even the top dir can be listed
+    assert one(executor, Action("prune-rescue", "d", str(rescue), "old")).status == "done"
+    assert not rescue.exists()
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores file permissions")
+def test_delete_foreign_owned_tree_fails_clearly(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A dir the user cannot make writable fails with its full path and owner.
+
+    Files that a container wrote as another user (e.g. a trivy cache owned
+    by ``nobody``) cannot be made writable; the failure names the path.
+
+    Args:
+        root: Clone root.
+        monkeypatch: Pytest fixture.
+    """
+    clone = root / "c"
+    read_only_tree(clone / ".cache")
+
+    def not_owner(path: object, mode: int) -> None:
+        raise PermissionError(1, "Operation not permitted", str(path))
+
+    monkeypatch.setattr("agent_sweeper.util.os.chmod", not_owner)
+    act = Action("delete-build-output", "c", str(clone / ".cache"), "idle")
+    out = one(ex(root), act)
+    monkeypatch.undo()
+    assert out.status == "failed"
+    assert out.detail.startswith("PermissionError: ")
+    assert f"'{clone / '.cache'}/" in out.detail
+    assert f"owner uid {os.getuid()}" in out.detail
