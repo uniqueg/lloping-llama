@@ -549,6 +549,51 @@ def _git(path: Path, runner: Runner, *args: str, stdin: str | None = None) -> Re
     )
 
 
+def fetch_refspecs(configured: list[str], remote: str) -> tuple[list[str], bool]:
+    """Choose the refspecs of the planning fetch: branches only.
+
+    Fetched tags would land in ``refs/tags``, which counts as activity, and
+    pruned tags may be unpushed work; ``ls-remote`` lists the remote's tags
+    anyway. Narrow configs (single-branch clones) stay narrow.
+
+    Args:
+        configured: The remote's ``remote.<name>.fetch`` values.
+        remote: Remote name.
+
+    Returns:
+        The refspecs, and whether ``--prune`` is safe: not if another
+        refspec (e.g. GitHub's ``refs/pull/*``) writes refs that a prune
+        for the branch refspecs would delete.
+    """
+    branches = [r for r in configured if r.lstrip("+").startswith("refs/heads/")]
+    others = [
+        r for r in configured if r not in branches and not r.lstrip("+").startswith("refs/tags/")
+    ]
+    return branches or [f"+refs/heads/*:refs/remotes/{remote}/*"], not others
+
+
+def _fetch_branches(path: Path, runner: Runner, remote: str) -> bool:
+    """Fetch a remote's branches without tags and without pruning tags.
+
+    Args:
+        path: Clone directory.
+        runner: Command runner.
+        remote: Remote name.
+
+    Returns:
+        Whether the fetch succeeded.
+    """
+    configured = _git(path, runner, "config", "--get-all", f"remote.{remote}.fetch")
+    refspecs, prune = fetch_refspecs(configured.out.split(), remote)
+    cmd = [
+        "git", "-C", str(path), "-c", "gc.auto=0", "-c", "maintenance.auto=false",
+        # Second guard: git ignores pruneTags with command-line refspecs.
+        "-c", "fetch.pruneTags=false", "-c", f"remote.{remote}.pruneTags=false",
+        "fetch", *(["--prune"] if prune else []), "--no-tags", "--quiet", remote, *refspecs,
+    ]  # fmt: skip
+    return runner(cmd, timeout=config.TIMEOUT_GIT_REMOTE).ok
+
+
 def tracked_dirs(path: Path, runner: Runner) -> set[str] | None:
     """List every directory that holds files git tracks.
 
@@ -683,35 +728,7 @@ def git_facts(
             gh_repos.append(repo)
         if not online:
             continue
-        fetched = (
-            fetch
-            and runner(
-                [
-                    "git",
-                    "-C",
-                    str(path),
-                    "-c",
-                    "gc.auto=0",
-                    "-c",
-                    "maintenance.auto=false",
-                    # Branches only, whatever the config says: fetched tags
-                    # would land in refs/tags, which counts as activity, and
-                    # pruned tags may be unpushed work. ls-remote lists the
-                    # remote's tags anyway.
-                    "-c",
-                    "fetch.pruneTags=false",
-                    "-c",
-                    f"remote.{remote}.pruneTags=false",
-                    "fetch",
-                    "--prune",
-                    "--no-tags",
-                    "--quiet",
-                    remote,
-                    f"+refs/heads/*:refs/remotes/{remote}/*",
-                ],
-                timeout=config.TIMEOUT_GIT_REMOTE,
-            ).ok
-        )
+        fetched = fetch and _fetch_branches(path, runner, remote)
         # Public GitHub repositories answer over HTTPS without SSH keys, so
         # the sweeper works without an SSH agent; the remote is the fallback.
         targets = [f"https://github.com/{repo}.git", remote] if repo else [remote]

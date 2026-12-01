@@ -201,9 +201,10 @@ without git only the unambiguous caches go (`node_modules`, `.venv*`, tool cache
 **Safe work.** A clean tree (untracked files inside untracked unambiguous caches don't count; a
 dir git tracks is work whatever its name; ignored files are disposable), no stash, and every
 commit of HEAD and all local refs (branches, tags, notes) reachable from a ref the remote has now
-(`git ls-remote`, HTTPS first for GitHub, then the remote). Real runs first fetch the branches
-(`git fetch --prune --no-tags <remote> '+refs/heads/*:refs/remotes/<remote>/*'`, with `pruneTags`
-off): never tags, so local-only tags stay and fetched ones don't count as activity.
+(`git ls-remote`, HTTPS first for GitHub, then the remote). Real runs first fetch the branches:
+the remote's configured `refs/heads/` refspecs (all branches if there are none), with `--no-tags`
+and `pruneTags` off, so local-only tags stay and fetched ones don't count as activity. They prune
+only if the remote has no other refspecs (e.g. GitHub's `refs/pull/*`), whose refs would go too.
 Without a successful fetch, a tracking ref counts only if GitHub's compare API confirms that the
 branch's current tip still contains it. A local tip inside a PR head that is not local (e.g. after
 "Update branch") is checked with GitHub's compare API.

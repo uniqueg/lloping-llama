@@ -996,3 +996,40 @@ def test_fetch_keeps_local_tags(make_clone: Callable[[str], Path], remote: Path)
     git(clone, "config", "--add", "remote.origin.fetch", "+refs/tags/*:refs/tags/*")
     facts.git_facts(clone, clone / ".git", FakeRunner(), None, 0.0, True, True)
     assert git(clone, "tag", "-l").split() == ["local-only"]
+
+
+def test_fetch_follows_configured_branch_refspecs(
+    make_clone: Callable[[str], Path], remote: Path, tmp_path: Path
+) -> None:
+    """Single-branch clones stay narrow; refs of other refspecs are not pruned.
+
+    Args:
+        make_clone: Clone factory.
+        remote: Bare remote.
+        tmp_path: Pytest fixture.
+    """
+    git(remote, "branch", "feat", "main")
+    git(remote, "update-ref", "refs/pull/1/head", "main")
+    narrow = tmp_path / "narrow"
+    git(tmp_path, "clone", "-q", "--single-branch", "--branch", "main", str(remote), str(narrow))
+    facts.git_facts(narrow, narrow / ".git", FakeRunner(), None, 0.0, True, True)
+    assert git(narrow, "for-each-ref", "--format=%(refname)", "refs/remotes").split() == [
+        "refs/remotes/origin/main"
+    ]
+
+    clone = make_clone("c")
+    git(
+        clone,
+        "config",
+        "--add",
+        "remote.origin.fetch",
+        "+refs/pull/*/head:refs/remotes/origin/pr/*",
+    )
+    git(clone, "fetch", "-q", "origin")
+    facts.git_facts(clone, clone / ".git", FakeRunner(), None, 0.0, True, True)
+    refs = git(clone, "for-each-ref", "--format=%(refname)", "refs/remotes").split()
+    assert "refs/remotes/origin/pr/1" in refs and "refs/remotes/origin/feat" in refs
+
+    assert facts.fetch_refspecs([], "origin") == (["+refs/heads/*:refs/remotes/origin/*"], True)
+    assert facts.fetch_refspecs(["refs/heads/a:refs/remotes/o/a", "+refs/tags/*:refs/tags/*"],
+                                "o") == (["refs/heads/a:refs/remotes/o/a"], True)  # fmt: skip
