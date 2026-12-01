@@ -821,6 +821,8 @@ def gh_actions(words: Sequence[str], ctx: Context) -> list[Action]:
     rest = list(words[i:]) + moved
     if head == ["pr", "merge"]:
         return gh_pr_merge(rest, ctx)
+    if head == ["pr", "edit"]:
+        return gh_pr_edit(rest, ctx)
     if head[:1] == ["api"]:
         return gh_api(head[1:] + rest, ctx)
     return []
@@ -838,6 +840,70 @@ class PullMerge(Action):
 
     pr: str | None = None
     auto: bool = False
+
+
+@dataclass(frozen=True)
+class PullEdit(Action):
+    """A change of a PR's base branch, which changes the files a merge lands.
+
+    The gate never objects to it on its own; a guarded merge in the same
+    command asks (``merge_asks``).
+    """
+
+
+GH_PR_EDIT_VALUE_OPTIONS = frozenset(
+    {
+        "-R",
+        "--repo",
+        "-B",
+        "--base",
+        "-b",
+        "--body",
+        "-F",
+        "--body-file",
+        "-t",
+        "--title",
+        "-m",
+        "--milestone",
+        "--add-assignee",
+        "--remove-assignee",
+        "--add-label",
+        "--remove-label",
+        "--add-project",
+        "--remove-project",
+        "--add-reviewer",
+        "--remove-reviewer",
+    }
+)
+
+
+def gh_pr_edit(args: Sequence[str], ctx: Context) -> list[Action]:
+    """Turn ``gh pr edit`` arguments into an action if they change the base.
+
+    Args:
+        args: Arguments after ``edit``.
+        ctx: The command's context.
+
+    Returns:
+        A base change, or nothing for other edits.
+
+    Raises:
+        GateError: If the repository of a base change can't be determined.
+    """
+    options, positionals = split_options(args, GH_PR_EDIT_VALUE_OPTIONS)
+    if not ({"-B", "--base"} & set(options)):
+        return []
+    repo_values = options.get("-R", []) + options.get("--repo", [])
+    repos: tuple[str, ...] = ()
+    if repo_values:
+        repo = repo_from_gh_arg(repo_values[-1])
+        if repo is None:
+            raise GateError(f"cannot read the repository {repo_values[-1]!r}")
+        repos = (repo,)
+    if positionals and positionals[0].startswith(("http://", "https://")):
+        url_repo = repo_from_gh_arg(positionals[0])
+        repos = tuple(dict.fromkeys((*repos, *((url_repo,) if url_repo else ()))))
+    return [PullEdit("push", repos or gh_default_repos(ctx), "gh pr edit --base")]
 
 
 def gh_pr_merge(args: Sequence[str], ctx: Context) -> list[Action]:
@@ -911,9 +977,15 @@ def gh_api(args: Sequence[str], ctx: Context) -> list[Action]:
     if rest is None:
         return []
     kinds = [k for p, ms, k in API_RULES if method in ms and p.match(rest)]
-    if not kinds:
+    # A PATCH of a PR's base changes the files a later merge lands
+    base_change = (
+        method == "PATCH"
+        and re.match(r"^pulls/\d+$", rest) is not None
+        and any(f.partition("=")[0] == "base" for f in fields)
+    )
+    if not kinds and not base_change:
         return []
-    kind = kinds[0]
+    kind = kinds[0] if kinds else "push"
     what = f"gh api {method} {endpoint}"
     if m is None:
         return [Action(kind, (), what)]
@@ -926,6 +998,8 @@ def gh_api(args: Sequence[str], ctx: Context) -> list[Action]:
     if kind == "merge":
         pull = re.match(r"^pulls/(\d+)/merge$", rest)
         return [PullMerge(kind, repos, what, pr=pull[1] if pull else None)]
+    if base_change:
+        return [PullEdit(kind, repos, what)]
     return [Action(kind, repos, what)]
 
 
@@ -1185,6 +1259,11 @@ def read_merge_asks(data: Mapping[str, Any], where: str, path: Path) -> MergeAsk
     paths = value.get("paths")
     if not isinstance(paths, list) or not paths or not all(isinstance(p, str) and p for p in paths):
         raise GateError(f"{path}: {where}: `merge_asks.paths` must be a non-empty list of paths")
+    if any(p.startswith("/") for p in paths):
+        raise GateError(
+            f"{path}: {where}: `merge_asks.paths` are relative to the repository root; "
+            "drop the leading /"
+        )
     who = value.get("who")
     if who is not None and not isinstance(who, str):
         raise GateError(f"{path}: {where}: `merge_asks.who` must be a GitHub login")
@@ -1225,19 +1304,18 @@ def path_match(pattern: str, path: str) -> bool:
     """Match a file path against a guarded path pattern.
 
     Args:
-        pattern: The pattern: ``dir/`` matches everything below the folder
-            (like ``dir/**``); ``*`` and ``?`` don't match ``/``; ``**``
-            matches across folders, and ``**/`` also matches no folder.
+        pattern: The pattern: it matches the path itself and, if it names a
+            folder, everything below it (``dir`` and ``dir/`` like
+            ``dir/**``); ``*`` and ``?`` don't match ``/``; ``**`` matches
+            across folders, and ``**/`` also matches no folder.
         path: The file path, relative to the repository root.
 
     Returns:
         Whether the path matches.
     """
-    if pattern.endswith("/"):
-        pattern += "**"
-    parts = re.findall(r"\*\*/|\*\*|\*|\?|[^*?]+", pattern)
+    parts = re.findall(r"\*\*/|\*\*|\*|\?|[^*?]+", pattern.rstrip("/"))
     regex = "".join(PATH_WILDCARDS.get(part) or re.escape(part) for part in parts)
-    return re.fullmatch(regex, path) is not None
+    return re.fullmatch(regex + "(?:/.*)?", path) is not None
 
 
 def pr_files(repo: str, pr: str) -> list[str] | None:
@@ -1252,7 +1330,10 @@ def pr_files(repo: str, pr: str) -> list[str] | None:
         if gh failed, is missing, ran out of time or GitHub may have cut the
         list short.
     """
-    owner_repo = "/".join(repo.split("/")[-2:])
+    parts = repo.split("/")
+    owner_repo = "/".join(parts[-2:])
+    # A host with a dot is another GitHub instance; one without is an SSH alias
+    host = ["--hostname", parts[0]] if len(parts) == 3 and "." in parts[0] else []
     timeout = min(GH_TIMEOUT, STARTED + GH_BUDGET - time.monotonic())
     if timeout <= 0:
         return None
@@ -1261,6 +1342,7 @@ def pr_files(repo: str, pr: str) -> list[str] | None:
             [
                 "gh",
                 "api",
+                *host,
                 f"repos/{owner_repo}/pulls/{pr}/files?per_page=100",
                 "--paginate",
                 "--jq",
@@ -1308,8 +1390,9 @@ def guarded_merge(
     if any(other.kind == "push" for other in others):
         return Decision(
             "ask",
-            f"{where}: the same command also pushes, which may change PR #{action.pr} after "
-            f"the gate lists its files; merge in a command of its own; {tail}",
+            f"{where}: the same command also pushes or changes a PR's base, which may change "
+            f"PR #{action.pr} after the gate lists its files; merge in a command of its own; "
+            f"{tail}",
         )
     if action.auto:
         return Decision(
@@ -1352,6 +1435,8 @@ def decide(
         (``merge_asks``) turn an allowed merge into ``ask``, also where
         ``allowed_actions`` lists merges, and never weaken a ``deny``.
     """
+    if isinstance(action, PullEdit):
+        return None
     decision = profile_decision(action, repo, entry, profiles)
     if decision is not None and decision.verdict == "deny":
         return decision

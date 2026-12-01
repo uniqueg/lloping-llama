@@ -189,10 +189,10 @@ def test_many_guarded_files_are_shortened(
     assert "and 3 more" in result[1]
 
 
-def test_renamed_file_counts_by_old_name(
+def test_old_name_of_a_renamed_file_counts(
     tmp_path: Path, config: Path, gh_log: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Moving a file out of a guarded path is guarded too (previous_filename)."""
+    """An old file name in the list (previous_filename, see the --jq filter) counts too."""
     files(monkeypatch, "other/gate.py", "hooks/gate.py")
     result = run("gh pr merge 7 --repo you/kit", tmp_path, config)
     assert result is not None
@@ -304,6 +304,7 @@ def test_profile_verdicts_combine(
         ("{paths: ['']}", "`merge_asks.paths` must be a non-empty list"),
         ("{paths: [a/], who: [x]}", "`merge_asks.who` must be a GitHub login"),
         ("{paths: [a/], extra: 1}", "unknown `merge_asks` field"),
+        ("{paths: [/hooks/]}", "drop the leading /"),
     ],
 )
 def test_invalid_merge_asks(tmp_path: Path, value: str, needle: str) -> None:
@@ -324,7 +325,9 @@ def test_invalid_merge_asks(tmp_path: Path, value: str, needle: str) -> None:
     [
         ("hooks/", "hooks/a.py", True),
         ("hooks/", "hooks/sub/a.py", True),
-        ("hooks/", "hooks", False),
+        ("hooks/", "hooks", True),
+        ("hooks", "hooks/a.py", True),
+        ("hooks", "hooksx/a.py", False),
         ("hooks/", "skills/hooks/a.py", False),
         ("generic/*/settings/", "generic/x/settings/a/b.json", True),
         ("generic/*/settings/", "generic/x/y/settings/a.json", False),
@@ -336,6 +339,7 @@ def test_invalid_merge_asks(tmp_path: Path, value: str, needle: str) -> None:
         ("generic/*/settings/**", "generic/x/settings/a.json", True),
         ("profiles.yaml", "profiles.yaml", True),
         ("profiles.yaml", "me/profiles.yaml", False),
+        ("rules/*.md", "rules/global.md/x", True),
         ("file?.md", "file1.md", True),
         ("file?.md", "file/.md", False),
         ("a+b.md", "a+b.md", True),
@@ -432,3 +436,53 @@ def test_who_defaults_to_the_entry_people(
     result = run("gh pr merge 7 --repo you/sole", tmp_path, path)
     assert result is not None
     assert "the owner merges these" in result[1]
+
+
+@pytest.mark.parametrize(
+    "edit",
+    [
+        "gh pr edit 12 -R you/kit --base main",
+        "gh pr edit https://github.com/you/kit/pull/12 -B main",
+        "gh pr edit 12 --repo=you/kit --base=main --title x",
+        "gh api -X PATCH repos/you/kit/pulls/12 -f base=main",
+    ],
+)
+def test_base_change_in_the_same_command_asks(
+    tmp_path: Path, config: Path, gh_log: Path, monkeypatch: pytest.MonkeyPatch, edit: str
+) -> None:
+    """A base change in the same command changes the files the merge lands."""
+    files(monkeypatch, "docs/a.md")
+    result = run(f"{edit} && gh pr merge 12 -R you/kit --squash", tmp_path, config)
+    assert result is not None
+    assert "changes a PR's base" in result[1]
+    assert calls(gh_log) == []
+
+
+def test_other_edits_pass(tmp_path: Path, config: Path, gh_log: Path) -> None:
+    """Base changes alone, other edits and other PATCH calls are no objection."""
+    for command in (
+        "gh pr edit 12 -R you/kit --base main",
+        "gh pr edit 12 -R upstream-org/tool --base main",
+        "gh api -X PATCH repos/you/kit/pulls/12 -f base=main",
+        "gh pr edit 12 -R you/kit --title x",
+        "gh api -X PATCH repos/you/kit/pulls/12 -f title=x",
+    ):
+        assert run(command, tmp_path, config) is None, command
+    result = run("gh pr edit 12 -R justaname --base main", tmp_path, config)
+    assert result is not None
+    assert "cannot read the repository" in result[1]
+
+
+def test_other_github_hosts(tmp_path: Path, gh_log: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Another GitHub instance is asked with --hostname; an SSH alias isn't."""
+    files(monkeypatch, "hooks/gate.py")
+    path = tmp_path / "hosts.yaml"
+    path.write_text(
+        "repositories:\n"
+        "  - match: ghe.example.com/you/kit\n    profile: owner-sole\n"
+        "    merge_asks: {paths: [hooks/]}\n",
+        encoding="utf-8",
+    )
+    result = run("gh pr merge https://ghe.example.com/you/kit/pull/3", tmp_path, path)
+    assert result is not None
+    assert calls(gh_log)[0].startswith("api --hostname ghe.example.com repos/you/kit/pulls/3/")

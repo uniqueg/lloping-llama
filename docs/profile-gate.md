@@ -120,23 +120,25 @@ repositories:
       paths: [hooks/, rules/, "settings/**/*.json", profiles.yaml]
 ```
 
-Patterns are relative to the repository root: `dir/` matches everything below the folder (like
-`dir/**`), `*` and `?` match within one folder, `**` across folders (`a/**/b` also matches `a/b`);
-anything else is an exact path. The gate lists the PR's files with
-`gh api repos/<owner>/<repo>/pulls/<n>/files`, so it needs an authenticated `gh` for these
-repositories; a renamed file counts under its old and its new name. All lists of one command share
-40 seconds, below the hook's timeout. A PR URL's repository is checked even when `--repo` names
-another one.
+Patterns are relative to the repository root, without a leading `/`. A pattern matches the path
+itself and, if it names a folder, everything below it (`hooks`, `hooks/` and `hooks/**` alike); `*`
+and `?` match within one folder, `**` across folders (`a/**/b` also matches `a/b`). The gate lists
+the PR's files with `gh api repos/<owner>/<repo>/pulls/<n>/files` (with `--hostname` for a GitHub
+instance other than github.com), so it needs an authenticated `gh` for these repositories; a
+renamed file counts under its old and its new name. All lists of one command share 40 seconds,
+below the hook's timeout.
 
 It asks without listing the files when it can't tell the PR (`gh pr merge` without a number or PR
 URL, a branch merge through `POST merges`), for auto-merges (`gh pr merge --auto`), whose PR may
-change before it merges, when the same command also pushes, when the list fails or runs out of
-time, and when the PR has 3000 files or more (GitHub lists no more).
+change before it merges, when the same command also pushes or changes a PR's base (`gh pr edit
+--base`, `gh api -X PATCH .../pulls/<n> -f base=...`), when the list fails or runs out of time, and
+at 3000 listed names (GitHub lists no more files; old names of renamed files count too).
 
 The prompt goes to whoever runs the session; answer it only as the person `who` names. Guarded
 paths gate merges only: pushes to the default branch bypass them, so protect that branch with a
-ruleset. A push from another session between the file list and the merge isn't seen; pass
-`--match-head-commit <sha>` to `gh pr merge` to pin the merge to the commit you checked.
+ruleset. Changes from another session between the file list and the merge, and base changes through
+GraphQL (`updatePullRequest`), aren't seen; pass `--match-head-commit <sha>` to `gh pr merge` to pin
+the merge to the commit you checked, and merge in a command of its own.
 
 ### Unknown repositories
 
@@ -153,8 +155,8 @@ Command        Repository
 git push       the push URLs of the remote named in the command (or --repo), else of the
                branch's pushRemote, remote.pushDefault, the branch's remote or origin;
                a URL in the command is used directly; local paths pass
-gh pr merge    --repo/-R, else the repository in a PR URL, else GH_REPO, else the remote
-               marked by gh repo set-default, else all remotes (the strictest one counts)
+gh pr merge    --repo/-R and the repository in a PR URL (both count), else GH_REPO, else the
+               remote marked by gh repo set-default, else all remotes (the strictest one counts)
 gh api         repos/<owner>/<repo>/... in the endpoint; {owner}/{repo} as for gh pr merge
 ```
 
