@@ -68,6 +68,8 @@ responsibilities  maintainer                   what you may decide yourself
 extra_rights      developer (optional)         rights beyond issues, PRs and feature branches
 allowed_actions   any (optional)               actions the profile gate lets through (push,
                                                merge); also per profile under `profiles`
+merge_asks        any (optional)               guarded paths: merges of PRs that touch them
+                                               ask `who` (see Profile gate)
 ```
 
 Instead of the `repositories` list, entries may also go into a `repos` mapping keyed by name or

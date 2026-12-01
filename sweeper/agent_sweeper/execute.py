@@ -39,7 +39,7 @@ from agent_sweeper.facts import (
 )
 from agent_sweeper.ledger import Ledger
 from agent_sweeper.rules import KEPT_SUFFIX, SECRETS_REASON, SECRETS_UNKNOWN, Action
-from agent_sweeper.util import Result, run, which, within
+from agent_sweeper.util import Result, rmtree, run, which, within
 
 #: Callable that tells whether a path (or anything below it) is in use now.
 InUse = Callable[[str], bool]
@@ -210,7 +210,7 @@ class Executor:
         if target.is_symlink():
             target.unlink()
         elif target.exists():
-            shutil.rmtree(target)
+            rmtree(target)
         os.utime(parent, ns=(st.st_atime_ns, st.st_mtime_ns))
         return "done", ""
 
@@ -519,7 +519,7 @@ class Executor:
                 os.rename(moved, moved.with_name(moved.name + KEPT))
                 return "failed", f"in use after rename; left in {moved}{KEPT}"
             return "skipped", "in use after rename"
-        shutil.rmtree(moved)
+        rmtree(moved)
         if main:
             self.runner(
                 ["git", "-C", str(main), "worktree", "prune"], timeout=config.TIMEOUT_GIT_LOCAL
@@ -664,7 +664,7 @@ class Executor:
         """
         if not within(action.target, self.cfg.rescue_dir):
             return "skipped", "target outside rescue dir"
-        shutil.rmtree(action.target)
+        rmtree(action.target)
         return "done", ""
 
     def do_prune_trash(self, action: Action) -> tuple[str, str]:
@@ -683,7 +683,7 @@ class Executor:
             return "skipped", "trash entry too young"
         if self.in_use(target):
             return "skipped", "trash entry in use"
-        shutil.rmtree(target)
+        rmtree(target)
         return "done", ""
 
     def do_notify(self, action: Action) -> tuple[str, str]:

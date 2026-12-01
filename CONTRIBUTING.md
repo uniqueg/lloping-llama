@@ -46,6 +46,7 @@ hooks/hooks.json          event hooks; scripts next to it, via ${CLAUDE_PLUGIN_R
 workflows/<name>.js       Workflow tool scripts
 bin/<name>                executables, on the Bash tool's PATH while the plugin is enabled
 sweeper/                  Python package behind bin/agent-sweep and bin/agent-ledger, with tests
+policy/                   the repo-policy engine (Python package), its JSON Schema, sample spec and tests
 rules/                    global rules users import (not loaded by the plugin)
 templates/                files users copy (not loaded by the plugin)
 tests/                    smoke tests, the shell lint script, and the tests of the Python hooks
@@ -73,6 +74,9 @@ npx --yes @anthropic-ai/claude-code@<CLAUDE_CODE_VERSION> plugin validate --stri
 npx --yes @anthropic-ai/claude-code@<CLAUDE_CODE_VERSION> plugin validate --strict .claude-plugin/marketplace.json
 # Sweeper (Python): lint, types, tests with 100 % coverage
 cd sweeper && python3 -m venv .venv && .venv/bin/pip install -e '.[test]' && .venv/bin/ruff check . \
+  && .venv/bin/ruff format --check . && .venv/bin/mypy && .venv/bin/pytest; cd ..
+# Repo policy engine (Python): lint, types, tests with 100 % coverage
+cd policy && python3 -m venv .venv && .venv/bin/pip install -e '.[test]' && .venv/bin/ruff check . \
   && .venv/bin/ruff format --check . && .venv/bin/mypy && .venv/bin/pytest; cd ..
 # Docs
 python3 -m venv .venv && .venv/bin/pip install '.[docs]' && .venv/bin/mkdocs build --strict

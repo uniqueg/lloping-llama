@@ -3,9 +3,9 @@
 lloping-llama is a [Claude Code](https://code.claude.com/docs/) plugin for agent-assisted software
 and project work. It ships:
 
-- **Agents** that review a branch before every push: an adversarial reviewer (correctness,
-  security), a quality reviewer (maintainability, tests, docs) and a contract reviewer (API and
-  spec style, ecosystem conventions, docs coverage, PR-body claims).
+- **Agents** that review a branch before its PR is marked ready: an adversarial reviewer
+  (correctness, security), a quality reviewer (maintainability, tests, docs) and a contract reviewer
+  (API and spec style, ecosystem conventions, docs coverage, PR-body claims).
 - **Skills** for recurring jobs: `align-repo` audits a repository against its organization's
   policy and writes one instruction set; `message-drafts` turns messages for people into unsent
   Slack drafts (see [Messages](messages.md)).

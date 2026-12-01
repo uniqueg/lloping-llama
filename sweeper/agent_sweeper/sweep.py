@@ -27,6 +27,8 @@ from agent_sweeper.rules import KEPT_REASON, SECRETS_REASON, SECRETS_UNKNOWN, Ac
 from agent_sweeper.util import run
 
 LOG_MAX_BYTES = 5 * 1024 * 1024
+#: FAILED lines in the summary; the rest is in sweep.log.
+MAX_FAILED = 5
 GB = 1024**3
 
 
@@ -101,8 +103,11 @@ def summarize(outcomes: list[Outcome], world: World, dry_run: bool, online: bool
         lines += ["", "Kept after a failed delete, review by hand (tell the user once): "
                   + ", ".join(stuck)]  # fmt: skip
     failed = [o for o in outcomes if o.status == "failed"]
-    for o in failed[:5]:
-        lines.append(f"FAILED {o.action.kind} {o.action.clone}: {o.detail[:80]}")
+    for o in failed[:MAX_FAILED]:
+        # The whole detail: it ends with the failing path.
+        lines.append(f"FAILED {o.action.kind} {o.action.clone or o.action.target}: {o.detail}")
+    if len(failed) > MAX_FAILED:
+        lines.append(f"... and {len(failed) - MAX_FAILED} more failures in sweep.log")
     return "\n".join(lines) + "\n"
 
 

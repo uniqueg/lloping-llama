@@ -1,7 +1,7 @@
 # lloping-llama
 
-A Claude Code plugin with skills, agents, hooks, workflows and templates for agent-assisted
-software and project work: reviewers that check a branch before every push, a skill that aligns
+A Claude Code plugin with skills, agents, hooks, workflows and templates for agent-assisted software
+and project work: reviewers that check a branch before its PR is marked ready, a skill that aligns
 repositories with an organization's policy, a status line that shows your usage limits, and a
 template for a private **overlay** that holds everything about you, your organizations and your
 projects. The kit stays generic; your overlay makes it yours.
@@ -54,6 +54,7 @@ output-styles/    Terse: short replies, context only for decisions, minimal to-d
 bin/              claude-statusline, agent-sweep, agent-ledger, claude-notify (on the Bash tool's PATH
                   while the plugin is enabled)
 sweeper/          Python package of agent-sweep and agent-ledger, with its tests
+policy/           repo-policy: checks repositories against an org's repository policy (read-only)
 rules/            global.md: generic global rules to import
 templates/        overlay/: the structure of your private overlay, with fill-in instructions;
                   systemd/: the sweeper's user units
@@ -62,10 +63,10 @@ docs/             the documentation (MkDocs Material)
 
 ## Use
 
-- **Before every push**, ask Claude to run the reviewers on your branch, e.g. "review this branch
-  against origin/main: the adversarial reviewer, and in parallel the quality reviewer followed by
-  the contract reviewer". They read the diff, verify each finding and report; they never edit,
-  commit or push.
+- **Before you mark a PR ready** (and before every push after that), ask Claude to run the reviewers
+  on your branch, e.g. "review this branch against origin/main: the adversarial reviewer, and in
+  parallel the quality reviewer followed by the contract reviewer". They read the diff, verify each
+  finding and report; they never edit, commit or push.
 - **Align a repository** with your org's policy: `/lloping-llama:align-repo example-org/example-repo`
   (the policy lives in your overlay, see below).
 - **Clean up after agents**: `agent-ledger` records each agent's clone and resources, and

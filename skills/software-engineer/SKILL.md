@@ -20,8 +20,9 @@ argument-hint: <what to build or fix>
    README) in the same PR.
 8. Run the project's existing tests, linters, type checks and build. Fix failures you caused; report
    pre-existing ones without fixing them silently.
-9. Review, push and open the PR as the coding workflow of your rules says: every PR closes an
-   issue (create one first where the repository's profile allows it), the reviewer agents run
-   before the first push of code changes, `git push -u origin HEAD` runs as a standalone command,
-   and the PR is a draft (`gh pr create --draft --repo <owner>/<repo> …`, `--draft` first) with
-   `Closes #<n>`, what changed, why, the verification commands and their results, and the risks.
+9. Review, push and open the PR as the coding workflow of your rules says: every PR closes an issue
+   (create one first where the repository's profile allows it), work in progress goes to a draft PR
+   early and unreviewed, the reviewer agents run before the PR is marked ready and before every push
+   of code changes after that, `git push -u origin HEAD` runs as a standalone command, and the PR is
+   a draft (`gh pr create --draft --repo <owner>/<repo> …`, `--draft` first) with `Closes #<n>`,
+   what changed, why, the verification commands and their results, and the risks.

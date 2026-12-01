@@ -1,0 +1,210 @@
+{
+  "repos/example-org/ui": {
+    "json": {
+      "id": 100,
+      "node_id": "R_1",
+      "name": "ui",
+      "full_name": "example-org/ui",
+      "private": false,
+      "owner": {
+        "login": "example-org",
+        "type": "Organization"
+      },
+      "html_url": "https://github.com/example-org/ui",
+      "description": "The ui repository",
+      "fork": false,
+      "archived": false,
+      "disabled": false,
+      "visibility": "public",
+      "default_branch": "dev",
+      "has_issues": true,
+      "has_wiki": false,
+      "permissions": {
+        "admin": true,
+        "maintain": true,
+        "push": true,
+        "triage": true,
+        "pull": true
+      },
+      "allow_squash_merge": true,
+      "allow_merge_commit": false,
+      "allow_rebase_merge": false,
+      "squash_merge_commit_title": "PR_TITLE",
+      "squash_merge_commit_message": "BLANK",
+      "delete_branch_on_merge": true,
+      "allow_auto_merge": false,
+      "web_commit_signoff_required": true
+    }
+  },
+  "repos/example-org/ui/branches?per_page=100": {
+    "pages": [
+      [
+        {
+          "name": "dev",
+          "protected": true
+        },
+        {
+          "name": "main",
+          "protected": true
+        },
+        {
+          "name": "staging",
+          "protected": true
+        }
+      ]
+    ]
+  },
+  "repos/example-org/ui/tags?per_page=100": {
+    "pages": [
+      [
+        {
+          "name": "v2.1.0",
+          "commit": {
+            "sha": "c2"
+          }
+        }
+      ]
+    ]
+  },
+  "repos/example-org/ui/compare/main...dev": {
+    "json": {
+      "status": "diverged",
+      "ahead_by": 4,
+      "behind_by": 2,
+      "total_commits": 4
+    }
+  },
+  "repos/example-org/ui/rulesets?includes_parents=true&per_page=100": {
+    "pages": [
+      []
+    ]
+  },
+  "repos/example-org/ui/rules/branches/dev?per_page=100": {
+    "pages": [
+      []
+    ]
+  },
+  "repos/example-org/ui/actions/secrets?per_page=100": {
+    "error": "gh: Resource not accessible by integration (HTTP 403)"
+  },
+  "repos/example-org/ui/labels?per_page=100": {
+    "pages": [
+      [
+        {
+          "id": 1,
+          "node_id": "LA_1",
+          "name": "type: bug",
+          "color": "d73a4a",
+          "default": false,
+          "description": "Something is broken"
+        },
+        {
+          "id": 2,
+          "node_id": "LA_2",
+          "name": "type: dependencies",
+          "color": "0366d6",
+          "default": false,
+          "description": "Dependency updates"
+        },
+        {
+          "id": 3,
+          "node_id": "LA_3",
+          "name": "priority: high",
+          "color": "b60205",
+          "default": false,
+          "description": "Needs attention soon"
+        }
+      ]
+    ]
+  },
+  "repos/example-org/ui/issues?state=open&per_page=100": {
+    "error": "gh: Issues are disabled for this repo (HTTP 410)"
+  },
+  "repos/example-org/ui/git/trees/dev?recursive=1": {
+    "json": {
+      "sha": "abc",
+      "url": "",
+      "truncated": false,
+      "tree": [
+        {
+          "path": ".github/dependabot.yml",
+          "mode": "100644",
+          "type": "blob",
+          "sha": "f00",
+          "size": 10
+        },
+        {
+          "path": ".github/workflows/ci.yml",
+          "mode": "100644",
+          "type": "blob",
+          "sha": "f01",
+          "size": 10
+        },
+        {
+          "path": "Dockerfile",
+          "mode": "100644",
+          "type": "blob",
+          "sha": "f02",
+          "size": 10
+        },
+        {
+          "path": "LICENSE",
+          "mode": "100644",
+          "type": "blob",
+          "sha": "f03",
+          "size": 10
+        },
+        {
+          "path": "README.md",
+          "mode": "100644",
+          "type": "blob",
+          "sha": "f04",
+          "size": 10
+        },
+        {
+          "path": "package.json",
+          "mode": "100644",
+          "type": "blob",
+          "sha": "f05",
+          "size": 10
+        },
+        {
+          "path": ".github",
+          "mode": "040000",
+          "type": "tree",
+          "sha": "d0"
+        }
+      ]
+    }
+  },
+  "repos/example-org/ui/community/profile": {
+    "json": {
+      "health_percentage": 85,
+      "description": "A repository",
+      "documentation": null,
+      "files": {
+        "code_of_conduct": null,
+        "contributing": null,
+        "issue_template": null,
+        "pull_request_template": null,
+        "license": {
+          "key": "apache-2.0",
+          "name": "Apache License 2.0",
+          "spdx_id": "Apache-2.0"
+        },
+        "readme": {
+          "url": "",
+          "html_url": ""
+        }
+      },
+      "updated_at": "2026-11-01T10:00:00Z",
+      "content_reports_enabled": false
+    }
+  },
+  "repos/example-org/ui/contents/.github/workflows/ci.yml?ref=dev": {
+    "raw": "name: CI\n\non:\n  push:\n    branches: [dev]\n  pull_request:\n\njobs:\n  lint:\n    name: Lint\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n  test:\n    name: Test\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n  passed:\n    name: CI passed\n    if: always()\n    needs: [lint, test]\n    runs-on: ubuntu-latest\n    steps:\n      - uses: example-org/.github/actions/gate@0123456789abcdef0123456789abcdef01234567 # v1\n        with:\n          needs: ${{ toJSON(needs) }}\n"
+  },
+  "repos/example-org/ui/contents/.github/dependabot.yml?ref=dev": {
+    "raw": "version: 2\nupdates:\n- package-ecosystem: github-actions\n  directory: /\n  schedule:\n    interval: weekly\n  labels:\n  - 'type: dependencies'\n- package-ecosystem: npm\n  directory: /\n  schedule:\n    interval: weekly\n  labels:\n  - 'type: dependencies'\n"
+  }
+}

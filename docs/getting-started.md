@@ -72,7 +72,8 @@ style. Changes apply to new sessions.
 
 ## Review a branch
 
-Before you push, ask Claude:
+Before you mark the PR ready, ask Claude (work-in-progress pushes to a draft PR need no
+review):
 
 ```text
 Review this branch against origin/main: run the adversarial-reviewer, and in parallel the

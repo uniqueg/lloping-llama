@@ -1,11 +1,12 @@
-"""Small helpers: subprocess calls with timeouts and disk usage."""
+"""Small helpers: subprocess calls with timeouts, disk usage and tree removal."""
 
 from __future__ import annotations
 
 import os
 import shutil
+import stat
 import subprocess
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -164,3 +165,65 @@ def within(path: str | Path, parent: str | Path) -> bool:
     resolved = p.parent.resolve() / p.name
     base = Path(parent).resolve()
     return resolved != base and base in resolved.parents
+
+
+def _make_writable(path: str, err: OSError) -> None:
+    """Add owner read, write and search permission to a dir.
+
+    Args:
+        path: Directory.
+        err: The error that made this necessary.
+
+    Raises:
+        PermissionError: ``err`` with the owner of ``path``, if the
+            permissions cannot be changed (another user owns it).
+    """
+    try:
+        mode = os.lstat(path).st_mode
+        os.chmod(path, stat.S_IMODE(mode) | stat.S_IRWXU)
+    except PermissionError as chmod_err:
+        try:
+            owner = f"owner uid {os.lstat(path).st_uid}"
+        except OSError:
+            owner = "owner unknown"
+        raise PermissionError(
+            err.errno, f"{err.strerror} ({owner}, not this user)", err.filename
+        ) from chmod_err
+
+
+def rmtree(path: str | Path) -> None:
+    """Remove a tree, also where files or dirs are read-only.
+
+    Go's module cache and some tool caches make their dirs read-only, so a
+    plain :func:`shutil.rmtree` stops with ``PermissionError``. On such an
+    error, the owner gets read, write and search permission on the parent
+    dir (only inside the tree) and on the dir itself if it cannot be listed,
+    and the step is retried once per path.
+
+    Args:
+        path: Directory to remove.
+
+    Raises:
+        OSError: If the tree cannot be removed, e.g. because another user
+            owns part of it; ``filename`` names the failing path.
+    """
+    # rmtree reports the top as given (str or Path), the rest as str.
+    top = os.path.normpath(os.fspath(path))
+    retried: set[str] = set()
+
+    def onexc(func: Callable[..., object], path_: str | Path, err: BaseException) -> None:
+        failed = os.path.normpath(os.fspath(path_))
+        if not isinstance(err, PermissionError) or failed in retried:
+            raise err
+        retried.add(failed)
+        if failed != top:
+            # Never change anything outside the tree being removed.
+            _make_writable(os.path.dirname(failed), err)
+        if os.path.isdir(failed) and not os.path.islink(failed):
+            # The dir itself could not be listed or opened: walk it again.
+            _make_writable(failed, err)
+            shutil.rmtree(failed, onexc=onexc)
+        else:
+            func(failed)
+
+    shutil.rmtree(path, onexc=onexc)

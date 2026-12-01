@@ -18,8 +18,9 @@ All three take a repository path and a base ref (e.g. `origin/main`); the contra
 takes a PR number or a draft PR body. They review only `git diff <base>...HEAD`, verify each finding
 before reporting it, report at most 10 findings, and never edit, commit, push or post. Their prompts
 make them read-only; their `Bash` tool is needed for `git diff` and for running checks. Run them
-before every push of code changes: the adversarial reviewer in parallel with the quality reviewer
-followed by the contract reviewer. See [Reviewers](reviewers.md).
+before a PR is marked ready, and before every push of code changes after that: the adversarial
+reviewer in parallel with the quality reviewer followed by the contract reviewer. See
+[Reviewers](reviewers.md).
 
 ## Skills
 
@@ -79,6 +80,10 @@ claude-notify       bash, jq,  claude-notify "<message>": push notification via 
 The sweeper's Python package lives in `sweeper/` (standard library only, nothing to install); see
 [Agent sweeper](sweeper.md).
 
+The repo policy engine (`repo-policy`) lives in `policy/`; it isn't in `bin/` because it has
+dependencies (PyYAML, jsonschema): install it with `pip install ./policy`. See
+[Repo policy engine](policy.md).
+
 Files in `bin/` are on the Bash tool's PATH while the plugin is enabled. Plugins can't set the
 status line; see [Getting started](getting-started.md#add-the-status-line). The activity time uses
 GNU `find -printf` and is left out where that is missing (e.g. macOS).
@@ -116,8 +121,10 @@ The guard denies Slack sends that the people file doesn't allow and fails closed
 Hook          Event               Needs                      Does
 ------------  ------------------  -------------------------  ----------------------------------------
 profile-gate  PreToolUse (Bash)   bash; python3 with PyYAML  denies or asks before pushes and merges
-                                  or uv                      that the repository's profile doesn't
-                                                             allow; opt-in via LLOPING_LLAMA_PROFILES
+                                  or uv; gh (logged in)      that the repository's profile doesn't
+                                  for merge_asks             allow, and before merges that touch
+                                                             guarded paths (merge_asks); opt-in via
+                                                             LLOPING_LLAMA_PROFILES
 ```
 
 See [Profile gate](profile-gate.md).
