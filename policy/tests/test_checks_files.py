@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -156,6 +157,7 @@ def test_file_content(gh: Gh, runner: FakeRunner) -> None:
 def test_file_presence(gh: Gh, runner: FakeRunner) -> None:
     """Missing files, and files that must be absent, are gaps."""
     assert _gaps(gh, {"type": "file", "path": "LICENSE"}) == ["`LICENSE` missing"]
+    _tree(runner, "README.md")
     assert _gaps(gh, {"type": "file", "path": "LICENSE", "exists": False}) == []
     _file(runner, ".env", "x")
     assert _gaps(gh, {"type": "file", "path": ".env", "exists": False}) == [
@@ -451,3 +453,17 @@ def test_truncated_tree(gh: Gh, runner: FakeRunner) -> None:
     runner.json(TREE, {"truncated": True, "tree": []})
     with pytest.raises(GhError, match="truncated"):
         _gaps(gh, DOCKERIGNORE)
+
+
+def test_file_absent_tracked_unreadable(tmp_path: Path) -> None:
+    """A tracked file that can't be read still counts as present."""
+    from test_status_diff import git
+
+    from repo_policy.files import LocalFiles
+
+    git(tmp_path, "init", "-q", "-b", "main")
+    (tmp_path / ".env").symlink_to(tmp_path.parent / "secrets.env")
+    git(tmp_path, "add", ".env")
+    ctx, item = make_ctx(Gh(runner=FakeRunner()), {"type": "file", "path": ".env", "exists": False})
+    ctx.files = LocalFiles(tmp_path)
+    assert check_file(ctx, item) == ["`.env` present (want absent)"]

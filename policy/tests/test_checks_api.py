@@ -669,6 +669,14 @@ def test_rulesets_bypass_not_in_response(gh: Gh, runner: FakeRunner) -> None:
     ctx.cache["ruleset-reference:r.json"] = {"name": "main", "bypass_actors": []}
     with pytest.raises(NotChecked, match="no bypass actors"):
         check_rulesets(ctx, item)
+    # A definite gap wins; the unchecked part is a detail
+    check["by_default_branch"] = {"main": ["main", "release"]}
+    ctx, item = make_ctx(gh, check, tier="admin")
+    ctx.cache["ruleset-reference:r.json"] = {"name": "main", "bypass_actors": []}
+    assert check_rulesets(ctx, item) == [
+        "rulesets missing: release",
+        "not checked: ruleset `main`: no bypass actors in the response (admin?)",
+    ]
 
 
 def test_subset_empty_list() -> None:
@@ -677,3 +685,16 @@ def test_subset_empty_list() -> None:
     assert subset_mismatches({"exclude": []}, {"exclude": ["refs/heads/main"]}) == [
         'exclude: ["refs/heads/main"] (want [])'
     ]
+
+
+def test_endpoint_absent_needs_admin(gh: Gh, runner: FakeRunner) -> None:
+    """For admin items, a 404 is trusted only with admin access."""
+    runner.error(f"repos/{FULL}/hooks", "gh: Not Found (HTTP 404)")
+    check = {"type": "endpoint", "path": "repos/{repo}/hooks", "expect_status": "absent"}
+    default_branch(runner, permissions={"admin": False})
+    ctx, item = make_ctx(gh, check, tier="admin")
+    with pytest.raises(NotChecked, match="without admin access"):
+        check_endpoint(ctx, item)
+    default_branch(runner, permissions={"admin": True})
+    ctx, item = make_ctx(gh, check, tier="admin")
+    assert check_endpoint(ctx, item) == []

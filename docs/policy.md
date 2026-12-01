@@ -61,7 +61,9 @@ Options of `check`:
 - `--public-only`: leave out private items and every result of a repository that isn't public (or
   whose visibility the run couldn't read); count them instead, with all non-public repositories
   under one key, so that their names don't appear. `--format github` implies it, because
-  annotations land in Actions logs, which may be public.
+  annotations land in Actions logs, which may be public: hidden failing results then show as one
+  error without names, and the closing notice counts them. At tier `files` the visibility is
+  unknown, so every result is hidden; use `--format md` for the details.
 
 Any output that goes to a public place (a public issue, the logs or artefacts of a public
 repository) must be made with `--public-only`; without it, reports hold private items in full.
@@ -183,9 +185,12 @@ confirmed          the spec only                            question; the reposi
 Comparisons "as a subset" (`endpoint` and `external` `expect`, ruleset references): every
 expected key must match; every expected list element must match some actual element; an expected
 empty list only matches an empty list (so `exclude: []` in a reference forbids exclusions).
-Bypass actors (`compare_bypass`) are compared exactly, and are `not-checked` when the response
-lacks them (no admin access). `endpoint` with `expect_status: absent` trusts a 404 only if the
-repository itself is readable, because GitHub also answers 404 for what the caller can't see.
+Bypass actors (`compare_bypass`) are compared exactly; when the response lacks them (no admin
+access), the item is `not-checked`, unless it has other gaps, which then carry the unchecked part
+as a detail. `endpoint` with `expect_status: absent` trusts a 404 only if the repository itself is
+readable and, for items of tier `admin`, the caller is an admin of it, because GitHub also answers
+404 for what the caller can't see. `file` with `exists: false` counts a tracked file as present
+even if it can't be read (e.g. a symlink that leaves the clone).
 
 `file`, `workflow`, `dependabot`, `dockerignore` and `confirmed` read only files and the spec;
 with `--clone` they run on the clone. `confirmed` is the only check that isn't automatic: it is

@@ -172,7 +172,8 @@ def render_github(data: dict[str, Any]) -> str:
     """Render a run as GitHub Actions annotations.
 
     Gaps and expired exceptions become errors; items not checked become
-    warnings; a closing notice gives the counts.
+    warnings; hidden failing results (``private_counts``) become one error
+    without names; a closing notice gives the counts.
 
     Args:
         data: The run's JSON data.
@@ -192,7 +193,19 @@ def render_github(data: dict[str, Any]) -> str:
             _escape(f"{result['repo']}: {result['item']}").replace(":", "%3A").replace(",", "%2C")
         )
         lines.append(f"::{level} title={title}::{_escape(_details(result) or result['title'])}")
+    hidden: dict[str, int] = {}
+    for per_repo in data.get("private_counts", {}).values():
+        for status, number in per_repo.items():
+            hidden[status] = hidden.get(status, 0) + number
+    failing = sum(hidden.get(status, 0) for status in FAILING)
+    if failing:
+        lines.append(
+            f"::error title=repo-policy::{failing} failing results of private items or "
+            "non-public repositories are hidden; see a private report (--format md)"
+        )
     counts = _counts(data["results"])
     summary = ", ".join(f"{counts.get(status, 0)} {status}" for status in _ORDER)
+    if hidden:
+        summary += f"; {sum(hidden.values())} hidden"
     lines.append(f"::notice title=repo-policy::{summary}")
     return "\n".join(lines) + "\n"

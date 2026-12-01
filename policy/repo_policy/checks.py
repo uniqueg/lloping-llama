@@ -263,8 +263,11 @@ def check_endpoint(ctx: Context, item: Item) -> list[str]:
         if error.status != 404:
             raise
         # GitHub also answers 404 for what the caller can't see: trust it
-        # only if the repository itself is readable
-        ctx.repo_data()
+        # only if the repository is readable and, for admin items, the
+        # caller is an admin of it
+        repo = ctx.repo_data()
+        if item.tier == "admin" and not repo.get("permissions", {}).get("admin"):
+            raise NotChecked(f"`{path}`: HTTP 404 without admin access may mean hidden") from error
         return [] if status == "absent" else [f"`{path}`: not found (HTTP 404)"]
     if status == "absent":
         return [f"`{path}`: present (want HTTP 404)"]
@@ -357,6 +360,7 @@ def check_rulesets(ctx: Context, item: Item) -> list[str]:
     full = ctx.full_name
     branch = ctx.default_branch
     gaps: list[str] = []
+    unchecked: list[str] = []
     rulesets = {
         entry["name"]: entry
         for entry in ctx.gh.paginate(f"repos/{full}/rulesets?includes_parents=true&per_page=100")
@@ -381,7 +385,8 @@ def check_rulesets(ctx: Context, item: Item) -> list[str]:
         gaps += [f"ruleset `{name}`: {line}" for line in subset_mismatches(reference, actual)]
         if params.get("compare_bypass"):
             if "bypass_actors" not in actual:
-                raise NotChecked(f"ruleset `{name}`: no bypass actors in the response (admin?)")
+                unchecked.append(f"ruleset `{name}`: no bypass actors in the response (admin?)")
+                continue
             # Exactly these actors: a subset would let extra bypasses pass
             have, want = _actors(actual.get("bypass_actors")), _actors(want_bypass)
             if have != want:
@@ -403,7 +408,9 @@ def check_rulesets(ctx: Context, item: Item) -> list[str]:
                 f"{_join(sorted(map(_check_label, found))) or 'none'}"
                 f" (want {_join(sorted(map(_check_label, wanted)))})"
             )
-    return gaps
+    if unchecked and not gaps:
+        raise NotChecked("; ".join(unchecked))
+    return [*gaps, *(f"not checked: {line}" for line in unchecked)]
 
 
 def _actors(actors: Any) -> list[str]:  # noqa: ANN401 (JSON from the API or a file)
@@ -796,7 +803,9 @@ def check_file(ctx: Context, item: Item) -> list[str]:
     path = params["path"]
     content = ctx.files.read(path)
     if not params.get("exists", True):
-        return [*gaps, f"`{path}` present (want absent)"] if content is not None else gaps
+        # A tracked file counts even if it can't be read (e.g. a symlink)
+        exists = content is not None or path in ctx.files.tree()
+        return [*gaps, f"`{path}` present (want absent)"] if exists else gaps
     if content is None:
         return [*gaps, f"`{path}` missing"]
     if "regex" in params and not re.search(params["regex"], content, re.MULTILINE):

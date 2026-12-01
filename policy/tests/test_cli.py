@@ -216,3 +216,33 @@ def test_github_format_is_public_only(
     out = capsys.readouterr().out
     assert "environments.release" not in out
     assert "rulesets.set" in out
+
+
+def test_github_format_reports_hidden_failures(
+    recorded: FakeRunner, gh: Gh, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    """Results hidden from annotations still fail visibly, without names."""
+    from test_status_diff import git
+
+    (tmp_path / "README.md").write_text("x", encoding="utf-8")
+    git(tmp_path, "init", "-q", "-b", "main")
+    git(tmp_path, "add", "README.md")
+    status = _run(
+        gh,
+        "check",
+        "--spec",
+        str(SAMPLE_SPEC),
+        "--repo",
+        "app",
+        "--tier",
+        "files",
+        "--clone",
+        str(tmp_path),
+        "--format",
+        "github",
+    )
+    out = capsys.readouterr().out
+    assert status == 1
+    assert "failing results of private items or non-public repositories are hidden" in out
+    assert "hidden" in out.splitlines()[-1]
+    assert "app" not in out
