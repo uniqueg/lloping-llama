@@ -270,3 +270,21 @@ def test_parse_text_dates_as_strings() -> None:
     )
     spec = parse_text(text, SpecSource("text", path=SAMPLE_SPEC), TODAY)
     assert spec.repos["alpha"].exceptions["x.item"].expires == datetime.date(2027, 1, 1)
+
+
+def test_read_relative_symlink(tmp_path: Path) -> None:
+    """A symlink that leaves the spec's directory is refused."""
+    folder = tmp_path / "spec"
+    folder.mkdir()
+    (tmp_path / "secret.json").write_text("{}", encoding="utf-8")
+    (folder / "ref.json").symlink_to(tmp_path / "secret.json")
+    source = SpecSource("local", path=folder / "repo-policy.yaml")
+    with pytest.raises(ValueError, match="outside the spec's directory"):
+        source.read_relative("ref.json")
+
+
+def test_load_from_github_fails(runner: FakeRunner, gh: Gh) -> None:
+    """A spec that can't be fetched is a spec error."""
+    runner.error(f"repos/{ORG}/.github/contents/p.yaml?ref=main", "gh: Forbidden (HTTP 403)")
+    with pytest.raises(SpecError, match="Forbidden"):
+        load(f"gh:{ORG}/.github/p.yaml@main", gh, TODAY)

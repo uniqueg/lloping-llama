@@ -35,6 +35,9 @@ GATES = ("release", "align", "all")
 RESULTS_FORMAT = "repo-policy-results"
 RESULTS_VERSION = 1
 
+#: Key of ``private_counts`` for all repositories that aren't public.
+PRIVATE_REPOS = "(private repositories)"
+
 #: Built-in item IDs.
 CLASSIFY = "lifecycle.classify"
 ARCHIVED = "lifecycle.archived"
@@ -103,6 +106,8 @@ class Run:
         tier: The highest tier the run could read.
         results: The results, by repository, then item order.
         expiring: Exceptions and confirmations that expire within 30 days.
+        private_repos: Repositories that aren't public, or whose visibility
+            couldn't be read; public-only output hides them entirely.
     """
 
     org: str
@@ -112,6 +117,7 @@ class Run:
     tier: str
     results: list[Result] = field(default_factory=list)
     expiring: list[dict[str, Any]] = field(default_factory=list)
+    private_repos: set[str] = field(default_factory=set)
 
     def exit_code(self) -> int:
         """Return the exit status of the run.
@@ -124,27 +130,41 @@ class Run:
             return 1
         return 3 if NOT_CHECKED in statuses else 0
 
+    def _hidden(self, repo: str, visibility: str) -> bool:
+        """Return whether public-only output leaves a result out.
+
+        Args:
+            repo: The repository.
+            visibility: The item's visibility.
+
+        Returns:
+            Whether the item or the repository is private.
+        """
+        return visibility == "private" or repo in self.private_repos
+
     def to_json(self, public_only: bool = False) -> dict[str, Any]:
         """Return the run as JSON data.
 
         Args:
-            public_only: Leave out private items; count them per repository
-                and status instead.
+            public_only: Leave out private items and every result of a
+                repository that isn't public; count them per repository and
+                status instead, with all non-public repositories under one
+                key (``PRIVATE_REPOS``) so that their names don't appear.
 
         Returns:
             The run as a mapping (``format``, ``version`` and the fields).
         """
         results = self.results
+        expiring = self.expiring
         private: dict[str, dict[str, int]] = {}
         if public_only:
             for result in results:
-                if result.visibility == "private":
-                    counts = private.setdefault(result.repo, {})
+                if self._hidden(result.repo, result.visibility):
+                    key = PRIVATE_REPOS if result.repo in self.private_repos else result.repo
+                    counts = private.setdefault(key, {})
                     counts[result.status] = counts.get(result.status, 0) + 1
-            results = [result for result in results if result.visibility != "private"]
-        expiring = self.expiring
-        if public_only:
-            expiring = [entry for entry in expiring if entry["visibility"] != "private"]
+            results = [r for r in results if not self._hidden(r.repo, r.visibility)]
+            expiring = [e for e in expiring if not self._hidden(e["repo"], e["visibility"])]
         return {
             "format": RESULTS_FORMAT,
             "version": RESULTS_VERSION,
@@ -158,6 +178,18 @@ class Run:
             "private_counts": private,
             "expiring": expiring,
         }
+
+
+def _public(repo: dict[str, Any]) -> bool:
+    """Return whether a repository object describes a public repository.
+
+    Args:
+        repo: A repository object of the API.
+
+    Returns:
+        Whether ``private`` is false and ``visibility`` (if given) is public.
+    """
+    return repo.get("private") is False and repo.get("visibility", "public") == "public"
 
 
 def _matches(paths: Sequence[str], patterns: Sequence[str]) -> bool:
@@ -212,6 +244,7 @@ class Engine:
         self.gate = gate
         self._fetch = fetch
         self._cache: dict[str, Any] = {}
+        self._listed_public: dict[str, bool] = {}
 
     def targets(self, names: Sequence[str]) -> list[tuple[RepoEntry, bool]]:
         """Return the repositories to check.
@@ -236,6 +269,7 @@ class Engine:
         found = [(entry, False) for entry in self.spec.repos.values()]
         if self.tier != "files":
             listed = self.gh.paginate(f"orgs/{self.spec.org}/repos?type=all&per_page=100")
+            self._listed_public = {repo["name"].lower(): _public(repo) for repo in listed}
             found += [
                 (RepoEntry(name=repo["name"], status=lowest), True)
                 for repo in listed
@@ -270,6 +304,8 @@ class Engine:
         )
         for entry, unknown in self.targets(names):
             ctx = self._context(entry, clone)
+            if not self._is_public(ctx):
+                run.private_repos.add(entry.name)
             if unknown:
                 run.results.append(
                     Result(
@@ -322,6 +358,25 @@ class Engine:
             cache=self._cache,
         )
         return ctx
+
+    def _is_public(self, ctx: Context) -> bool:
+        """Return whether a repository is public; unknown counts as not public.
+
+        Args:
+            ctx: The repository context.
+
+        Returns:
+            Whether the org listing or the repository object says it is public.
+        """
+        name = ctx.entry.name.lower()
+        if name in self._listed_public:
+            return self._listed_public[name]
+        if self.tier == "files":
+            return False  # no API: the visibility is unknown
+        try:
+            return _public(ctx.repo_data())
+        except GhError:
+            return False
 
     def _archived(self, ctx: Context) -> Result:
         """Check that a repository the spec calls archived is archived on GitHub.

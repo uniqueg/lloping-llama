@@ -88,8 +88,39 @@ class ApiFiles:
         return self._files[path]
 
 
+def run_git(directory: Path, *args: str) -> str:
+    """Run a read-only git command in a directory.
+
+    Args:
+        directory: The working directory (``git -C``).
+        args: The git arguments.
+
+    Returns:
+        The standard output.
+
+    Raises:
+        ValueError: If git fails, can't be run or times out.
+    """
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(directory), *args],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=60,
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise ValueError(f"git {args[0]} failed: {error}") from error
+    if result.returncode != 0:
+        raise ValueError(f"git {' '.join(args)} failed: {result.stderr.strip()}")
+    return result.stdout
+
+
 class LocalFiles:
-    """Files of a local clone's working tree (tier ``files``).
+    """Files that git tracks in a local clone (tier ``files``).
+
+    Only tracked files count, so that untracked or ignored files (build
+    outputs, virtual environments, uncommitted work) never change a result.
 
     Attributes:
         root: The clone's root directory.
@@ -102,29 +133,34 @@ class LocalFiles:
             root: The clone's root directory.
         """
         self.root = root
+        self._tree: list[str] | None = None
 
     def tree(self) -> list[str]:
-        """Return the paths of all files, without ``.git``.
+        """Return the paths of the tracked files (cached).
 
         Returns:
             The paths, sorted.
+
+        Raises:
+            ValueError: If the directory isn't a git working tree.
         """
-        return sorted(
-            path.relative_to(self.root).as_posix()
-            for path in self.root.rglob("*")
-            if path.is_file() and ".git" not in path.relative_to(self.root).parts
-        )
+        if self._tree is None:
+            output = run_git(self.root, "ls-files", "-z")
+            self._tree = sorted(path for path in output.split("\0") if path)
+        return self._tree
 
     def read(self, path: str) -> str | None:
-        """Return a file's content.
+        """Return a tracked file's content in the working tree.
 
         Args:
             path: The path relative to the root.
 
         Returns:
-            The content, or ``None`` if the file doesn't exist or lies outside
-            the root.
+            The content, or ``None`` if git doesn't track the file, it is
+            missing, or it resolves outside the root (a symlink).
         """
+        if path not in self.tree():
+            return None
         target = (self.root / path).resolve()
         if not target.is_relative_to(self.root.resolve()) or not target.is_file():
             return None
@@ -144,13 +180,7 @@ def changed_paths(clone: Path, base: str) -> list[str]:
     Raises:
         ValueError: If git fails, e.g. on an unknown base.
     """
-    result = subprocess.run(
-        ["git", "-C", str(clone), "diff", "--name-only", f"{base}...HEAD"],
-        capture_output=True,
-        text=True,
-        check=False,
-        timeout=60,
-    )
-    if result.returncode != 0:
-        raise ValueError(f"git diff against {base} failed: {result.stderr.strip()}")
-    return [line for line in result.stdout.splitlines() if line]
+    if base.startswith("-"):
+        raise ValueError(f"invalid base {base}")
+    output = run_git(clone, "diff", "--name-only", f"{base}...HEAD", "--")
+    return [line for line in output.splitlines() if line]

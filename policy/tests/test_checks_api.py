@@ -87,6 +87,7 @@ def test_repo_settings(gh: Gh, runner: FakeRunner) -> None:
 
 def test_endpoint(gh: Gh, runner: FakeRunner) -> None:
     """An endpoint is compared with a subset, or for presence or absence."""
+    default_branch(runner)
     runner.json(f"repos/{FULL}/immutable-releases", {"enabled": False})
     runner.routes[f"repos/{FULL}/vulnerability-alerts"] = (0, "", "")
     path = "repos/{repo}/immutable-releases"
@@ -111,6 +112,12 @@ def test_endpoint(gh: Gh, runner: FakeRunner) -> None:
         gh, {"type": "endpoint", "path": "repos/{repo}/pages", "expect_status": "absent"}
     )
     assert check_endpoint(ctx, item) == []
+    runner.error(f"repos/{FULL}", "gh: Not Found (HTTP 404)")
+    ctx, item = make_ctx(
+        gh, {"type": "endpoint", "path": "repos/{repo}/pages", "expect_status": "absent"}
+    )
+    with pytest.raises(GhError, match="alpha: gh: Not Found"):
+        check_endpoint(ctx, item)
     runner.error(f"repos/{FULL}/hooks", "gh: Forbidden (HTTP 403)")
     ctx, item = make_ctx(gh, {"type": "endpoint", "path": "repos/{repo}/hooks"})
     with pytest.raises(GhError):
@@ -651,3 +658,22 @@ def test_repo_settings_without_admin(gh: Gh, runner: FakeRunner) -> None:
     ctx, item = make_ctx(gh, {"type": "repo_settings", "equals": {"allow_merge_commit": False}})
     with pytest.raises(NotChecked, match="no admin access"):
         check_repo_settings(ctx, item)
+
+
+def test_rulesets_bypass_not_in_response(gh: Gh, runner: FakeRunner) -> None:
+    """Without bypass actors in the response, the comparison isn't checked."""
+    _rulesets(runner, [])
+    runner.json(f"repos/{FULL}/rulesets/7", {"id": 7, "name": "main"})
+    check = {"type": "rulesets", "reference": {"main": "r.json"}, "compare_bypass": True}
+    ctx, item = make_ctx(gh, check, tier="admin")
+    ctx.cache["ruleset-reference:r.json"] = {"name": "main", "bypass_actors": []}
+    with pytest.raises(NotChecked, match="no bypass actors"):
+        check_rulesets(ctx, item)
+
+
+def test_subset_empty_list() -> None:
+    """An expected empty list only matches an empty list."""
+    assert subset_mismatches({"exclude": []}, {"exclude": []}) == []
+    assert subset_mismatches({"exclude": []}, {"exclude": ["refs/heads/main"]}) == [
+        'exclude: ["refs/heads/main"] (want [])'
+    ]

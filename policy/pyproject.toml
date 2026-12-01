@@ -53,7 +53,6 @@ convention = "google"
 [tool.ruff.lint.per-file-ignores]
 # git and gh run with fixed argument lists (no shell); tests use assert
 "repo_policy/gh.py" = ["S603", "S607"]
-"repo_policy/status_diff.py" = ["S603", "S607"]
 "repo_policy/files.py" = ["S603", "S607"]
 "tests/**" = ["S101", "S603", "S607"]
 

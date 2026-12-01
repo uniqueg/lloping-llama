@@ -8,10 +8,10 @@ required or are no longer required.
 from __future__ import annotations
 
 import datetime
-import subprocess
 from pathlib import Path
 from typing import Any
 
+from repo_policy.files import run_git
 from repo_policy.spec import Spec, SpecSource, parse_text
 
 
@@ -30,26 +30,18 @@ def spec_at(path: Path, ref: str, today: datetime.date) -> Spec | None:
         ValueError: If the ref is unknown or git fails otherwise.
         repo_policy.spec.SpecError: If the old spec is invalid.
     """
+    if ref.startswith("-"):
+        raise ValueError(f"invalid ref {ref}")
     directory = path.resolve().parent
-    result = subprocess.run(
-        ["git", "-C", str(directory), "show", f"{ref}:./{path.name}"],
-        capture_output=True,
-        text=True,
-        check=False,
-        timeout=60,
-    )
-    if result.returncode != 0:
-        exists = subprocess.run(
-            ["git", "-C", str(directory), "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"],
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=60,
-        )
-        if exists.returncode == 0:
-            return None
-        raise ValueError(f"git show {ref}:{path.name} failed: {result.stderr.strip()}")
-    return parse_text(result.stdout, SpecSource(f"{path}@{ref}", path=path), today)
+    try:
+        run_git(directory, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}")
+    except ValueError as error:
+        raise ValueError(f"unknown ref {ref}") from error
+    try:
+        text = run_git(directory, "show", f"{ref}:./{path.name}")
+    except ValueError:
+        return None  # the ref exists, the file didn't
+    return parse_text(text, SpecSource(f"{path}@{ref}", path=path), today)
 
 
 def _required(spec: Spec | None) -> dict[str, tuple[str, tuple[str, ...], list[str]]]:

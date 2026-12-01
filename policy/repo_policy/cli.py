@@ -61,7 +61,10 @@ def _parser() -> argparse.ArgumentParser:
     )
     check.add_argument("--format", choices=("md", "json", "github"), default="md")
     check.add_argument(
-        "--public-only", action="store_true", help="leave out private items (count them only)"
+        "--public-only",
+        action="store_true",
+        help="leave out private items and non-public repositories (count them only); "
+        "implied by --format github",
     )
     check.add_argument("--out", type=Path, help="output file (default: standard output)")
 
@@ -135,7 +138,8 @@ def _check(args: argparse.Namespace, gh: Gh, today: datetime.date, fetch: Fetche
     changed = changed_paths(args.clone, args.paths_from) if args.paths_from else None
     engine = Engine(spec, gh, today, tier=args.tier, gate=args.gate, fetch=fetch)
     run = engine.run(args.repo, clone=args.clone, changed=changed)
-    data = run.to_json(public_only=args.public_only)
+    # Annotations land in Actions logs, which may be public
+    data = run.to_json(public_only=args.public_only or args.format == "github")
     if args.format == "json":
         text = json.dumps(data, indent=2) + "\n"
     elif args.format == "github":
@@ -219,6 +223,6 @@ def main(
         print(f"error: {error}", file=sys.stderr)
         return 2
     except GhError as error:
-        # A request outside one repository's checks failed (spec, repo list)
+        # Listing the org's repositories failed: nothing was checked
         print(f"error: {error}", file=sys.stderr)
         return 3

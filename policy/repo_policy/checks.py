@@ -159,7 +159,8 @@ def subset_mismatches(expected: Any, actual: Any, where: str = "") -> list[str]:
     """Compare a value with an expected subset.
 
     Mappings match if every expected key matches; lists match if every
-    expected element matches some actual element; other values must be equal.
+    expected element matches some actual element, and an expected empty list
+    only matches an empty list; other values must be equal.
 
     Args:
         expected: The expected subset.
@@ -184,6 +185,8 @@ def subset_mismatches(expected: Any, actual: Any, where: str = "") -> list[str]:
     if isinstance(expected, list):
         if not isinstance(actual, list):
             return [f"{here}: {_fmt(actual)} (want a list)"]
+        if not expected and actual:
+            return [f"{here}: {_fmt(actual)} (want [])"]
         return [
             f"{here}: no element matches {_fmt(value)}"
             for value in expected
@@ -257,9 +260,12 @@ def check_endpoint(ctx: Context, item: Item) -> list[str]:
     try:
         data = ctx.gh.json(path)
     except GhError as error:
-        if error.status == 404:
-            return [] if status == "absent" else [f"`{path}`: not found (HTTP 404)"]
-        raise
+        if error.status != 404:
+            raise
+        # GitHub also answers 404 for what the caller can't see: trust it
+        # only if the repository itself is readable
+        ctx.repo_data()
+        return [] if status == "absent" else [f"`{path}`: not found (HTTP 404)"]
     if status == "absent":
         return [f"`{path}`: present (want HTTP 404)"]
     if "expect" in params:
@@ -374,6 +380,8 @@ def check_rulesets(ctx: Context, item: Item) -> list[str]:
         actual = ctx.gh.json(f"repos/{full}/rulesets/{rulesets[name]['id']}")
         gaps += [f"ruleset `{name}`: {line}" for line in subset_mismatches(reference, actual)]
         if params.get("compare_bypass"):
+            if "bypass_actors" not in actual:
+                raise NotChecked(f"ruleset `{name}`: no bypass actors in the response (admin?)")
             # Exactly these actors: a subset would let extra bypasses pass
             have, want = _actors(actual.get("bypass_actors")), _actors(want_bypass)
             if have != want:

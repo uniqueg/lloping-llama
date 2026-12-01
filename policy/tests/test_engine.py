@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime
+import json
 from pathlib import Path
 
 import pytest
@@ -16,8 +17,9 @@ from conftest import (
     make_spec,
     spec_data,
 )
+from test_status_diff import git
 
-from repo_policy.engine import Engine, Result, Run
+from repo_policy.engine import PRIVATE_REPOS, Engine, Result, Run
 from repo_policy.gh import Gh
 from repo_policy.spec import Spec, load
 
@@ -94,6 +96,7 @@ def test_sample_org(recorded: FakeRunner, gh: Gh, sample: Spec) -> None:
         "community.profile": "ok",
     }
     assert "gone" not in statuses
+    assert run.private_repos == set()
     assert run.exit_code() == 1
     by_key = {(r.repo, r.item): r for r in run.results}
     assert by_key["app", "publish.pypi"].note == (
@@ -165,6 +168,8 @@ def test_unknown_named_repo(runner: FakeRunner, gh: Gh) -> None:
 def test_files_tier_skips_org_listing(gh: Gh, runner: FakeRunner, tmp_path: Path) -> None:
     """At tier files, nothing is listed and API items aren't checked."""
     (tmp_path / "README.md").write_text("x", encoding="utf-8")
+    git(tmp_path, "init", "-q", "-b", "main")
+    git(tmp_path, "add", "README.md")
     items = [
         item_data(id="readme", tier="files", check={"type": "file", "path": "README.md"}),
         item_data(
@@ -186,8 +191,12 @@ def test_clone_with_api_tier(gh: Gh, runner: FakeRunner, tmp_path: Path) -> None
     """With a clone, file checks of a higher tier run locally."""
     items = [item_data(id="readme", tier="public", check={"type": "file", "path": "README.md"})]
     spec = make_spec(spec_data(items=items))
+    git(tmp_path, "init", "-q", "-b", "main")
+    (tmp_path / "README.md").write_text("untracked", encoding="utf-8")
     run = Engine(spec, gh, TODAY, tier="files").run(["alpha"], clone=tmp_path)
     assert run.results[0].status == "gap"
+    run = Engine(spec, gh, TODAY, tier="files").run(["alpha"], clone=tmp_path / "none")
+    assert run.results[0].status == "not-checked"
 
 
 def test_changed_paths(gh: Gh, runner: FakeRunner, tmp_path: Path) -> None:
@@ -317,3 +326,27 @@ def test_files_tier_lists_spec_repos_only(gh: Gh, runner: FakeRunner) -> None:
     targets = Engine(spec, gh, TODAY, tier="files").targets([])
     assert [(entry.name, unknown) for entry, unknown in targets] == [("A", False), ("b", False)]
     assert runner.calls == []
+
+
+def test_private_repositories_are_hidden(gh: Gh, runner: FakeRunner) -> None:
+    """Public-only output names no non-public repository, listed or unreadable."""
+    runner.pages(
+        f"orgs/{ORG}/repos?type=all&per_page=100",
+        [
+            {"name": "secret-x", "private": True},
+            {"name": "internal-y", "private": False, "visibility": "internal"},
+            {"name": "open", "private": False, "visibility": "public"},
+        ],
+    )
+    runner.json(f"repos/{ORG}/alpha", {"private": False, "visibility": "public"})
+    spec = make_spec(
+        spec_data(items=[], repos={"alpha": {"status": "testbed"}, "beta": {"status": "testbed"}})
+    )
+    run = Engine(spec, gh, TODAY).run()
+    run.expiring = [{"repo": "secret-x", "item": "x", "visibility": "public"}]
+    data = run.to_json(public_only=True)
+    assert [r["repo"] for r in data["results"]] == ["open"]
+    assert data["private_counts"] == {PRIVATE_REPOS: {"gap": 2}}
+    assert data["expiring"] == []
+    assert run.private_repos == {"beta", "internal-y", "secret-x"}
+    assert "secret-x" not in json.dumps(data)

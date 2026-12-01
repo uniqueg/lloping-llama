@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import re
+import subprocess
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -97,6 +98,7 @@ def test_http_get_json(monkeypatch: pytest.MonkeyPatch) -> None:
         (urllib.error.HTTPError("u", 404, "nf", {}, None), 404),  # type: ignore[arg-type]
         (urllib.error.URLError("down"), None),
         (TimeoutError("slow"), None),
+        (ConnectionResetError("reset"), None),
     ],
 )
 def test_http_get_json_errors(
@@ -134,3 +136,25 @@ def test_package_reads_only() -> None:
     for module in PACKAGE.glob("*.py"):
         for number, line in enumerate(module.read_text(encoding="utf-8").splitlines(), 1):
             assert not methods.search(line), f"{module.name}:{number}: {line.strip()}"
+
+
+@pytest.mark.parametrize("error", [FileNotFoundError("gh"), subprocess.TimeoutExpired("gh", 120)])
+def test_gh_cannot_run(error: Exception) -> None:
+    """A gh that can't be run or times out is a GhError."""
+
+    def runner(args: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:  # noqa: ANN401
+        raise error
+
+    with pytest.raises(GhError, match="gh failed"):
+        Gh(runner=runner).json("a")
+
+
+def test_every_call_is_get(runner: FakeRunner, gh: Gh) -> None:
+    """Every gh call starts with --method GET, whatever the extra arguments."""
+    runner.json("a", {})
+    runner.pages("b", [])
+    runner.raw("o/r", "f", "main", "x")
+    gh.json("a")
+    gh.paginate("b")
+    gh.raw_file("o/r", "f", "main")
+    assert [call[:4] for call in runner.calls] == [["gh", "api", "--method", "GET"]] * 3

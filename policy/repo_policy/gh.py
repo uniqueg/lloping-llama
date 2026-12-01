@@ -9,6 +9,7 @@ method appears in this package; a test enforces that.
 
 from __future__ import annotations
 
+import http.client
 import json
 import re
 import subprocess
@@ -76,10 +77,14 @@ class Gh:
             The standard output of ``gh``.
 
         Raises:
-            GhError: If ``gh`` exits with a non-zero status.
+            GhError: If ``gh`` exits with a non-zero status, can't be run or
+                times out.
         """
         args = [self.executable, "api", "--method", "GET", *extra, path]
-        result = self._runner(args, capture_output=True, text=True, check=False, timeout=120)
+        try:
+            result = self._runner(args, capture_output=True, text=True, check=False, timeout=120)
+        except (OSError, subprocess.TimeoutExpired) as error:
+            raise GhError(path, None, f"gh failed: {error}") from error
         if result.returncode != 0:
             output = (result.stderr or result.stdout or "").strip()
             first = output.splitlines()[0] if output else "gh api failed"
@@ -171,5 +176,6 @@ def http_get_json(url: str) -> Any:  # noqa: ANN401 (JSON of any shape)
             return json.loads(response.read().decode("utf-8"))
     except urllib.error.HTTPError as error:
         raise GhError(url, error.code, f"HTTP {error.code}") from error
-    except (urllib.error.URLError, TimeoutError, ValueError) as error:
+    except (OSError, http.client.HTTPException, ValueError) as error:
+        # URLError and TimeoutError are OSErrors
         raise GhError(url, None, str(error)) from error

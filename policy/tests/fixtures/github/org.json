@@ -6,42 +6,56 @@
         {
           "name": "app",
           "full_name": "example-org/app",
+          "private": false,
+          "visibility": "public",
           "archived": false,
           "default_branch": "main"
         },
         {
           "name": "tool",
           "full_name": "example-org/tool",
+          "private": false,
+          "visibility": "public",
           "archived": false,
           "default_branch": "main"
         },
         {
           "name": "ui",
           "full_name": "example-org/ui",
+          "private": false,
+          "visibility": "public",
           "archived": false,
           "default_branch": "main"
         },
         {
           "name": "old-lib",
           "full_name": "example-org/old-lib",
+          "private": false,
+          "visibility": "public",
           "archived": false,
           "default_branch": "main"
         },
         {
           "name": "legacy",
           "full_name": "example-org/legacy",
+          "private": false,
+          "visibility": "public",
           "archived": true,
           "default_branch": "main"
         },
         {
           "name": "newthing",
           "full_name": "example-org/newthing",
+          "private": false,
+          "visibility": "public",
           "archived": false,
           "default_branch": "main"
         },
         {
           "name": "gone",
           "full_name": "example-org/gone",
+          "private": false,
+          "visibility": "public",
           "archived": true,
           "default_branch": "main"
         }

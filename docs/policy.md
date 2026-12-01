@@ -47,19 +47,28 @@ and expiry are measured from it.
 Options of `check`:
 
 - `--repo`: check only these repositories. Without it, the engine checks every repository of the
-  spec and lists the organization's repositories (not archived) that the spec lacks.
+  spec and every repository of the organization (not archived) that the spec lacks (see
+  [Built-in items](#built-in-items)).
 - `--gate`: `release` checks only release-blocking items; `align` (default) every item that
   applies; `all` also lists the items that don't apply, as `n/a`.
 - `--tier`: the highest credential the run has (see [Tiers](#tiers)); default `public`. Items of a
   higher tier are `not-checked`, never `ok`.
-- `--clone DIR` with exactly one `--repo`: file checks read the clone's working tree instead of
-  the API. `--tier files` needs a clone and makes no request at all.
+- `--clone DIR` with exactly one `--repo`: file checks read the files that git tracks in the clone
+  (their working-tree content) instead of the API; untracked and ignored files don't count.
+  `--tier files` needs a clone and makes no request at all.
 - `--paths-from BASE` (needs `--clone`): only the items whose `paths` match a file that the clone's
   `HEAD` changed against `BASE`: the soft gate on pull requests.
-- `--public-only`: leave out private items; count them per repository and status instead.
+- `--public-only`: leave out private items and every result of a repository that isn't public (or
+  whose visibility the run couldn't read); count them instead, with all non-public repositories
+  under one key, so that their names don't appear. `--format github` implies it, because
+  annotations land in Actions logs, which may be public.
 
-Exit status: 0 nothing in scope failed; 1 gaps (including expired exceptions); 2 invalid spec,
-results file or arguments; 3 something in scope wasn't checked (and no gaps).
+Any output that goes to a public place (a public issue, the logs or artefacts of a public
+repository) must be made with `--public-only`; without it, reports hold private items in full.
+
+Exit status: 0 nothing in scope failed; 1 gaps (including expired exceptions); 2 invalid spec
+(including one that can't be fetched), results file or arguments; 3 something in scope wasn't
+checked (and no gaps), or listing the organization's repositories failed.
 
 ## Spec format
 
@@ -76,6 +85,16 @@ The JSON Schema is `policy/repo_policy/schema/repo-policy.schema.json`; the samp
   `external` checks), `exceptions` and `confirmations`.
 - `items`: the requirements.
 
+### Built-in items
+
+Two items exist in every run without being in the spec:
+
+- `lifecycle.classify`: a repository that the organization has (or that `--repo` names) but the
+  spec lacks. It is a release-blocking gap, and the repository is checked as the lowest lifecycle
+  status until the spec classifies it.
+- `lifecycle.archived`: for a repository with status `archived`, GitHub's archived flag must be
+  set. It is `not-checked` at tier `files` and left out with `--paths-from` (it covers no file).
+
 Item fields:
 
 ```text
@@ -89,7 +108,8 @@ check             type and parameters (below)
 fix               class: agent-pr (with lane: full, light, feather), owner-command (with command),
                   ui-only (with path: the click path), maintainer, exception; optional note
 release_blocking  checked by the release gate (--gate release)
-visibility        public | private: private items never go into public issues, logs or artefacts
+visibility        public | private: --public-only output (and --format github) leaves private
+                  items out, so that they never reach public issues, logs or artefacts
 paths             globs of the files the item covers (soft gate); optional
 ```
 
@@ -160,6 +180,13 @@ confirmed          the spec only                            question; the reposi
                                                             {item, by, date, evidence, expires}
 ```
 
+Comparisons "as a subset" (`endpoint` and `external` `expect`, ruleset references): every
+expected key must match; every expected list element must match some actual element; an expected
+empty list only matches an empty list (so `exclude: []` in a reference forbids exclusions).
+Bypass actors (`compare_bypass`) are compared exactly, and are `not-checked` when the response
+lacks them (no admin access). `endpoint` with `expect_status: absent` trusts a 404 only if the
+repository itself is readable, because GitHub also answers 404 for what the caller can't see.
+
 `file`, `workflow`, `dependabot`, `dockerignore` and `confirmed` read only files and the spec;
 with `--clone` they run on the clone. `confirmed` is the only check that isn't automatic: it is
 for facts no API shows (for example a package registry's trusted publisher) and is a gap when no
@@ -210,18 +237,15 @@ per result (item, status, details); private items appear only as the counts in `
 ## Read-only by construction
 
 Every GitHub request is `gh api --method GET`; public APIs are read with GET requests over HTTPS
-only. A test fails the build if any module names another HTTP method. Fixes stay with people and
+only. Tests check that every call starts with `--method GET` and that no module names another HTTP
+method. Reference files are read only inside the spec file's directory (symlinks that leave it are
+refused), so a spec can't make the engine print local files. Fixes stay with people and
 agents: `plan` turns the gaps into commands, click paths and pull requests to make, grouped by fix
 class.
 
 ## Development
 
-```sh
-cd policy
-python3 -m venv .venv && .venv/bin/pip install -e '.[test]'
-.venv/bin/ruff check . && .venv/bin/ruff format --check . && .venv/bin/mypy && .venv/bin/pytest
-```
-
-Tests never call GitHub: they serve responses from `policy/tests/fixtures/github/` (shapes of
+The checks to run locally are in [Contributing](contributing.md) (repo policy engine). Tests never
+call GitHub: they serve responses from `policy/tests/fixtures/github/` (shapes of
 GitHub's REST responses, trimmed) through a fake `gh` runner, and need 100 % line and branch
 coverage. CI job `policy` runs them on the oldest and newest supported Python.

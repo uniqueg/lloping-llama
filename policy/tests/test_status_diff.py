@@ -147,10 +147,12 @@ def test_spec_at_new_file(repo: Path) -> None:
 def test_spec_at_errors(repo: Path) -> None:
     """Unknown refs and invalid old specs are errors."""
     path = commit_spec(repo, "a: [", "broken")
-    with pytest.raises(ValueError, match=r"git show nope:repo-policy\.yaml failed"):
+    with pytest.raises(ValueError, match="unknown ref nope"):
         spec_at(path, "nope", TODAY)
     with pytest.raises(SpecError, match="invalid YAML"):
         spec_at(path, "HEAD", TODAY)
+    with pytest.raises(ValueError, match="invalid ref"):
+        spec_at(path, "-p", TODAY)
 
 
 def test_changed_paths(repo: Path) -> None:
@@ -161,15 +163,39 @@ def test_changed_paths(repo: Path) -> None:
     git(repo, "add", "-A")
     git(repo, "commit", "-q", "-m", "readme")
     assert changed_paths(repo, "base") == ["README.md"]
-    with pytest.raises(ValueError, match="git diff against nope failed"):
+    with pytest.raises(ValueError, match="bad revision"):
         changed_paths(repo, "nope")
+    with pytest.raises(ValueError, match="invalid base"):
+        changed_paths(repo, "--output=x")
 
 
-def test_local_files(repo: Path) -> None:
-    """A clone's files exclude .git; reads stay inside the clone."""
+def test_local_files(repo: Path, tmp_path_factory: pytest.TempPathFactory) -> None:
+    """Only tracked files count; reads stay inside the clone."""
     commit_spec(repo, "x: 1\n", "base")
+    (repo / "untracked.txt").write_text("u", encoding="utf-8")
+    outside = tmp_path_factory.mktemp("outside") / "secret.json"
+    outside.write_text("{}", encoding="utf-8")
+    (repo / "link.json").symlink_to(outside)
+    (repo / "gone.txt").write_text("g", encoding="utf-8")
+    git(repo, "add", "link.json", "gone.txt")
+    (repo / "gone.txt").unlink()
     files = LocalFiles(repo)
-    assert files.tree() == ["policy/repo-policy.yaml"]
+    assert files.tree() == ["gone.txt", "link.json", "policy/repo-policy.yaml"]
     assert files.read("policy/repo-policy.yaml") == "x: 1\n"
-    assert files.read("none") is None
-    assert files.read("../outside") is None
+    assert files.read("untracked.txt") is None
+    assert files.read("link.json") is None
+    assert files.read("gone.txt") is None
+
+
+def test_run_git_cannot_run(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """A git that can't be run or times out is a ValueError."""
+    import subprocess as sp
+
+    from repo_policy.files import run_git
+
+    def fail(*args: object, **kwargs: object) -> None:
+        raise sp.TimeoutExpired("git", 60)
+
+    monkeypatch.setattr(sp, "run", fail)
+    with pytest.raises(ValueError, match="git status failed"):
+        run_git(tmp_path, "status")

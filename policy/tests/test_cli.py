@@ -195,3 +195,24 @@ def test_module_entry_point(
         runpy.run_module("repo_policy", run_name="__main__")
     assert exit_info.value.code == 0
     assert "valid" in capsys.readouterr().out
+
+
+def test_github_format_is_public_only(
+    recorded: FakeRunner, gh: Gh, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Annotations never carry private items."""
+    _run(
+        gh,
+        "check",
+        "--spec",
+        str(SAMPLE_SPEC),
+        "--repo",
+        "ui",
+        "--tier",
+        "admin",
+        "--format",
+        "github",
+    )
+    out = capsys.readouterr().out
+    assert "environments.release" not in out
+    assert "rulesets.set" in out

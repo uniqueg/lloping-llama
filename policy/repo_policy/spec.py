@@ -21,7 +21,7 @@ from typing import Any
 import jsonschema
 import yaml
 
-from repo_policy.gh import Gh
+from repo_policy.gh import Gh, GhError
 
 #: Statuses every spec has besides its lifecycle levels.
 BUILTIN_STATUSES = ("dormant", "archived")
@@ -191,13 +191,17 @@ class SpecSource:
             The content, or ``None`` if the file doesn't exist.
 
         Raises:
-            ValueError: If the path is absolute or contains ``..``.
+            ValueError: If the path is absolute, contains ``..`` or resolves
+                (through a symlink) outside the spec file's directory.
         """
         parts = PurePosixPath(relative)
         if parts.is_absolute() or ".." in parts.parts:
             raise ValueError(f"{relative}: must be relative, without '..'")
         if self._path is not None:
-            target = self._path.parent / relative
+            folder = self._path.parent.resolve()
+            target = (folder / relative).resolve()
+            if not target.is_relative_to(folder):
+                raise ValueError(f"{relative}: resolves outside the spec's directory")
             return target.read_text(encoding="utf-8") if target.is_file() else None
         assert self._gh is not None  # noqa: S101 (set for every remote source)
         base = PurePosixPath(self._remote_path).parent
@@ -571,7 +575,10 @@ def load(location: str, gh: Gh, today: datetime.date) -> Spec:
         source = SpecSource(
             location, gh=gh, repo=match["repo"], remote_path=match["path"], ref=match["ref"]
         )
-        text = gh.raw_file(match["repo"], match["path"], match["ref"])
+        try:
+            text = gh.raw_file(match["repo"], match["path"], match["ref"])
+        except GhError as error:
+            raise SpecError([f"{location}: {error.message}"]) from error
         if text is None:
             raise SpecError([f"{location}: not found"])
         return parse_text(text, source, today)
