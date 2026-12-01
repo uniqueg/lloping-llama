@@ -10,7 +10,7 @@ import pytest
 import yaml
 from conftest import TODAY, item_data, make_spec, spec_data
 
-from repo_policy.files import LocalFiles, changed_paths
+from repo_policy.files import LocalFiles, changed_paths, run_git
 from repo_policy.spec import SpecError
 from repo_policy.status_diff import diff, render, spec_at
 
@@ -188,14 +188,13 @@ def test_local_files(repo: Path, tmp_path_factory: pytest.TempPathFactory) -> No
 
 
 def test_run_git_cannot_run(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    """A git that can't be run or times out is a ValueError."""
-    import subprocess as sp
-
-    from repo_policy.files import run_git
+    """A git that fails, can't be run or times out is a ValueError."""
+    with pytest.raises(ValueError, match="git status failed: fatal: not a git repository"):
+        run_git(tmp_path, "status")
 
     def fail(*args: object, **kwargs: object) -> None:
-        raise sp.TimeoutExpired("git", 60)
+        raise subprocess.TimeoutExpired("git", 60)
 
-    monkeypatch.setattr(sp, "run", fail)
-    with pytest.raises(ValueError, match="git status failed"):
+    monkeypatch.setattr(subprocess, "run", fail)
+    with pytest.raises(ValueError, match="git status failed: Command"):
         run_git(tmp_path, "status")

@@ -1,8 +1,9 @@
 # Lint Markdown, shell and PowerShell scripts; lint, type-check and test the
 # sweeper, the repo-policy engine and the Python hooks; validate the plugin
 # and marketplace manifests and check that shipped changes bump the plugin
-# version; build the docs strictly; run the machine-file collectors on Linux, macOS and Windows. The
-# gate job `passed` ("CI passed") is the only required check of this workflow.
+# version; build the docs strictly; run the machine-file collectors on Linux,
+# macOS and Windows. The gate job `passed` ("CI passed") is the only required
+# check of this workflow.
 
 name: CI
 

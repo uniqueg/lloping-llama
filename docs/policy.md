@@ -218,13 +218,17 @@ Key             Meaning
 --------------  -------------------------------------------------------------------------------
 format, version "repo-policy-results", 1
 org, spec       the organization; where the spec came from
-date, gate,     the run's date, gate and tier; whether private items were left out
+date, gate,     the run's date, gate and tier; whether private items and non-public
+                repositories were left out
 tier,
 public_only
 results         per (repository, item): repo, item, title, status, details (gaps or the reason it
                 wasn't checked), tier, release_blocking, visibility, fix (templates filled in),
                 exception {reason, decision, expires} or null, note
-private_counts  with --public-only: count per status of the left-out private items, by repository
+private_counts  with --public-only: count per status of the left-out results: private items of
+                public repositories by repository name, all results of non-public repositories
+                (or of repositories whose visibility couldn't be read) under the single key
+                "(private repositories)", never by name
 expiring        exceptions and confirmations that expire within 30 days: repo, item, kind,
                 expires, days_left, visibility
 ```
@@ -232,7 +236,8 @@ expiring        exceptions and confirmations that expire within 30 days: repo, i
 Statuses: `ok`, `gap`, `excepted`, `exception-expired`, `n/a`, `not-checked`.
 
 To render a table for a public issue, run `check --public-only --format json` and render one row
-per result (item, status, details); private items appear only as the counts in `private_counts`.
+per result (item, status, details); private items and non-public repositories appear only as the
+counts in `private_counts`.
 
 ## Read-only by construction
 

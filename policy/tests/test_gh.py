@@ -129,7 +129,12 @@ def test_http_get_json_only_https() -> None:
 
 
 def test_package_reads_only() -> None:
-    """No module of the package names an HTTP method other than GET."""
+    """No module of the package names an HTTP method other than GET.
+
+    Deliberately crude: it scans every line, docstrings included, so that no
+    write can slip in through an unusual call; reword a docstring rather than
+    loosen the pattern.
+    """
     methods = re.compile(
         r"""(--method|-X|method=)\s*["']?\s*(?!GET\b)[A-Z]+|\b(POST|PUT|PATCH|DELETE)\b"""
     )
