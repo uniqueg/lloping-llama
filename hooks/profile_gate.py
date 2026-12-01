@@ -22,6 +22,7 @@ which repository a gated action targets.
 
 from __future__ import annotations
 
+import itertools
 import json
 import os
 import re
@@ -173,6 +174,18 @@ PUSH_FORCE_OPTIONS = ("--force", "--force-with-lease", "--force-if-includes", "-
 # Here-documents: <<WORD, <<-WORD, <<'WORD', <<"WORD", <<\WORD (not <<<)
 HEREDOC = re.compile(r"<<(-?)[ \t]*(?:'([^'\n]*)'|\"([^\"\n]*)\"|\\?([A-Za-z_][A-Za-z0-9_]*))")
 HEREDOC_DELIMITER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+# Characters that may follow a here-document's delimiter word; anything else
+# continues the word (<<E"OF"), which the gate doesn't read
+HEREDOC_DELIMITER_END = frozenset(" \t\n;&|<>()")
+# Characters before a word: a # after one of them starts a comment
+WORD_BREAKS = frozenset(" \t\n;&|()<>")
+# Commands that run a here-document's body as shell code (xargs, a wrapper, too)
+BODY_RUNNERS = frozenset({"source", ".", "eval"})
+# Shell keywords that open and close compound commands, whose parts may not run
+BLOCK_OPENERS = frozenset({"if", "while", "until", "for", "select", "case"})
+BLOCK_CLOSERS = frozenset({"fi", "done", "esac"})
+# A brace expansion ({a,b}, {1..3}), which may turn into a forced refspec
+BRACE_EXPANSION = re.compile(r"\{[^{}]*(?:,|\.\.)[^{}]*\}")
 VARIABLE = re.compile(r"\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))")
 
 GH_PR_MERGE_VALUE_OPTIONS = frozenset(
@@ -287,11 +300,17 @@ class Shell:
         remotes: Remotes added with ``git remote add`` (or changed with
             ``git remote set-url``): name to URLs. Consulted only when git
             can't resolve a remote yet, e.g. in a repository that the same
-            command line creates.
+            command line creates, and next to the URLs git reports.
+        remote_config: Whether an earlier ``git config`` wrote ``remote.*``
+            or ``url.*`` keys, so that git's answers may be outdated.
+        alias_config: Whether an earlier ``git config`` wrote ``alias.*``
+            keys, which can't be looked up before the command runs.
     """
 
     variables: dict[str, str] = field(default_factory=dict)
     remotes: dict[str, list[str]] = field(default_factory=dict)
+    remote_config: bool = False
+    alias_config: bool = False
 
 
 @dataclass
@@ -510,23 +529,64 @@ def simple_commands(tokens: Sequence[str]) -> list[list[str]]:
         The words of each simple command; ``(`` and ``)`` are commands of
         their own, so that a ``cd`` in a subshell doesn't leak out of it.
     """
-    commands: list[list[str]] = [[]]
+    return [words for words, _ in command_list(tokens)]
+
+
+def command_list(tokens: Sequence[str]) -> list[tuple[list[str], bool]]:
+    """Split tokens into simple commands and tell which surely run in this shell.
+
+    A command runs surely when it stands in a plain sequence (``;`` or a
+    newline on both sides), outside subshells, pipelines, ``&&``/``||``
+    chains and compound commands (``if``, loops, ``case``). Only such
+    commands may set variables that later commands rely on.
+
+    Args:
+        tokens: Output of ``tokenize``.
+
+    Returns:
+        The words of each simple command (as ``simple_commands``) and whether
+        it surely runs in the command line's own shell.
+    """
+    words: list[str] = []
+    items: list[list[str] | str] = [words]
     skip = False
     for token in split_operators(tokens):
         if skip:
             skip = False
         elif token in ("(", ")"):
-            commands += [[token], []]
+            words = []
+            items += [[token], token, words]
         elif token in SEPARATORS:
-            commands.append([])
+            words = []
+            items += [token, words]
         elif token and set(token) <= set("<>&|"):
             # A redirection: drop the target and a file descriptor before it
-            if commands[-1] and commands[-1][-1].isdigit():
-                commands[-1].pop()
+            if words and words[-1].isdigit():
+                words.pop()
             skip = True
         else:
-            commands[-1].append(token)
-    return [c for c in commands if c]
+            words.append(token)
+    out: list[tuple[list[str], bool]] = []
+    depth = block = 0
+    before = "\n"
+    for index, item in enumerate(items):
+        if isinstance(item, str):
+            before = item
+            continue
+        if item in (["("], [")"]):
+            depth += 1 if item == ["("] else -1
+            out.append((item, False))
+            continue
+        if not item:
+            continue
+        after = next((i for i in items[index + 1 :] if isinstance(i, str)), "\n")
+        if item[0] in BLOCK_OPENERS:
+            block += 1
+        sure = depth <= 0 and block == 0 and before in (";", "\n") and after in (";", "\n")
+        if item[0] in BLOCK_CLOSERS:
+            block = max(block - 1, 0)
+        out.append((item, sure))
+    return out
 
 
 def strip_wrappers(words: list[str], ctx: Context) -> list[str]:
@@ -618,17 +678,18 @@ def remote_repos(remote: str, git_opts: Sequence[str], ctx: Context) -> tuple[st
     Raises:
         GateError: If the remote can't be resolved.
     """
+    if ctx.shell.remote_config:
+        raise GateError("the command changes remote settings before it pushes")
     urls = run_git([*git_opts, "remote", "get-url", "--push", "--all", remote], ctx)
-    if urls is None:
-        if remote in ctx.shell.remotes:
-            # Added earlier in the same command line, e.g. in a repository
-            # that doesn't exist yet when the hook runs
-            urls = "\n".join(ctx.shell.remotes[remote])
-        elif "/" not in remote and ":" not in remote:
+    found = urls.splitlines() if urls else []
+    # Added or changed earlier in the same command line, e.g. in a repository
+    # that doesn't exist yet when the hook runs: both old and new URLs count
+    found += ctx.shell.remotes.get(remote, [])
+    if not found:
+        if "/" not in remote and ":" not in remote:
             raise GateError(f"cannot resolve the remote {remote!r}")
-        else:
-            urls = remote
-    repos = (repo_from_url(url) for url in urls.splitlines())
+        found = [remote]
+    repos = (repo_from_url(url) for url in found)
     return tuple(dict.fromkeys(r for r in repos if r))
 
 
@@ -662,9 +723,12 @@ def push_action(args: Sequence[str], git_opts: Sequence[str], ctx: Context) -> l
                 remote = args[i + 1]
             i += 1
         elif arg.startswith("--"):
-            force = force or arg.partition("=")[0] in PUSH_FORCE_OPTIONS
+            # git accepts unique abbreviations of long options (--forc, --mirr)
+            name = arg.partition("=")[0]
+            force = force or (len(name) > 3 and any(o.startswith(name) for o in PUSH_FORCE_OPTIONS))
         elif arg.startswith("-"):
-            # A cluster of short flags, e.g. -fu; -o takes the rest as its value
+            # A cluster of short flags, e.g. -fu; -o takes the rest of the
+            # cluster as its value (-ofoo, -oci.force), so only flags before it count
             force = force or "f" in arg[1:].partition("o")[0]
         else:
             positionals.append(arg)
@@ -672,10 +736,42 @@ def push_action(args: Sequence[str], git_opts: Sequence[str], ctx: Context) -> l
     if positionals:
         remote = positionals[0]
         force = force or any(spec.startswith("+") for spec in positionals[1:])
+    force = force or config_forces(git_opts)
     if remote is None:
         remote = default_push_remote(git_opts, ctx)
     repos = remote_repos(remote, git_opts, ctx)
+    if repos and any("$" in a or "`" in a or BRACE_EXPANSION.search(a) for a in args):
+        # A substitution or expansion may turn into -f or +refspec
+        raise GateError("cannot tell what `git push` pushes: an argument isn't expanded")
     return [Action("push", repos, "git push", force)] if repos else []
+
+
+def config_forces(git_opts: Sequence[str]) -> bool:
+    """Tell whether ``-c`` settings make a push force (or hide its target).
+
+    Args:
+        git_opts: Global git options of the command.
+
+    Returns:
+        True if ``remote.<name>.push`` holds a ``+`` refspec or
+        ``remote.<name>.mirror`` is set to anything but false.
+
+    Raises:
+        GateError: If ``url.<base>.pushInsteadOf`` redirects the push.
+    """
+    force = False
+    for opt, value in itertools.pairwise(git_opts):
+        if opt != "-c":
+            continue
+        key, _, setting = value.partition("=")
+        key = key.lower()
+        if re.fullmatch(r"remote\..+\.push", key):
+            force = force or "+" in setting
+        elif re.fullmatch(r"remote\..+\.mirror", key):
+            force = force or setting.lower() not in ("false", "no", "off", "0")
+        elif re.fullmatch(r"url\..+\.pushinsteadof", key):
+            raise GateError("cannot tell where `git push` goes: -c sets pushInsteadOf")
+    return force
 
 
 def default_push_remote(git_opts: Sequence[str], ctx: Context) -> str:
@@ -734,14 +830,38 @@ def git_actions(words: Sequence[str], ctx: Context, depth: int) -> list[Action]:
         return push_action(args, git_opts, ctx)
     if sub == "remote":
         record_remote(args, ctx)
+    if sub == "config":
+        record_config(args, ctx)
     if sub in GIT_BUILTINS:
         return []
+    if ctx.shell.alias_config:
+        raise GateError(f"cannot check `git {sub}`: the command sets git aliases first")
     alias = run_git([*git_opts, "config", "--get", f"alias.{sub}"], ctx)
     if not alias:
         return []
     if alias.startswith("!"):
         return actions_in(alias[1:] + " " + shlex.join(args), ctx.cwd, depth + 1)
     return git_actions(["git", *git_opts, *shlex.split(alias), *args], ctx, depth + 1)
+
+
+def record_config(args: Sequence[str], ctx: Context) -> None:
+    """Note a ``git config`` call that changes remotes or aliases.
+
+    Reads (``--get``, ``--list``, ``get``, ``list``) change nothing.
+
+    Args:
+        args: Arguments after ``config``.
+        ctx: The command's context; its shell state is updated.
+    """
+    if any(
+        a in ("--get", "--get-all", "--get-regexp", "--list", "-l", "get", "list") for a in args
+    ):
+        return
+    keys = [a.lower() for a in args if not a.startswith("-")]
+    if any(k.startswith(("remote.", "url.")) for k in keys):
+        ctx.shell.remote_config = True
+    if any(k.startswith("alias.") for k in keys):
+        ctx.shell.alias_config = True
 
 
 def record_remote(args: Sequence[str], ctx: Context) -> None:
@@ -1003,13 +1123,29 @@ class Heredoc:
         body: The lines between the operator's line and the delimiter.
         expands: Whether the delimiter is unquoted, so that command
             substitutions in the body run.
-        owner: The command text before ``<<`` (from the last operator on),
-            which reads the body on its standard input.
+        line: The command text of the operator's line, from the last ``;``,
+            ``&`` or ``(`` on, pipelines included: the commands that may read
+            the body.
     """
 
     body: str
     expands: bool
-    owner: str
+    line: str
+
+
+@dataclass
+class _Pending:
+    """A here-document operator whose body starts on the next line.
+
+    Attributes:
+        delimiter: The delimiter word.
+        strip_tabs: Whether the operator is ``<<-``.
+        expands: Whether the delimiter is unquoted.
+    """
+
+    delimiter: str
+    strip_tabs: bool
+    expands: bool
 
 
 def split_heredocs(command: str) -> tuple[str, str, list[Heredoc]]:
@@ -1017,103 +1153,184 @@ def split_heredocs(command: str) -> tuple[str, str, list[Heredoc]]:
 
     Bodies are data for the command that reads them (a PR body, a Python
     script), not shell code, so their words must neither make the command
-    unparsable nor count as commands. The text of single-quoted strings is
-    blanked in a second copy of the command, so that backquotes or ``$(...)``
-    inside them aren't taken for substitutions.
+    unparsable nor count as commands. The text of single-quoted strings
+    (also ``$'...'``) and of comments is blanked in a second copy of the
+    command, so that backquotes or ``$(...)`` inside them aren't taken for
+    substitutions.
 
-    A ``<<`` whose delimiter isn't a plain word (e.g. ``$((1<<2))``) is not a
-    here-document. If a delimiter line is missing, nothing is taken out.
+    A ``<<`` in a comment or in arithmetic (``$((1<<2))``, ``((x<<1))``), or
+    whose delimiter isn't a plain word, is not a here-document. If a
+    delimiter word goes on past what the gate reads (``<<E"OF"``) or a
+    delimiter line is missing, nothing is taken out.
 
     Args:
         command: The command line.
 
     Returns:
-        The command without bodies, the same with single-quoted text blanked,
-        and the here-documents.
+        The command without bodies, the same with single-quoted text and
+        comments blanked, and the here-documents.
     """
     out: list[str] = []
     masked: list[str] = []
     docs: list[Heredoc] = []
-    pending: list[tuple[str, bool, bool, str]] = []
-    single = double = False
-    segment = 0
+    pending: list[_Pending] = []
+    quote = ""  # "'" in single quotes, "$'" in ANSI-C quotes, '"' in double quotes
+    line = 0
     i, n = 0, len(command)
+
+    def keep(text: str, mask: str | None = None) -> None:
+        out.append(text)
+        masked.append(text if mask is None else mask)
+
     while i < n:
         c = command[i]
-        if single:
-            single = c != "'"
-            out.append(c)
-            masked.append(c if c == "'" else " ")
+        if quote in ("'", "$'"):
+            if quote == "$'" and c == "\\" and i + 1 < n:
+                keep(command[i : i + 2], "  ")
+                i += 2
+                continue
+            quote = "" if c == "'" else quote
+            keep(c, c if c == "'" else " ")
             i += 1
             continue
         if c == "\\" and i + 1 < n:
-            out.append(command[i : i + 2])
-            masked.append(command[i : i + 2])
+            keep(command[i : i + 2])
             i += 2
             continue
+        if c == '"':
+            quote = "" if quote else '"'
+            keep(c)
+            i += 1
+            continue
+        if quote:
+            keep(c)
+            i += 1
+            continue
+        if command.startswith("$'", i):
+            quote = "$'"
+            keep("$'")
+            i += 2
+            continue
+        if c == "'":
+            quote = "'"
+            keep(c)
+            i += 1
+            continue
+        if c == "#" and (not out or out[-1][-1] in WORD_BREAKS):
+            stop = command.find("\n", i)
+            stop = n if stop < 0 else stop
+            keep(command[i:stop], " " * (stop - i))
+            i = stop
+            continue
+        if command.startswith("((", i):
+            stop = _arithmetic_end(command, i)
+            keep(command[i:stop])
+            i = stop
+            continue
         heredoc = None
-        if not double and command.startswith("<<", i) and not command.startswith("<<<", i):
+        if command.startswith("<<", i) and not command.startswith("<<<", i):
             heredoc = HEREDOC.match(command, i)
         delimiter = next((g for g in heredoc.groups()[1:] if g), "") if heredoc else ""
         if heredoc and HEREDOC_DELIMITER.fullmatch(delimiter):
+            if heredoc.end() < n and command[heredoc.end()] not in HEREDOC_DELIMITER_END:
+                return command, command, []
             expands = heredoc[4] is not None and "\\" not in heredoc[0]
-            pending.append((delimiter, heredoc[1] == "-", expands, "".join(out[segment:])))
-            out.append(heredoc[0])
-            masked.append(heredoc[0])
+            pending.append(_Pending(delimiter, heredoc[1] == "-", expands))
+            keep(heredoc[0])
             i = heredoc.end()
             continue
-        if c == "'" and not double:
-            single = True
-        elif c == '"':
-            double = not double
-        out.append(c)
-        masked.append(c)
+        keep(c)
         i += 1
-        if double:
-            continue
-        if c in ";|&(":
-            segment = len(out)
-        elif c == "\n" and pending:
-            for delimiter, strip_tabs, expands, owner in pending:
-                lines: list[str] = []
-                while True:
-                    end = command.find("\n", i)
-                    line = command[i : n if end < 0 else end]
-                    i = n if end < 0 else end + 1
-                    if (line.lstrip("\t") if strip_tabs else line) == delimiter:
-                        break
-                    lines.append(line)
-                    if end < 0:
+        if c in ";&(":
+            line = len(out)
+        elif c == "\n":
+            if pending:
+                text = "".join(out[line:])
+                for doc in pending:
+                    body, i = _heredoc_body(command, i, doc)
+                    if body is None:
                         # No delimiter line: leave the command as it is
                         return command, command, []
-                docs.append(Heredoc("\n".join(lines), expands, owner))
-            pending = []
-            segment = len(out)
-        elif c == "\n":
-            segment = len(out)
+                    docs.append(Heredoc(body, doc.expands, text))
+                pending = []
+            line = len(out)
     return "".join(out), "".join(masked), docs
 
 
-def reads_script(owner: str) -> bool:
-    """Tell whether a here-document's command runs its body as shell code.
+def _arithmetic_end(command: str, start: int) -> int:
+    """Find the end of an arithmetic ``((...))`` that starts at ``start``.
 
     Args:
-        owner: The command text before ``<<``.
+        command: The command line.
+        start: The index of the first ``(``.
 
     Returns:
-        True for a shell without ``-c`` (``bash``, ``sh -s``, ...), and when
-        the text can't be read; False otherwise.
+        The index after the matching ``)``, or the end of the command.
+    """
+    depth = 0
+    for j in range(start, len(command)):
+        if command[j] == "(":
+            depth += 1
+        elif command[j] == ")":
+            depth -= 1
+            if depth == 0:
+                return j + 1
+    return len(command)
+
+
+def _heredoc_body(command: str, start: int, doc: _Pending) -> tuple[str | None, int]:
+    """Read a here-document's body up to its delimiter line.
+
+    Args:
+        command: The command line.
+        start: The index where the body starts.
+        doc: The pending here-document.
+
+    Returns:
+        The body (None if no delimiter line follows) and the index after the
+        delimiter line.
+    """
+    lines: list[str] = []
+    i, n = start, len(command)
+    while True:
+        end = command.find("\n", i)
+        text = command[i : n if end < 0 else end]
+        i = n if end < 0 else end + 1
+        if (text.lstrip("\t") if doc.strip_tabs else text) == doc.delimiter:
+            return "\n".join(lines), i
+        lines.append(text)
+        if end < 0:
+            return None, i
+
+
+def body_is_code(line: str) -> bool:
+    """Tell whether a here-document's line runs its body as shell code.
+
+    Args:
+        line: The command text of the operator's line (see ``Heredoc``).
+
+    Returns:
+        True when a shell without ``-c`` (``bash``, ``sh -s``, ``cat | sh``),
+        ``source``, ``.``, ``eval`` or ``xargs`` is in the line, and when the
+        line can't be read; False otherwise.
     """
     try:
-        commands = simple_commands(tokenize(owner))
+        commands = simple_commands(tokenize(line))
     except ValueError:
         return True
-    if not commands:
-        return False
-    words = strip_wrappers(commands[-1], Context(None))
-    if not words or os.path.basename(words[0]) not in SHELLS:
-        return False
-    return shell_script(words[1:]) is None
+    for words in commands:
+        # xargs is also a wrapper: look at the words before and after unwrapping
+        if any(os.path.basename(w) == "xargs" for w in words):
+            return True
+        words = strip_wrappers(words, Context(None))
+        if not words:
+            continue
+        name = os.path.basename(words[0]).removesuffix(".exe")
+        if name in BODY_RUNNERS:
+            return True
+        if name in SHELLS and shell_script(words[1:]) is None:
+            return True
+    return False
 
 
 def expand(word: str, shell: Shell) -> str:
@@ -1201,10 +1418,10 @@ def actions_in(
         if doc.expands:
             for m in SUBSTITUTION.finditer(doc.body):
                 actions += actions_in(m[1] or m[2] or "", cwd, depth + 1, shell)
-        if reads_script(doc.owner):
+        if body_is_code(doc.line):
             actions += actions_in(doc.body, cwd, depth + 1, shell)
     stack: list[Path | None] = []
-    for words in simple_commands(tokens):
+    for words, sure in command_list(tokens):
         if words == ["("]:
             stack.append(cwd)
             continue
@@ -1214,13 +1431,21 @@ def actions_in(
         ctx = Context(cwd, shell=shell)
         words = strip_wrappers(words, ctx)
         if not words:
-            # Assignments on their own stay set for later commands
-            remember(ctx.env, shell)
+            # Assignments on their own stay set for later commands, if they
+            # surely run in this shell
+            if sure:
+                remember(ctx.env, shell)
+            else:
+                forget(ctx.env, shell)
             continue
         words = [expand(word, shell) for word in words]
         name = os.path.basename(words[0]).removesuffix(".exe")
         if name in ("export", "declare", "typeset", "local", "readonly"):
-            remember(dict(w.partition("=")[::2] for w in words[1:] if "=" in w), shell)
+            assigned = dict(w.partition("=")[::2] for w in words[1:] if "=" in w)
+            if sure:
+                remember(assigned, shell)
+            else:
+                forget(assigned, shell)
         elif name in ("for", "select"):
             forget(words[1:2], shell)
         elif name in ("read", "unset"):

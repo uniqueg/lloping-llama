@@ -788,6 +788,11 @@ def test_round_two_regressions(
         "git -C {repo} push origin x --force",
         "git -c push.default=simple push -f",
         "git fp",
+        "git push --forc origin x",
+        "git push --force-w origin x",
+        "git push --mirr origin",
+        "git -c remote.origin.push=+HEAD:refs/heads/x push origin",
+        "git -c remote.origin.mirror=true push origin",
     ],
 )
 def test_force_pushes_are_denied(
@@ -809,6 +814,8 @@ def test_force_pushes_are_denied(
         "git push --follow-tags origin x",
         "git push -o force origin x",
         "git push -oci.force origin x",
+        "git push -ofoo origin x",
+        "git -c remote.origin.push=HEAD:refs/heads/x push origin",
         "git push --force ../other main",
         "git push -f /srv/git/x.git main",
     ],
@@ -874,44 +881,151 @@ def test_heredoc_without_delimiter_line(tmp_path: Path, profiles_list: Path) -> 
     assert result == ("ask", "profile-gate: cannot parse the command")
 
 
-def test_reads_script() -> None:
-    """Only shells without -c run a here-document as code."""
-    assert pg.reads_script("bash ")
-    assert pg.reads_script("env X=1 sh -s ")
-    assert pg.reads_script("bash 'oops ")
-    assert not pg.reads_script("bash -c 'cat' ")
-    assert not pg.reads_script("cat > f ")
-    assert not pg.reads_script("")
+@pytest.mark.parametrize(
+    "command",
+    [
+        "echo hi # <<EOF\ngit push origin main\nEOF",
+        "x=$((1<<y))\ngit push origin main\ny",
+        "(( x = 1<<y ))\ngit push origin main\ny",
+        'cat <<E"OF"\nEOF\ngit push origin main\nE',
+        "cat <<E'OF'\nEOF\ngit push origin main\nE",
+        "echo $'\\'' $(git push origin main) #'",
+        "cat <<EOF | bash\ngit push origin main\nEOF",
+        "cat <<EOF | sh\ngh pr merge 1 --repo upstream-org/tool\nEOF",
+        "<<EOF bash\ngit push origin main\nEOF",
+        "source /dev/stdin <<EOF\ngit push origin main\nEOF",
+        ". /dev/stdin <<EOF\ngit push origin main\nEOF",
+        "xargs -I{} sh -c {} <<EOF\ngit push origin main\nEOF",
+    ],
+)
+def test_misread_heredocs_keep_gating(
+    make_repo: Callable[..., Path], profiles_list: Path, command: str
+) -> None:
+    """A ``<<`` that bash doesn't read as a here-document, or a body that runs, is gated."""
+    repo = make_repo(origin="git@github.com:upstream-org/tool.git")
+    result = run(command, repo, profiles_list)
+    assert result is not None, command
+    assert result[0] in ("ask", "deny"), command
+
+
+@pytest.mark.parametrize(
+    ("line", "expected"),
+    [
+        ("bash <<EOF", True),
+        ("env X=1 sh -s <<EOF", True),
+        ("bash 'oops <<EOF", True),
+        ("cat <<EOF | bash", True),
+        ("<<EOF bash", True),
+        ("source /dev/stdin <<EOF", True),
+        ("bash -c 'cat' <<EOF", False),
+        ("cat > f <<EOF", False),
+        ("gh pr create --body-file - <<EOF", False),
+        ("<<EOF", False),
+        ("X=1 <<EOF", False),
+    ],
+)
+def test_body_is_code(line: str, expected: bool) -> None:
+    """A body is code when a shell, ``source`` or ``eval`` in its line reads it."""
+    assert pg.body_is_code(line) is expected
 
 
 # Local remotes and variables
 
 
-def test_local_remotes_made_in_the_same_command(tmp_path: Path, profiles_list: Path) -> None:
+@pytest.mark.parametrize(
+    ("command", "expected"),
+    [
+        (
+            "S={s}; rm -rf $S; mkdir -p $S; cd $S; git init -q --bare remote.git; "
+            "git init -q -b dev work; cd work; git remote add origin ../remote.git; "
+            "git push -q origin dev",
+            None,
+        ),
+        (
+            "D={s}; git init -q --bare $D/remote.git; git init -q $D/work; "
+            "git -C $D/work remote add -f -t dev origin $D/remote.git; "
+            'git -C $D/work push origin "$(git -C $D/work rev-parse HEAD):main"',
+            None,
+        ),
+        (
+            "git init -q {s}/new; git -C {s}/new remote add origin "
+            "git@github.com:upstream-org/tool.git; git -C {s}/new push origin x",
+            "deny",
+        ),
+        ("git -C {s}/new remote set-url origin /srv/x.git; git -C {s}/new push origin x", None),
+        ("git -C {s}/new remote add origin; git -C {s}/new push", "ask"),
+        (
+            "git -C {s}/new remote add foo /tmp/x; "
+            "git -C {s}/new config remote.foo.pushurl git@github.com:you/tool.git; "
+            "git -C {s}/new push -f foo main",
+            "ask",
+        ),
+    ],
+)
+def test_local_remotes_made_in_the_same_command(
+    tmp_path: Path, profiles_list: Path, command: str, expected: str | None
+) -> None:
     """Remotes added in the same command line resolve, local ones pass."""
-    s = tmp_path / "pt"
-    command = (
-        f"S={s}; rm -rf $S; mkdir -p $S; cd $S; git init -q --bare remote.git; "
-        "git init -q -b dev work; cd work; git remote add origin ../remote.git; "
-        "git push -q origin dev"
-    )
-    assert run(command, tmp_path, profiles_list) is None
-    command = (
-        f"D={s}; git init -q --bare $D/remote.git; git init -q $D/work; "
-        "git -C $D/work remote add -f -t dev origin $D/remote.git; "
-        'git -C $D/work push origin "${sha}:main"'
-    )
-    assert run(command, tmp_path, profiles_list) is None
-    command = (
-        f"git init -q {s}/new; git -C {s}/new remote add origin "
-        f"git@github.com:upstream-org/tool.git; git -C {s}/new push origin x"
-    )
-    result = run(command, tmp_path, profiles_list)
+    result = run(command.format(s=tmp_path / "pt"), tmp_path, profiles_list)
+    assert (result and result[0]) == expected
+
+
+def test_set_url_of_an_existing_remote_counts(
+    make_repo: Callable[..., Path], profiles_list: Path
+) -> None:
+    """A remote changed earlier in the command line is checked with its new URL too."""
+    repo = make_repo(origin="git@github.com:you/tool.git")
+    command = "git remote set-url origin git@github.com:upstream-org/tool.git; git push origin x"
+    result = run(command, repo, profiles_list)
     assert result is not None
     assert result[0] == "deny"
-    command = f"git -C {s}/new remote set-url origin /srv/x.git; git -C {s}/new push origin x"
-    assert run(command, tmp_path, profiles_list) is None
-    assert run(f"git -C {s}/new remote add origin; git -C {s}/new push", tmp_path, profiles_list)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git push origin $(printf +x)",
+        'git push origin "$(printf +x)"',
+        "git push origin $'+x'",
+        "git push origin $(echo -f) x",
+        "read r; git push origin $r",
+        "git push origin {+x,y}",
+        "git -c url.git@github.com:upstream-org/.pushInsteadOf=x: push origin x",
+    ],
+)
+def test_pushes_with_unknown_arguments_ask(
+    make_repo: Callable[..., Path], profiles_list: Path, command: str
+) -> None:
+    """Arguments the gate can't expand may force: such a push asks."""
+    repo = make_repo(origin="git@github.com:you/tool.git")
+    result = run(command, repo, profiles_list)
+    assert result is not None, command
+    assert result[0] == "ask", command
+
+
+def test_reading_git_config_changes_nothing(
+    make_repo: Callable[..., Path], profiles_list: Path
+) -> None:
+    """Reading remote settings or aliases earlier in the command doesn't make a push ask."""
+    repo = make_repo(origin="git@github.com:you/tool.git")
+    command = "git config --get remote.origin.url; git config --get alias.x; git push origin x"
+    assert run(command, repo, profiles_list) is None
+
+
+def test_unclosed_arithmetic_is_kept(tmp_path: Path, profiles_list: Path) -> None:
+    """An arithmetic ``((`` without its end leaves the rest as it is."""
+    result = run("(( x <<EOF\ngit push 'oops", tmp_path, profiles_list)
+    assert result == ("ask", "profile-gate: cannot parse the command")
+
+
+def test_alias_defined_in_the_same_command_asks(
+    make_repo: Callable[..., Path], profiles_list: Path
+) -> None:
+    """An alias set earlier in the command line can't be looked up yet."""
+    repo = make_repo(origin="git@github.com:you/tool.git")
+    result = run("git config alias.zz 'push -f'; git zz origin main", repo, profiles_list)
+    assert result is not None
+    assert result[0] == "ask"
 
 
 def test_variables_resolve(make_repo: Callable[..., Path], profiles_list: Path) -> None:
@@ -927,12 +1041,43 @@ def test_variables_resolve(make_repo: Callable[..., Path], profiles_list: Path) 
     result = run("r=upstream-org/tool; gh pr merge 1 --repo $r", local, profiles_list)
     assert result is not None
     assert result[0] == "deny"
-    for command in [
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
         "r=you/tool; for r in upstream-org/tool; do gh pr merge 1 --repo $r; done",
         "r=you/tool; read -r r; gh pr merge 1 --repo $r",
         "r=you/tool; unset r; gh pr merge 1 --repo $r",
         "r=$(echo you/tool); gh pr merge 1 --repo $r",
-    ]:
-        result = run(command, local, profiles_list)
-        assert result is not None, command
-        assert result[0] == "ask", command
+        "false && r=you/tool; gh pr merge 1 --repo $r",
+        "true || r=you/tool; gh pr merge 1 --repo $r",
+        "(r=you/tool); gh pr merge 1 --repo $r",
+        "r=you/tool | cat; gh pr merge 1 --repo $r",
+        "if false; then r=you/tool; fi; gh pr merge 1 --repo $r",
+        "if false\nthen\nr=you/tool\nfi\ngh pr merge 1 --repo $r",
+        "false && export r=you/tool; gh pr merge 1 --repo $r",
+    ],
+)
+def test_unknown_variables_ask(
+    make_repo: Callable[..., Path], profiles_list: Path, command: str
+) -> None:
+    """Values from loops, read, substitutions or branches that may not run are unknown."""
+    local = make_repo("wt", origin="../remote.git")
+    result = run(command, local, profiles_list)
+    assert result is not None, command
+    assert result[0] == "ask", command
+
+
+def test_variables_from_the_environment(
+    make_repo: Callable[..., Path], profiles_list: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Variables the command line doesn't set come from the hook's environment."""
+    local = make_repo("wt", origin="../remote.git")
+    monkeypatch.setenv("GATE_TEST_REPO", "upstream-org/tool")
+    result = run("gh pr merge 1 --repo $GATE_TEST_REPO", local, profiles_list)
+    assert result is not None
+    assert result[0] == "deny"
+    result = run("GATE_TEST_REPO=$(x); gh pr merge 1 --repo $GATE_TEST_REPO", local, profiles_list)
+    assert result is not None
+    assert result[0] == "ask"

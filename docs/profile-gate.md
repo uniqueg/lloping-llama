@@ -77,9 +77,10 @@ contributor                deny: push to your fork      deny: the maintainers me
 unknown repository         ask once per session: record its profile in profiles.yaml
 ```
 
-`-` means no objection. Where a command holds several gated actions, the strictest verdict counts
-(`deny` over `ask`), with the reasons of all actions that led to it. `unknown: deny` in
-`profiles.yaml` denies gated actions on unknown repositories instead of asking.
+`-` means no objection; a force push is denied in every profile (see "Force pushes"). Where a
+command holds several gated actions, the strictest verdict counts (`deny` over `ask`), with the
+reasons of all actions that led to it. `unknown: deny` in `profiles.yaml` denies gated actions on
+unknown repositories instead of asking.
 
 ### Allowing an action
 
@@ -123,11 +124,14 @@ gh api         repos/<owner>/<repo>/... in the endpoint; {owner}/{repo} as for g
 `git -C <dir>`, `-c`, `--git-dir` and `--work-tree` are honoured, and so is `cd <dir>` earlier in
 the same command (not out of a subshell); after `popd` the directory counts as unknown. Variables
 assigned or exported earlier in the same command (`S=/tmp/x; git -C $S/work push`) are expanded,
-also from the environment; one set by `for`, `read`, `unset` or a command substitution counts as
-unknown. A remote added with `git remote add` (or changed with `set-url`) earlier in the same
-command is used when git can't resolve it yet, e.g. in a repository the command creates. Remotes
-whose URLs are local paths are nothing to gate. Names
-are matched case-insensitively as `owner/repo`; remotes outside github.com as `host/owner/repo`,
+also from the hook's environment. A variable counts as unknown when it is set by `for`, `read`,
+`unset` or a command substitution, or where the assignment may not run in the command's own shell:
+after `&&` or `||`, in a pipeline, a subshell, a conditional or a loop. A remote added with
+`git remote add` (or changed with `set-url`) earlier in the same command counts next to the URLs
+git reports, e.g. in a repository the command creates. A `git config` that writes `remote.*` or
+`url.*` keys before a push makes the push ask, and so does a git alias set earlier in the same
+command. Remotes whose URLs are local paths are nothing to gate. Names are matched
+case-insensitively as `owner/repo`; remotes outside github.com as `host/owner/repo`,
 and, if that has no entry, as `owner/repo`, so that SSH host aliases for GitHub (e.g.
 `github-work:owner/repo`) get the repository's profile.
 
@@ -136,11 +140,16 @@ doesn't exist yet, unbalanced quotes), it asks.
 
 ## Force pushes
 
-A push that may overwrite remote history is denied in every profile, `owner-sole` included:
+A `git push` that may overwrite remote history is denied in every profile, `owner-sole` included:
 `--force`, `-f` (also in a cluster such as `-fu`), `--force-with-lease`, `--force-if-includes`,
-`--mirror` and refspecs that start with `+`, also through `git -C <dir>` and git aliases. Pushes to
-local paths are not gated. This backs up the force-push deny rules of your settings, which match
-only the command forms they spell out.
+`--mirror` (also abbreviated, e.g. `--forc`), refspecs that start with `+`, and `-c` settings with
+the same effect (`remote.<name>.push=+...`, `remote.<name>.mirror`), also through `git -C <dir>` and
+git aliases. The deny names the rule ("never force-push"). Push options (`-o <option>`) never
+count as force. A push argument the gate can't expand (a variable it doesn't know, a command
+substitution, `$'...'`, a brace expansion) may turn into a force push, so such a push asks. Pushes
+to local paths are not gated. Deleting a branch (`git push origin :x`, `--delete`) isn't a force
+push and is left to rulesets. This backs up the force-push deny rules of your settings, which
+match only the command forms they spell out.
 
 ## Limits
 
@@ -153,12 +162,13 @@ not see through scripts in files, functions, `xargs` input or gh aliases (`gh al
 quoted argument made only of operator characters (e.g. `-o ";"`) splits the command there.
 
 Here-document bodies are data (a PR body, a Python script), so they are taken out before the
-command is read: their words neither make it unparsable nor count as commands. Two exceptions: a
-shell that reads the body as its script (`bash <<EOF`, `sh -s <<EOF`) has the body checked as
-commands, and command substitutions in a body with an unquoted delimiter (`<<EOF`) are checked,
-because they run. A `<<` whose delimiter isn't a plain word (e.g. `$((1<<2))`), or a missing
-delimiter line, leaves the command as it is. Backquotes and `$(...)` inside single quotes are
-text, not substitutions.
+command is read: their words neither make it unparsable nor count as commands. Two exceptions: when
+a shell without `-c`, `source`, `.`, `eval` or `xargs` stands in the operator's line
+(`bash <<EOF`, `cat <<EOF | sh`), the body is checked as commands; and command substitutions in a
+body with an unquoted delimiter (`<<EOF`) are checked, because they run. A `<<` in a comment or in
+arithmetic (`$((1<<2))`) is no here-document. A delimiter that isn't a plain word, one that goes on
+past the quotes (`<<E"OF"`), or a missing delimiter line leaves the command as it is. Backquotes and
+`$(...)` inside single quotes (also `$'...'`) are text, not substitutions.
 
 ## Development
 
