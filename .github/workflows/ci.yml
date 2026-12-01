@@ -1,5 +1,5 @@
 # Lint Markdown, shell and PowerShell scripts; lint, type-check and test the
-# sweeper and the Python hooks; validate the plugin and marketplace manifests
+# sweeper, the repo-policy engine and the Python hooks; validate the plugin and marketplace manifests
 # and check that shipped changes bump the plugin version; build the docs
 # strictly; run the machine-file collectors on Linux, macOS and Windows. The
 # gate job `passed` ("CI passed") is the only required check of this workflow.
@@ -159,6 +159,39 @@ jobs:
           ../bin/agent-ledger show example-1
           ../bin/agent-sweep --dry-run --offline
 
+  policy:
+    name: Policy engine (Python ${{ matrix.python }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.12", "3.14"]
+    defaults:
+      run:
+        working-directory: policy
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install the engine and the dev tools
+        run: pip install -e '.[test]'
+      - name: Lint
+        run: |
+          ruff check .
+          ruff format --check .
+      - name: Type check
+        run: mypy
+      - name: Test (100 % coverage)
+        run: pytest
+      - name: Validate the sample spec
+        run: repo-policy validate --spec examples/repo-policy.yaml
+
   smoke:
     name: Smoke test (${{ matrix.os }})
     runs-on: ${{ matrix.runner }}
@@ -279,6 +312,7 @@ jobs:
       - version
       - docs
       - sweeper
+      - policy
       - smoke
       - test
     runs-on: ubuntu-latest
