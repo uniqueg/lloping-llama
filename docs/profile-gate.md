@@ -3,7 +3,8 @@
 `profile-gate` is a `PreToolUse` hook for the Bash tool. It applies the repository profiles of your
 overlay's `profiles.yaml` (see [Profiles](profiles.md)) to `gh` and `git` commands: before a command
 runs, it finds the actions that change a GitHub repository, works out which repository each one
-targets and answers `deny` or `ask` where the profile doesn't allow the action.
+targets and answers `deny` or `ask` where the profile doesn't allow the action, or where a merge
+touches [guarded paths](#guarded-paths).
 
 It never answers `allow`. An action the profile allows is left to your other permission rules
 (settings, auto mode, your global rules), so the gate can only add restrictions.
@@ -74,6 +75,7 @@ owner-shared               -                            ask: needs consensus wit
 maintainer                 -                            ask: ask <owner>
 developer                  -                            ask: ask <owner>
 contributor                deny: push to your fork      deny: the maintainers merge
+merge_asks (any profile)   -                            ask: <who> merges guarded paths
 unknown repository         ask once per session: record its profile in profiles.yaml
 ```
 
@@ -113,20 +115,28 @@ repositories:
   - match: you/agent-kit
     profile: owner-sole
     merge_asks:
-      who: you                   # GitHub login, named in the prompt (default: the owner)
+      who: you                   # GitHub login, named in the prompt (default: the entry's
+                                 # owner or maintainer, else "the owner")
       paths: [hooks/, rules/, "settings/**/*.json", profiles.yaml]
 ```
 
-Patterns are relative to the repository root: `dir/` matches everything below the folder, `*` and
-`?` match within one folder, `**` across folders (`a/**/b` also matches `a/b`); anything else is an
-exact path. The gate lists the PR's files with `gh api repos/<owner>/<repo>/pulls/<n>/files`, so it
-needs an authenticated `gh` for these repositories; a renamed file counts under its old and its new
-name. It asks without listing the files when it can't tell the PR (`gh pr merge` without a number
-or PR URL, a branch merge through `POST merges`), for auto-merges (`gh pr merge --auto`), whose PR
-may change before it merges, and when the list fails.
+Patterns are relative to the repository root: `dir/` matches everything below the folder (like
+`dir/**`), `*` and `?` match within one folder, `**` across folders (`a/**/b` also matches `a/b`);
+anything else is an exact path. The gate lists the PR's files with
+`gh api repos/<owner>/<repo>/pulls/<n>/files`, so it needs an authenticated `gh` for these
+repositories; a renamed file counts under its old and its new name. All lists of one command share
+40 seconds, below the hook's timeout. A PR URL's repository is checked even when `--repo` names
+another one.
 
-Guarded paths gate merges only. Pushes to the default branch bypass them; protect that branch with
-a ruleset.
+It asks without listing the files when it can't tell the PR (`gh pr merge` without a number or PR
+URL, a branch merge through `POST merges`), for auto-merges (`gh pr merge --auto`), whose PR may
+change before it merges, when the same command also pushes, when the list fails or runs out of
+time, and when the PR has 3000 files or more (GitHub lists no more).
+
+The prompt goes to whoever runs the session; answer it only as the person `who` names. Guarded
+paths gate merges only: pushes to the default branch bypass them, so protect that branch with a
+ruleset. A push from another session between the file list and the merge isn't seen; pass
+`--match-head-commit <sha>` to `gh pr merge` to pin the merge to the commit you checked.
 
 ### Unknown repositories
 

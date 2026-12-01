@@ -1,6 +1,6 @@
 ---
 name: quality-reviewer
-description: Maintainability, test and documentation review of a branch's changes before they are pushed (similar to Sourcery or Copilot reviews). Use proactively before a PR is marked ready and before every push of code changes after that; give it the repository path and the base ref (e.g. origin/main).
+description: Maintainability, test and documentation review of a branch's changes (similar to Sourcery or Copilot reviews). Use proactively before a PR is marked ready and before every push of code changes after that; give it the repository path and the base ref (e.g. origin/main).
 tools: Read, Grep, Glob, Bash
 model: sonnet
 ---

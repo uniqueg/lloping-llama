@@ -34,13 +34,14 @@ Check that a new session loads them with `/memory`, which lists the imported fil
 
 ## Rights: profiles
 
-What an agent may do depends on the repository, not on the session: each repository gets a
-profile in your overlay's `profiles.yaml` (see [Profiles](profiles.md)), and the
-[profile gate](profile-gate.md) hook applies it to pushes and merges. The global rules tie posting
-in your name, merges and Dependabot updates to the same profiles, and give a repository that isn't
-listed `contributor` rights until you record it. Guarded paths (`merge_asks`) leave merges of
-changes to them, e.g. to your agents' hooks and rules, to one person, whatever else the profile
-allows.
+What an agent may do depends on the repository, not on the session: each repository gets a profile
+in your overlay's `profiles.yaml` (see [Profiles](profiles.md)), and the [profile
+gate](profile-gate.md) hook applies it to pushes and merges. The global rules tie posting in your
+name, merges and Dependabot updates to the same profiles, and give a repository that isn't listed
+`contributor` rights until you record it. Guarded paths (`merge_asks`) leave merges of changes to
+them, e.g. to your agents' hooks and rules, to one person, whatever else the profile allows.
+Dependabot updates merge on green CI for patch and minor bumps; major and GitHub Actions bumps need
+a read of their release notes first.
 
 Rights don't change between sessions. Pick the permission mode in your user settings (e.g.
 `"defaultMode": "auto"`); the gate can only add `ask` and `deny` on top of it.

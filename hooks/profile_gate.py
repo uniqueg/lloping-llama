@@ -29,6 +29,7 @@ import shlex
 import subprocess
 import sys
 import tempfile
+import time
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -50,7 +51,12 @@ MAX_DEPTH = 5
 MAX_SESSIONS = 50
 GIT_TIMEOUT = 5.0
 # Listing a PR's files for guarded paths (merge_asks) calls the GitHub API
-GH_TIMEOUT = 30.0
+GH_TIMEOUT = 20.0
+# Time for all file lists of one hook run, below the hook's timeout (60 s)
+GH_BUDGET = 40.0
+STARTED = time.monotonic()
+# GitHub lists at most this many files of a PR; a longer PR can't be checked
+MAX_PR_FILES = 3000
 MAX_LISTED = 5
 # Wildcards of guarded path patterns (merge_asks) as regular expressions
 PATH_WILDCARDS = {"**/": "(?:.*/)?", "**": ".*", "*": "[^/]*", "?": "[^/]"}
@@ -858,8 +864,13 @@ def gh_pr_merge(args: Sequence[str], ctx: Context) -> list[Action]:
             raise GateError(f"cannot read the repository {repo_values[-1]!r}")
     elif positionals and positionals[0].startswith(("http://", "https://")):
         repo = repo_from_gh_arg(positionals[0])
-    repos = (repo,) if repo else gh_default_repos(ctx)
     selector = positionals[0] if positionals else ""
+    if repo and selector.startswith(("http://", "https://")):
+        # gh takes the repository from a PR URL even with --repo: check both
+        url_repo = repo_from_gh_arg(selector)
+        repos: tuple[str, ...] = tuple(dict.fromkeys(r for r in (repo, url_repo) if r))
+    else:
+        repos = (repo,) if repo else gh_default_repos(ctx)
     number = re.fullmatch(r"#?(\d+)|https?://.*/pull/(\d+)/?(?:[?#].*)?", selector)
     pr = (number[1] or number[2]) if number else None
     return [PullMerge("merge", repos, "gh pr merge", pr=pr, auto="--auto" in options)]
@@ -1145,11 +1156,11 @@ def repo_entry(
         str(profile),
         data,
         allowed_actions(data, pattern, path),
-        merge_asks(data, pattern, path),
+        read_merge_asks(data, pattern, path),
     )
 
 
-def merge_asks(data: Mapping[str, Any], where: str, path: Path) -> MergeAsks | None:
+def read_merge_asks(data: Mapping[str, Any], where: str, path: Path) -> MergeAsks | None:
     """Read and check a ``merge_asks`` field.
 
     Args:
@@ -1177,7 +1188,7 @@ def merge_asks(data: Mapping[str, Any], where: str, path: Path) -> MergeAsks | N
     who = value.get("who")
     if who is not None and not isinstance(who, str):
         raise GateError(f"{path}: {where}: `merge_asks.who` must be a GitHub login")
-    return MergeAsks(who or "the owner", tuple(paths))
+    return MergeAsks(who or None, tuple(paths))
 
 
 def names(value: object, fallback: str) -> str:
@@ -1200,12 +1211,13 @@ class MergeAsks:
     """Guarded paths of a repository (``merge_asks``).
 
     Attributes:
-        who: Who merges PRs that touch them (a GitHub login).
+        who: Who merges PRs that touch them (a GitHub login), or None for the
+            entry's ``owner`` or ``maintainer``.
         paths: Path patterns: ``dir/`` for a folder, ``*`` and ``?`` within
             one folder, ``**`` across folders.
     """
 
-    who: str
+    who: str | None
     paths: tuple[str, ...]
 
 
@@ -1213,16 +1225,16 @@ def path_match(pattern: str, path: str) -> bool:
     """Match a file path against a guarded path pattern.
 
     Args:
-        pattern: The pattern: ``dir/`` matches everything below the folder;
-            ``*`` and ``?`` don't match ``/``; ``**`` matches across folders,
-            and ``**/`` also matches no folder.
+        pattern: The pattern: ``dir/`` matches everything below the folder
+            (like ``dir/**``); ``*`` and ``?`` don't match ``/``; ``**``
+            matches across folders, and ``**/`` also matches no folder.
         path: The file path, relative to the repository root.
 
     Returns:
         Whether the path matches.
     """
     if pattern.endswith("/"):
-        return path.startswith(pattern)
+        pattern += "**"
     parts = re.findall(r"\*\*/|\*\*|\*|\?|[^*?]+", pattern)
     regex = "".join(PATH_WILDCARDS.get(part) or re.escape(part) for part in parts)
     return re.fullmatch(regex, path) is not None
@@ -1237,15 +1249,19 @@ def pr_files(repo: str, pr: str) -> list[str] | None:
 
     Returns:
         The file names, renamed files under their old and new names, or None
-        if gh failed or is missing.
+        if gh failed, is missing, ran out of time or GitHub may have cut the
+        list short.
     """
     owner_repo = "/".join(repo.split("/")[-2:])
+    timeout = min(GH_TIMEOUT, STARTED + GH_BUDGET - time.monotonic())
+    if timeout <= 0:
+        return None
     try:
         result = subprocess.run(
             [
                 "gh",
                 "api",
-                f"repos/{owner_repo}/pulls/{pr}/files",
+                f"repos/{owner_repo}/pulls/{pr}/files?per_page=100",
                 "--paginate",
                 "--jq",
                 ".[] | .filename, (.previous_filename // empty)",
@@ -1253,23 +1269,28 @@ def pr_files(repo: str, pr: str) -> list[str] | None:
             env={**os.environ, "GH_PROMPT_DISABLED": "1"},
             capture_output=True,
             text=True,
-            timeout=GH_TIMEOUT,
+            timeout=timeout,
             check=False,
         )
     except (OSError, subprocess.SubprocessError):
         return None
     if result.returncode != 0:
         return None
-    return [line for line in result.stdout.splitlines() if line]
+    names = [line for line in result.stdout.splitlines() if line]
+    return None if len(names) >= MAX_PR_FILES else names
 
 
-def guarded_merge(action: Action, repo: str, entry: RepoEntry) -> Decision | None:
+def guarded_merge(
+    action: Action, repo: str, entry: RepoEntry, others: Sequence[Action] = ()
+) -> Decision | None:
     """Check a merge against the repository's guarded paths (``merge_asks``).
 
     Args:
         action: The action.
         repo: The repository.
         entry: The repository's entry.
+        others: All gated actions of the command: a push in the same command
+            may change the PR after its files were listed.
 
     Returns:
         An ``ask`` if the merge touches guarded paths or the gate can't tell,
@@ -1279,9 +1300,17 @@ def guarded_merge(action: Action, repo: str, entry: RepoEntry) -> Decision | Non
     if guard is None or action.kind != "merge":
         return None
     where = f"{action.what} in {repo} ({entry.profile})"
-    tail = f"PRs that touch guarded paths wait for {guard.who}"
+    data = entry.data
+    who = guard.who or names(data.get("owner") or data.get("maintainer"), "the owner")
+    tail = f"PRs that touch guarded paths wait for {who}"
     if not isinstance(action, PullMerge) or action.pr is None:
         return Decision("ask", f"{where}: cannot tell which PR it merges; {tail}")
+    if any(other.kind == "push" for other in others):
+        return Decision(
+            "ask",
+            f"{where}: the same command also pushes, which may change PR #{action.pr} after "
+            f"the gate lists its files; merge in a command of its own; {tail}",
+        )
     if action.auto:
         return Decision(
             "ask",
@@ -1298,11 +1327,17 @@ def guarded_merge(action: Action, repo: str, entry: RepoEntry) -> Decision | Non
         listed += f" and {len(hits) - MAX_LISTED} more"
     return Decision(
         "ask",
-        f"{where}: PR #{action.pr} touches guarded paths ({listed}); {guard.who} merges these",
+        f"{where}: PR #{action.pr} touches guarded paths ({listed}); {who} merges these",
     )
 
 
-def decide(action: Action, repo: str, entry: RepoEntry, profiles: Profiles) -> Decision | None:
+def decide(
+    action: Action,
+    repo: str,
+    entry: RepoEntry,
+    profiles: Profiles,
+    others: Sequence[Action] = (),
+) -> Decision | None:
     """Apply a repository's profile and guarded paths to an action.
 
     Args:
@@ -1310,6 +1345,7 @@ def decide(action: Action, repo: str, entry: RepoEntry, profiles: Profiles) -> D
         repo: The repository.
         entry: The repository's entry.
         profiles: All profiles, for what each allows.
+        others: All gated actions of the command, for the guarded paths.
 
     Returns:
         The verdict, or None if the profile allows the action. Guarded paths
@@ -1319,7 +1355,7 @@ def decide(action: Action, repo: str, entry: RepoEntry, profiles: Profiles) -> D
     decision = profile_decision(action, repo, entry, profiles)
     if decision is not None and decision.verdict == "deny":
         return decision
-    guarded = guarded_merge(action, repo, entry)
+    guarded = guarded_merge(action, repo, entry, others)
     if guarded is None:
         return decision
     if decision is None:
@@ -1477,7 +1513,7 @@ def evaluate(command: str, cwd: Path | None, session: str, config: Path) -> Deci
                         )
                     )
                 continue
-            decision = decide(action, repo, entry, profiles)
+            decision = decide(action, repo, entry, profiles, actions)
             if decision:
                 decisions.append(Decision(decision.verdict, PREFIX + decision.reason))
     if not decisions:

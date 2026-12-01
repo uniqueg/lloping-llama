@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import os
 import stat
+import time
 from pathlib import Path
 
 import pytest
@@ -97,6 +98,7 @@ def gh_log(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("STUB_GH_LOG", str(log))
     monkeypatch.delenv("STUB_GH_FAIL", raising=False)
     monkeypatch.setenv("STUB_GH_FILES", "")
+    monkeypatch.setattr(pg, "STARTED", time.monotonic())
     return log
 
 
@@ -160,7 +162,7 @@ def test_guarded_files_ask(
     assert "hooks/gate.py, rules/global.md" in reason
     assert "docs/a.md" not in reason
     assert calls(gh_log) == [
-        "api repos/you/kit/pulls/7/files --paginate --jq "
+        "api repos/you/kit/pulls/7/files?per_page=100 --paginate --jq "
         ".[] | .filename, (.previous_filename // empty)"
     ]
 
@@ -169,6 +171,7 @@ def test_unguarded_files_pass(
     tmp_path: Path, config: Path, gh_log: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A merge of a PR that touches only other paths passes."""
+    # The blank entry checks that empty output lines are skipped
     files(monkeypatch, "docs/a.md", "rules/sub/x.md", "", "skills/hooks/x.md")
     assert run("gh pr merge 7 --squash --repo you/kit", tmp_path, config) is None
     assert len(calls(gh_log)) == 1
@@ -204,7 +207,7 @@ def test_pr_url_selects_the_pr(
     result = run("gh pr merge https://github.com/You/Kit/pull/9 --squash", tmp_path, config)
     assert result is not None
     assert result[0] == "ask"
-    assert calls(gh_log)[0].startswith("api repos/you/kit/pulls/9/files ")
+    assert calls(gh_log)[0].startswith("api repos/you/kit/pulls/9/files?")
 
 
 def test_pr_without_number_asks(tmp_path: Path, config: Path, gh_log: Path) -> None:
@@ -278,7 +281,7 @@ def test_profile_verdicts_combine(
     assert result is not None
     assert result[0] == "ask"
     assert "ask carol" in result[1]
-    assert "the owner merges these" in result[1]
+    assert "carol merges these" in result[1]
     for repo in ("you/allowed", "other-org/dev"):
         result = run(f"gh pr merge 7 --repo {repo}", tmp_path, config)
         assert result is not None
@@ -323,6 +326,8 @@ def test_invalid_merge_asks(tmp_path: Path, value: str, needle: str) -> None:
         ("hooks/", "hooks/sub/a.py", True),
         ("hooks/", "hooks", False),
         ("hooks/", "skills/hooks/a.py", False),
+        ("generic/*/settings/", "generic/x/settings/a/b.json", True),
+        ("generic/*/settings/", "generic/x/y/settings/a.json", False),
         ("rules/*.md", "rules/global.md", True),
         ("rules/*.md", "rules/sub/global.md", False),
         ("sweeper/**/rules.py", "sweeper/rules.py", True),
@@ -339,3 +344,91 @@ def test_invalid_merge_asks(tmp_path: Path, value: str, needle: str) -> None:
 def test_path_match(pattern: str, path: str, matches: bool) -> None:
     """Guarded path patterns: trailing / for folders, * within a folder, ** across."""
     assert pg.path_match(pattern, path) is matches
+
+
+@pytest.mark.parametrize(
+    ("command", "pr"),
+    [
+        ("gh pr merge '#7' --repo you/kit", "7"),
+        ("gh pr merge -R you/kit 7 --squash", "7"),
+        ("gh pr merge --squash -R you/kit -- 7", "7"),
+        ("gh pr merge https://github.com/you/kit/pull/7?x=1", "7"),
+        ("gh pr merge https://github.com/you/kit/pull/7/ -R you/kit", "7"),
+        ("gh api -X PUT repos/you/kit/pulls/7/merge?x=1", "7"),
+    ],
+)
+def test_pr_forms(
+    tmp_path: Path,
+    config: Path,
+    gh_log: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    command: str,
+    pr: str,
+) -> None:
+    """Every way of naming the PR lists its files."""
+    files(monkeypatch, "hooks/gate.py")
+    result = run(command, tmp_path, config)
+    assert result is not None
+    assert f"PR #{pr} touches guarded paths" in result[1]
+    assert calls(gh_log)[0].startswith(f"api repos/you/kit/pulls/{pr}/files?")
+
+
+def test_url_repository_counts_besides_repo_flag(
+    tmp_path: Path, config: Path, gh_log: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A PR URL's repository is checked even when --repo names another one."""
+    files(monkeypatch, "hooks/gate.py")
+    command = "gh pr merge https://github.com/you/kit/pull/5 -R you/plain --squash"
+    result = run(command, tmp_path, config)
+    assert result is not None
+    assert "in you/kit" in result[1]
+    result = run("gh pr merge https://github.com/you/kit/pull/5 --auto", tmp_path, config)
+    assert result is not None
+    assert "auto-merge" in result[1]
+
+
+def test_push_in_the_same_command_asks(tmp_path: Path, config: Path, gh_log: Path) -> None:
+    """A push in the same command may change the PR after the files are listed."""
+    remote = "git@github.com:you/kit.git"
+    result = run(f"git push {remote} HEAD:feat && gh pr merge 5 --repo you/kit", tmp_path, config)
+    assert result is not None
+    assert result[0] == "ask"
+    assert "also pushes" in result[1]
+    assert calls(gh_log) == []
+
+
+def test_file_list_limits(
+    tmp_path: Path, config: Path, gh_log: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A list GitHub may have cut short, or no time left, asks."""
+    files(monkeypatch, *(f"docs/f{i}.md" for i in range(pg.MAX_PR_FILES)))
+    result = run("gh pr merge 7 --repo you/kit", tmp_path, config)
+    assert result is not None
+    assert "cannot list the files of PR #7" in result[1]
+    files(monkeypatch, "docs/a.md")
+    monkeypatch.setattr(pg, "STARTED", time.monotonic() - pg.GH_BUDGET)
+    result = run("gh pr merge 7 --repo you/kit", tmp_path, config)
+    assert result is not None
+    assert "cannot list the files of PR #7" in result[1]
+    assert len(calls(gh_log)) == 1
+
+
+def test_who_defaults_to_the_entry_people(
+    tmp_path: Path, config: Path, gh_log: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Without who, the message names the entry's owner or maintainer, else the owner."""
+    files(monkeypatch, "hooks/gate.py")
+    path = tmp_path / "who.yaml"
+    path.write_text(
+        "repositories:\n"
+        "  - match: you/blessed\n    profile: owner-blessed-maintainer\n    maintainer: alice\n"
+        "    merge_asks: {paths: [hooks/]}\n"
+        "  - match: you/sole\n    profile: owner-sole\n    merge_asks: {paths: [hooks/]}\n",
+        encoding="utf-8",
+    )
+    result = run("gh pr merge 7 --repo you/blessed", tmp_path, path)
+    assert result is not None
+    assert "alice merges these" in result[1]
+    result = run("gh pr merge 7 --repo you/sole", tmp_path, path)
+    assert result is not None
+    assert "the owner merges these" in result[1]

@@ -117,8 +117,10 @@ The guard denies Slack sends that the people file doesn't allow and fails closed
 Hook          Event               Needs                      Does
 ------------  ------------------  -------------------------  ----------------------------------------
 profile-gate  PreToolUse (Bash)   bash; python3 with PyYAML  denies or asks before pushes and merges
-                                  or uv                      that the repository's profile doesn't
-                                                             allow; opt-in via LLOPING_LLAMA_PROFILES
+                                  or uv; gh (logged in)      that the repository's profile doesn't
+                                  for merge_asks             allow, and before merges that touch
+                                                             guarded paths (merge_asks); opt-in via
+                                                             LLOPING_LLAMA_PROFILES
 ```
 
 See [Profile gate](profile-gate.md).
