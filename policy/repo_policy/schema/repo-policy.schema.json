@@ -1,0 +1,391 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/uniqueg/lloping-llama/policy/repo_policy/schema/repo-policy.schema.json",
+  "title": "Repository policy spec",
+  "description": "An organization's repository policy: lifecycle statuses, kinds, repositories with their status, kinds, exceptions and confirmations, and the items every repository must meet. Public by design: names only, never secret values.",
+  "type": "object",
+  "required": ["version", "org", "lifecycle", "kinds", "repos", "items"],
+  "additionalProperties": false,
+  "properties": {
+    "version": {"const": 1},
+    "org": {"$ref": "#/$defs/name"},
+    "lifecycle": {
+      "description": "Cumulative lifecycle statuses, lowest first; dormant and archived are built in.",
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {"$ref": "#/$defs/id", "not": {"enum": ["dormant", "archived"]}}
+    },
+    "kinds": {
+      "description": "What a repository builds; orthogonal to the status.",
+      "type": "array",
+      "uniqueItems": true,
+      "items": {"$ref": "#/$defs/id"}
+    },
+    "repos": {
+      "type": "object",
+      "propertyNames": {"$ref": "#/$defs/name"},
+      "additionalProperties": {"$ref": "#/$defs/repo"}
+    },
+    "items": {
+      "type": "array",
+      "items": {"$ref": "#/$defs/item"}
+    }
+  },
+  "$defs": {
+    "id": {"type": "string", "pattern": "^[a-z][a-z0-9_-]*(\\.[a-z0-9][a-z0-9_-]*)*$"},
+    "name": {"type": "string", "pattern": "^[A-Za-z0-9._-]+$"},
+    "text": {"type": "string", "minLength": 1},
+    "strings": {"type": "array", "items": {"type": "string"}},
+    "date": {"type": "string", "format": "date", "pattern": "^\\d{4}-\\d{2}-\\d{2}$"},
+    "repo": {
+      "type": "object",
+      "required": ["status"],
+      "additionalProperties": false,
+      "properties": {
+        "status": {"$ref": "#/$defs/id"},
+        "kinds": {"type": "array", "uniqueItems": true, "items": {"$ref": "#/$defs/id"}},
+        "vars": {
+          "description": "Values for URL templates of external checks, e.g. a Read the Docs slug.",
+          "type": "object",
+          "additionalProperties": {"type": "string"}
+        },
+        "exceptions": {"type": "array", "items": {"$ref": "#/$defs/exception"}},
+        "confirmations": {"type": "array", "items": {"$ref": "#/$defs/confirmation"}}
+      }
+    },
+    "exception": {
+      "type": "object",
+      "required": ["item", "reason", "expires"],
+      "additionalProperties": false,
+      "properties": {
+        "item": {"$ref": "#/$defs/id"},
+        "reason": {"$ref": "#/$defs/text"},
+        "decision": {"$ref": "#/$defs/text", "description": "Decision ID or link; required for release-blocking items."},
+        "expires": {"$ref": "#/$defs/date"}
+      }
+    },
+    "confirmation": {
+      "type": "object",
+      "required": ["item", "by", "date", "evidence", "expires"],
+      "additionalProperties": false,
+      "properties": {
+        "item": {"$ref": "#/$defs/id"},
+        "by": {"$ref": "#/$defs/text"},
+        "date": {"$ref": "#/$defs/date"},
+        "evidence": {"$ref": "#/$defs/text"},
+        "expires": {"$ref": "#/$defs/date"}
+      }
+    },
+    "item": {
+      "type": "object",
+      "required": ["id", "title", "applies", "tier", "check", "fix", "release_blocking", "visibility"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {"$ref": "#/$defs/id"},
+        "title": {"$ref": "#/$defs/text"},
+        "why": {"$ref": "#/$defs/text"},
+        "applies": {
+          "type": "object",
+          "required": ["status"],
+          "additionalProperties": false,
+          "properties": {
+            "status": {"$ref": "#/$defs/id", "description": "Minimum lifecycle status."},
+            "kinds": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"$ref": "#/$defs/id"}},
+            "dormant": {"type": "boolean", "description": "Also applies to dormant repositories (security items)."}
+          }
+        },
+        "tier": {"enum": ["files", "public", "admin"]},
+        "check": {"$ref": "#/$defs/check"},
+        "fix": {"$ref": "#/$defs/fix"},
+        "release_blocking": {"type": "boolean"},
+        "visibility": {"enum": ["public", "private"]},
+        "paths": {"$ref": "#/$defs/strings"}
+      }
+    },
+    "fix": {
+      "type": "object",
+      "required": ["class"],
+      "additionalProperties": false,
+      "properties": {
+        "class": {"enum": ["agent-pr", "owner-command", "ui-only", "maintainer", "exception"]},
+        "lane": {"enum": ["full", "light", "feather"]},
+        "command": {"$ref": "#/$defs/text"},
+        "path": {"$ref": "#/$defs/text"},
+        "note": {"$ref": "#/$defs/text"}
+      },
+      "allOf": [
+        {"if": {"properties": {"class": {"const": "agent-pr"}}}, "then": {"required": ["lane"]}},
+        {"if": {"properties": {"class": {"const": "owner-command"}}}, "then": {"required": ["command"]}},
+        {"if": {"properties": {"class": {"const": "ui-only"}}}, "then": {"required": ["path"]}}
+      ]
+    },
+    "required_check": {
+      "type": "object",
+      "required": ["context"],
+      "additionalProperties": false,
+      "properties": {
+        "context": {"$ref": "#/$defs/text"},
+        "integration_id": {"type": "integer"}
+      }
+    },
+    "branch_model": {
+      "type": "object",
+      "required": ["branches", "default"],
+      "additionalProperties": false,
+      "properties": {
+        "branches": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/text"}},
+        "default": {"$ref": "#/$defs/text"},
+        "absent": {"$ref": "#/$defs/strings"},
+        "ancestors": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["branch", "of"],
+            "additionalProperties": false,
+            "properties": {"branch": {"$ref": "#/$defs/text"}, "of": {"$ref": "#/$defs/text"}}
+          }
+        }
+      }
+    },
+    "check": {
+      "type": "object",
+      "required": ["type"],
+      "properties": {
+        "type": {
+          "enum": [
+            "repo_settings", "endpoint", "branches", "rulesets", "environments", "names_present",
+            "labels", "issue_labels", "file", "workflow", "dependabot", "dockerignore",
+            "community_profile", "external", "confirmed"
+          ]
+        }
+      },
+      "allOf": [
+        {"if": {"properties": {"type": {"const": "repo_settings"}}}, "then": {"$ref": "#/$defs/check_repo_settings"}},
+        {"if": {"properties": {"type": {"const": "endpoint"}}}, "then": {"$ref": "#/$defs/check_endpoint"}},
+        {"if": {"properties": {"type": {"const": "branches"}}}, "then": {"$ref": "#/$defs/check_branches"}},
+        {"if": {"properties": {"type": {"const": "rulesets"}}}, "then": {"$ref": "#/$defs/check_rulesets"}},
+        {"if": {"properties": {"type": {"const": "environments"}}}, "then": {"$ref": "#/$defs/check_environments"}},
+        {"if": {"properties": {"type": {"const": "names_present"}}}, "then": {"$ref": "#/$defs/check_names_present"}},
+        {"if": {"properties": {"type": {"const": "labels"}}}, "then": {"$ref": "#/$defs/check_labels"}},
+        {"if": {"properties": {"type": {"const": "issue_labels"}}}, "then": {"$ref": "#/$defs/check_issue_labels"}},
+        {"if": {"properties": {"type": {"const": "file"}}}, "then": {"$ref": "#/$defs/check_file"}},
+        {"if": {"properties": {"type": {"const": "workflow"}}}, "then": {"$ref": "#/$defs/check_workflow"}},
+        {"if": {"properties": {"type": {"const": "dependabot"}}}, "then": {"$ref": "#/$defs/check_dependabot"}},
+        {"if": {"properties": {"type": {"const": "dockerignore"}}}, "then": {"$ref": "#/$defs/check_dockerignore"}},
+        {"if": {"properties": {"type": {"const": "community_profile"}}}, "then": {"$ref": "#/$defs/check_community_profile"}},
+        {"if": {"properties": {"type": {"const": "external"}}}, "then": {"$ref": "#/$defs/check_external"}},
+        {"if": {"properties": {"type": {"const": "confirmed"}}}, "then": {"$ref": "#/$defs/check_confirmed"}}
+      ]
+    },
+    "check_repo_settings": {
+      "required": ["equals"],
+      "additionalProperties": false,
+      "properties": {"type": true, "equals": {"type": "object", "minProperties": 1}}
+    },
+    "check_endpoint": {
+      "required": ["path"],
+      "additionalProperties": false,
+      "properties": {
+        "type": true,
+        "path": {"$ref": "#/$defs/text", "description": "API path; {repo}, {owner}, {repo_name}, {org} and {default_branch} are filled in."},
+        "expect": {"description": "Expected subset of the JSON response."},
+        "expect_status": {"enum": ["present", "absent"], "description": "present: the GET succeeds; absent: HTTP 404."}
+      }
+    },
+    "check_branches": {
+      "required": ["models"],
+      "additionalProperties": false,
+      "properties": {
+        "type": true,
+        "models": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/branch_model"}},
+        "before_first_release": {"$ref": "#/$defs/branch_model"},
+        "release_tag_pattern": {"$ref": "#/$defs/text", "description": "fnmatch pattern of release tags (default v*)."}
+      }
+    },
+    "check_rulesets": {
+      "additionalProperties": false,
+      "anyOf": [{"required": ["by_default_branch"]}, {"required": ["required_checks"]}, {"required": ["reference"]}],
+      "properties": {
+        "type": true,
+        "by_default_branch": {
+          "type": "object",
+          "additionalProperties": {"type": "array", "items": {"$ref": "#/$defs/text"}}
+        },
+        "required_checks": {"type": "array", "items": {"$ref": "#/$defs/required_check"}},
+        "reference": {
+          "description": "Reference ruleset per name: a path relative to the spec file, compared with the repository's ruleset as a subset.",
+          "type": "object",
+          "additionalProperties": {"$ref": "#/$defs/text"}
+        },
+        "compare_bypass": {"type": "boolean", "description": "Also compare bypass actors (needs tier admin)."}
+      }
+    },
+    "check_environments": {
+      "required": ["name"],
+      "additionalProperties": false,
+      "properties": {
+        "type": true,
+        "name": {"$ref": "#/$defs/text"},
+        "reviewers": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["type"],
+            "additionalProperties": false,
+            "properties": {
+              "type": {"enum": ["User", "Team"]},
+              "login": {"$ref": "#/$defs/text"},
+              "slug": {"$ref": "#/$defs/text"}
+            }
+          }
+        },
+        "prevent_self_review": {"type": "boolean"},
+        "deployment_policy": {
+          "type": "object",
+          "required": ["type"],
+          "additionalProperties": false,
+          "properties": {
+            "type": {"enum": ["protected_branches", "branch", "tag"]},
+            "names": {"$ref": "#/$defs/strings"}
+          }
+        }
+      }
+    },
+    "check_names_present": {
+      "additionalProperties": false,
+      "anyOf": [{"required": ["secrets"]}, {"required": ["variables"]}],
+      "properties": {
+        "type": true,
+        "secrets": {"$ref": "#/$defs/strings"},
+        "variables": {"$ref": "#/$defs/strings"},
+        "environment": {"$ref": "#/$defs/text"},
+        "scopes": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {"enum": ["repo", "environment", "org"]}
+        },
+        "forbid_repo_secrets": {"type": "boolean"}
+      }
+    },
+    "check_labels": {
+      "required": ["source", "sets"],
+      "additionalProperties": false,
+      "properties": {
+        "type": true,
+        "source": {
+          "type": "object",
+          "required": ["repo", "path", "ref"],
+          "additionalProperties": false,
+          "properties": {
+            "repo": {"$ref": "#/$defs/text"},
+            "path": {"$ref": "#/$defs/text"},
+            "ref": {"$ref": "#/$defs/text"}
+          }
+        },
+        "sets": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/text"}},
+        "require_listed": {"type": "boolean"},
+        "forbid_strays": {"type": "boolean"}
+      }
+    },
+    "check_issue_labels": {
+      "required": ["required_prefixes"],
+      "additionalProperties": false,
+      "properties": {"type": true, "required_prefixes": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/text"}}}
+    },
+    "check_file": {
+      "additionalProperties": false,
+      "anyOf": [{"required": ["path"]}, {"required": ["absent_github_match"]}],
+      "properties": {
+        "type": true,
+        "path": {"$ref": "#/$defs/text"},
+        "exists": {"type": "boolean"},
+        "regex": {"$ref": "#/$defs/text"},
+        "forbid_regex": {"$ref": "#/$defs/text"},
+        "yaml_has": {"$ref": "#/$defs/strings"},
+        "absent_github_match": {"$ref": "#/$defs/strings"}
+      }
+    },
+    "check_workflow": {
+      "required": ["path"],
+      "additionalProperties": false,
+      "properties": {
+        "type": true,
+        "path": {"$ref": "#/$defs/text"},
+        "name": {"$ref": "#/$defs/text"},
+        "forbid_paths_filters": {"type": "boolean"},
+        "job_id_pattern": {"$ref": "#/$defs/text"},
+        "gate": {
+          "type": "object",
+          "required": ["job_id"],
+          "additionalProperties": false,
+          "properties": {
+            "job_id": {"$ref": "#/$defs/text"},
+            "name": {"$ref": "#/$defs/text"},
+            "if": {"$ref": "#/$defs/text"},
+            "action": {"$ref": "#/$defs/text"}
+          }
+        }
+      }
+    },
+    "check_dependabot": {
+      "required": ["path"],
+      "additionalProperties": false,
+      "properties": {
+        "type": true,
+        "path": {"$ref": "#/$defs/text"},
+        "labels": {"$ref": "#/$defs/strings"},
+        "forbid_keys": {"$ref": "#/$defs/strings"},
+        "ecosystems": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["accept", "marker"],
+            "additionalProperties": false,
+            "properties": {
+              "accept": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/text"}},
+              "marker": {"$ref": "#/$defs/text"}
+            }
+          }
+        }
+      }
+    },
+    "check_dockerignore": {
+      "required": ["dockerfile", "required_any"],
+      "additionalProperties": false,
+      "properties": {
+        "type": true,
+        "dockerfile": {"$ref": "#/$defs/text"},
+        "required_any": {
+          "type": "array",
+          "minItems": 1,
+          "items": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/text"}}
+        }
+      }
+    },
+    "check_community_profile": {
+      "required": ["require"],
+      "additionalProperties": false,
+      "properties": {
+        "type": true,
+        "require": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/text"}},
+        "min_health": {"type": "integer", "minimum": 0, "maximum": 100}
+      }
+    },
+    "check_external": {
+      "required": ["url"],
+      "additionalProperties": false,
+      "properties": {
+        "type": true,
+        "url": {"type": "string", "pattern": "^https://"},
+        "expect": {"description": "Expected subset of the JSON response."}
+      }
+    },
+    "check_confirmed": {
+      "required": ["question"],
+      "additionalProperties": false,
+      "properties": {"type": true, "question": {"$ref": "#/$defs/text"}}
+    }
+  }
+}

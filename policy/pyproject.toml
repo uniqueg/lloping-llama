@@ -1,0 +1,62 @@
+# The repo-policy engine: checks the repositories of a GitHub organization
+# against a machine-readable policy spec, read-only. Dev tools:
+# `pip install -e '.[test]'` (CI job `policy`).
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "repo-policy"
+version = "0.1.0"
+description = "Check GitHub repositories against an organization's repository policy (read-only)"
+license = "Apache-2.0"
+requires-python = ">=3.12"
+dependencies = [
+  "jsonschema>=4.23,<5",
+  "pyyaml>=6.0.2,<7",
+]
+
+[project.optional-dependencies]
+test = [
+  "mypy>=1.13,<3",
+  "pytest>=8.3,<10",
+  "pytest-cov>=6.0,<8",
+  "ruff>=0.8,<1",
+  "types-jsonschema>=4.23,<5",
+  "types-pyyaml>=6.0.12,<7",
+]
+
+[project.scripts]
+repo-policy = "repo_policy.cli:main"
+
+[tool.setuptools]
+packages = ["repo_policy"]
+
+[tool.setuptools.package-data]
+repo_policy = ["schema/*.json"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "--cov=repo_policy --cov-branch --cov-report=term-missing --cov-fail-under=100"
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["ANN", "B", "BLE", "D", "E", "F", "I", "PT", "RUF", "S", "SIM", "UP", "W"]
+
+[tool.ruff.lint.pydocstyle]
+convention = "google"
+
+[tool.ruff.lint.per-file-ignores]
+# git and gh run with fixed argument lists (no shell); tests use assert
+"repo_policy/gh.py" = ["S603", "S607"]
+"repo_policy/status_diff.py" = ["S603", "S607"]
+"repo_policy/files.py" = ["S603", "S607"]
+"tests/**" = ["S101", "S603", "S607"]
+
+[tool.mypy]
+strict = true
+files = ["repo_policy", "tests"]

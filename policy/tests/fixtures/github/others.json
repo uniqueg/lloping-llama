@@ -1,0 +1,221 @@
+{
+  "repos/example-org/old-lib": {
+    "json": {
+      "id": 100,
+      "node_id": "R_1",
+      "name": "old-lib",
+      "full_name": "example-org/old-lib",
+      "private": false,
+      "owner": {
+        "login": "example-org",
+        "type": "Organization"
+      },
+      "html_url": "https://github.com/example-org/old-lib",
+      "description": "The old-lib repository",
+      "fork": false,
+      "archived": false,
+      "disabled": false,
+      "visibility": "public",
+      "default_branch": "main",
+      "has_issues": true,
+      "has_wiki": false,
+      "permissions": {
+        "admin": true,
+        "maintain": true,
+        "push": true,
+        "triage": true,
+        "pull": true
+      },
+      "allow_squash_merge": true,
+      "allow_merge_commit": false,
+      "allow_rebase_merge": false,
+      "squash_merge_commit_title": "PR_TITLE",
+      "squash_merge_commit_message": "BLANK",
+      "delete_branch_on_merge": true,
+      "allow_auto_merge": false,
+      "web_commit_signoff_required": true
+    }
+  },
+  "repos/example-org/old-lib/git/trees/main?recursive=1": {
+    "json": {
+      "sha": "abc",
+      "url": "",
+      "truncated": false,
+      "tree": [
+        {
+          "path": "Dockerfile",
+          "mode": "100644",
+          "type": "blob",
+          "sha": "f00",
+          "size": 10
+        },
+        {
+          "path": ".dockerignore",
+          "mode": "100644",
+          "type": "blob",
+          "sha": "f01",
+          "size": 10
+        },
+        {
+          "path": ".github",
+          "mode": "040000",
+          "type": "tree",
+          "sha": "d0"
+        }
+      ]
+    }
+  },
+  "repos/example-org/legacy": {
+    "json": {
+      "id": 100,
+      "node_id": "R_1",
+      "name": "legacy",
+      "full_name": "example-org/legacy",
+      "private": false,
+      "owner": {
+        "login": "example-org",
+        "type": "Organization"
+      },
+      "html_url": "https://github.com/example-org/legacy",
+      "description": "The legacy repository",
+      "fork": false,
+      "archived": true,
+      "disabled": false,
+      "visibility": "public",
+      "default_branch": "main",
+      "has_issues": true,
+      "has_wiki": false,
+      "permissions": {
+        "admin": true,
+        "maintain": true,
+        "push": true,
+        "triage": true,
+        "pull": true
+      },
+      "allow_squash_merge": true,
+      "allow_merge_commit": false,
+      "allow_rebase_merge": false,
+      "squash_merge_commit_title": "PR_TITLE",
+      "squash_merge_commit_message": "BLANK",
+      "delete_branch_on_merge": true,
+      "allow_auto_merge": false,
+      "web_commit_signoff_required": true
+    }
+  },
+  "repos/example-org/newthing": {
+    "json": {
+      "id": 100,
+      "node_id": "R_1",
+      "name": "newthing",
+      "full_name": "example-org/newthing",
+      "private": false,
+      "owner": {
+        "login": "example-org",
+        "type": "Organization"
+      },
+      "html_url": "https://github.com/example-org/newthing",
+      "description": "The newthing repository",
+      "fork": false,
+      "archived": false,
+      "disabled": false,
+      "visibility": "public",
+      "default_branch": "main",
+      "has_issues": true,
+      "has_wiki": false,
+      "permissions": {
+        "admin": true,
+        "maintain": true,
+        "push": true,
+        "triage": true,
+        "pull": true
+      },
+      "allow_squash_merge": true,
+      "allow_merge_commit": false,
+      "allow_rebase_merge": false,
+      "squash_merge_commit_title": "PR_TITLE",
+      "squash_merge_commit_message": "BLANK",
+      "delete_branch_on_merge": true,
+      "allow_auto_merge": false,
+      "web_commit_signoff_required": true
+    }
+  },
+  "repos/example-org/newthing/labels?per_page=100": {
+    "pages": [
+      [
+        {
+          "id": 1,
+          "node_id": "LA_1",
+          "name": "type: bug",
+          "color": "d73a4a",
+          "default": false,
+          "description": "Something is broken"
+        },
+        {
+          "id": 2,
+          "node_id": "LA_2",
+          "name": "type: dependencies",
+          "color": "0366d6",
+          "default": false,
+          "description": "Dependency updates"
+        },
+        {
+          "id": 3,
+          "node_id": "LA_3",
+          "name": "priority: high",
+          "color": "b60205",
+          "default": false,
+          "description": "Needs attention soon"
+        }
+      ]
+    ]
+  },
+  "repos/example-org/newthing/git/trees/main?recursive=1": {
+    "json": {
+      "sha": "abc",
+      "url": "",
+      "truncated": false,
+      "tree": [
+        {
+          "path": "README.md",
+          "mode": "100644",
+          "type": "blob",
+          "sha": "f00",
+          "size": 10
+        },
+        {
+          "path": ".github",
+          "mode": "040000",
+          "type": "tree",
+          "sha": "d0"
+        }
+      ]
+    }
+  },
+  "repos/example-org/newthing/community/profile": {
+    "json": {
+      "health_percentage": 57,
+      "description": "A repository",
+      "documentation": null,
+      "files": {
+        "code_of_conduct": null,
+        "contributing": null,
+        "issue_template": null,
+        "pull_request_template": null,
+        "license": {
+          "key": "apache-2.0",
+          "name": "Apache License 2.0",
+          "spdx_id": "Apache-2.0"
+        },
+        "readme": {
+          "url": "",
+          "html_url": ""
+        }
+      },
+      "updated_at": "2026-11-01T10:00:00Z",
+      "content_reports_enabled": false
+    }
+  },
+  "repos/example-org/old-lib/contents/.dockerignore?ref=main": {
+    "raw": "**/.env*\n"
+  }
+}

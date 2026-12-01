@@ -1,0 +1,54 @@
+{
+  "// note": "Shapes of GitHub REST responses (trimmed) for the sample spec's org",
+  "orgs/example-org/repos?type=all&per_page=100": {
+    "pages": [
+      [
+        {
+          "name": "app",
+          "full_name": "example-org/app",
+          "archived": false,
+          "default_branch": "main"
+        },
+        {
+          "name": "tool",
+          "full_name": "example-org/tool",
+          "archived": false,
+          "default_branch": "main"
+        },
+        {
+          "name": "ui",
+          "full_name": "example-org/ui",
+          "archived": false,
+          "default_branch": "main"
+        },
+        {
+          "name": "old-lib",
+          "full_name": "example-org/old-lib",
+          "archived": false,
+          "default_branch": "main"
+        },
+        {
+          "name": "legacy",
+          "full_name": "example-org/legacy",
+          "archived": true,
+          "default_branch": "main"
+        },
+        {
+          "name": "newthing",
+          "full_name": "example-org/newthing",
+          "archived": false,
+          "default_branch": "main"
+        },
+        {
+          "name": "gone",
+          "full_name": "example-org/gone",
+          "archived": true,
+          "default_branch": "main"
+        }
+      ]
+    ]
+  },
+  "repos/example-org/.github/contents/labels/labels.yml?ref=main": {
+    "raw": "repositories:\n- app\n- ui\nlabels:\n- name: 'type: bug'\n  color: d73a4a\n  description: Something is broken\n- name: 'type: dependencies'\n  color: 0366d6\n  description: Dependency updates\n- name: 'priority: high'\n  color: b60205\n  description: Needs attention soon\n"
+  }
+}
