@@ -207,10 +207,12 @@ def rmtree(path: str | Path) -> None:
         OSError: If the tree cannot be removed, e.g. because another user
             owns part of it; ``filename`` names the failing path.
     """
-    top = os.fspath(path)
+    # rmtree reports the top as given (str or Path), the rest as str.
+    top = os.path.normpath(os.fspath(path))
     retried: set[str] = set()
 
-    def onexc(func: Callable[..., object], failed: str, err: BaseException) -> None:
+    def onexc(func: Callable[..., object], path_: str | Path, err: BaseException) -> None:
+        failed = os.path.normpath(os.fspath(path_))
         if not isinstance(err, PermissionError) or failed in retried:
             raise err
         retried.add(failed)

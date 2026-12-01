@@ -141,3 +141,28 @@ def test_make_writable_owner_unknown(tmp_path: Path, monkeypatch: pytest.MonkeyP
     with pytest.raises(PermissionError, match=r"owner unknown, not this user") as info:
         util._make_writable(str(tmp_path), err)
     assert info.value.filename == str(tmp_path / "f")
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores file permissions")
+def test_rmtree_never_changes_the_parent(tmp_path: Path) -> None:
+    """The dir holding the tree keeps its mode, for str and Path arguments.
+
+    Regression test: with a Path argument, the top of the tree did not
+    compare equal to its string form, so the parent was made writable.
+
+    Args:
+        tmp_path: Pytest fixture.
+    """
+    base = tmp_path / "base"
+    for arg in (str, Path):
+        tree = base / "t"
+        (tree / "d").mkdir(parents=True)
+        base.chmod(0o500)
+        try:
+            with pytest.raises(PermissionError):
+                util.rmtree(arg(tree))
+            assert base.stat().st_mode & 0o777 == 0o500
+        finally:
+            base.chmod(0o700)
+        util.rmtree(arg(tree))
+        assert not tree.exists()

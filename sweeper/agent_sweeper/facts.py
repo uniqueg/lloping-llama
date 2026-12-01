@@ -4,7 +4,7 @@ Every external call has a timeout. Collectors never change a clone: git
 runs with ``--no-optional-locks`` and modification times are read before
 any git command. Only :func:`git_facts` with ``fetch=True`` (real runs)
 updates remote-tracking refs, which the rules never count as activity; it
-fetches without tags, which would count.
+fetches branches only, never tags, which would count.
 """
 
 from __future__ import annotations
@@ -694,13 +694,20 @@ def git_facts(
                     "gc.auto=0",
                     "-c",
                     "maintenance.auto=false",
+                    # Branches only, whatever the config says: fetched tags
+                    # would land in refs/tags, which counts as activity, and
+                    # pruned tags may be unpushed work. ls-remote lists the
+                    # remote's tags anyway.
+                    "-c",
+                    "fetch.pruneTags=false",
+                    "-c",
+                    f"remote.{remote}.pruneTags=false",
                     "fetch",
                     "--prune",
-                    # No tags: they would land in refs/tags, which counts as
-                    # activity (ls-remote lists the remote's tags anyway).
                     "--no-tags",
                     "--quiet",
                     remote,
+                    f"+refs/heads/*:refs/remotes/{remote}/*",
                 ],
                 timeout=config.TIMEOUT_GIT_REMOTE,
             ).ok

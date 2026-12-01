@@ -975,3 +975,24 @@ def test_trash_time() -> None:
     assert facts.trash_time("c-2000000000") == 2.0
     assert facts.trash_time("c-3000000000-kept") == 3.0
     assert facts.trash_time("odd") == float("inf")
+
+
+def test_fetch_keeps_local_tags(make_clone: Callable[[str], Path], remote: Path) -> None:
+    """The planning fetch neither prunes local tags nor fetches tags.
+
+    Regression test (#37 review): ``fetch.pruneTags`` or a tag refspec in
+    the clone's config overrode ``--no-tags``; local-only tags (unpushed
+    work) were deleted and remote tags counted as activity.
+
+    Args:
+        make_clone: Clone factory.
+        remote: Bare remote.
+    """
+    clone = make_clone("c")
+    git(remote, "tag", "remote-tag", "main")
+    git(clone, "tag", "local-only")
+    git(clone, "config", "fetch.pruneTags", "true")
+    git(clone, "config", "remote.origin.pruneTags", "true")
+    git(clone, "config", "--add", "remote.origin.fetch", "+refs/tags/*:refs/tags/*")
+    facts.git_facts(clone, clone / ".git", FakeRunner(), None, 0.0, True, True)
+    assert git(clone, "tag", "-l").split() == ["local-only"]
