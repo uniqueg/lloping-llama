@@ -54,6 +54,7 @@ output-styles/    Terse: short replies, context only for decisions, minimal to-d
 bin/              claude-statusline, agent-sweep, agent-ledger, claude-notify (on the Bash tool's PATH
                   while the plugin is enabled)
 sweeper/          Python package of agent-sweep and agent-ledger, with its tests
+policy/           repo-policy: checks repositories against an org's repository policy (read-only)
 rules/            global.md: generic global rules to import
 templates/        overlay/: the structure of your private overlay, with fill-in instructions;
                   systemd/: the sweeper's user units

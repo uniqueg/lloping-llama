@@ -73,6 +73,7 @@ nav:
   - Reviewers: reviewers.md
   - Messages: messages.md
   - Agent sweeper: sweeper.md
+  - Repo policy engine: policy.md
   - Reference: reference.md
   - Gotchas: gotchas.md
   - Contributing: contributing.md

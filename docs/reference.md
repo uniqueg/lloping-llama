@@ -80,6 +80,10 @@ claude-notify       bash, jq,  claude-notify "<message>": push notification via 
 The sweeper's Python package lives in `sweeper/` (standard library only, nothing to install); see
 [Agent sweeper](sweeper.md).
 
+The repo policy engine (`repo-policy`) lives in `policy/`; it isn't in `bin/` because it has
+dependencies (PyYAML, jsonschema): install it with `pip install ./policy`. See
+[Repo policy engine](policy.md).
+
 Files in `bin/` are on the Bash tool's PATH while the plugin is enabled. Plugins can't set the
 status line; see [Getting started](getting-started.md#add-the-status-line). The activity time uses
 GNU `find -printf` and is left out where that is missing (e.g. macOS).
