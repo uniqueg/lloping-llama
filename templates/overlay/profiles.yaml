@@ -16,7 +16,9 @@
 # The profile-gate hook (docs: "Profile gate") reads this file when
 # LLOPING_LLAMA_PROFILES points to it. It denies or asks before pushes and
 # merges that a profile doesn't allow; `allowed_actions: [merge]` (or `push`)
-# on a repository entry or a profile lets those actions through.
+# on a repository entry or a profile lets those actions through. `merge_asks`
+# (who, paths) on a repository entry makes merges of PRs that touch the paths
+# ask, whatever the profile allows.
 
 version: 1
 
@@ -87,6 +89,11 @@ repositories:
     extra_rights: []
   - match: upstream-org/*
     profile: contributor
+  - match: you/agent-kit
+    profile: owner-sole
+    merge_asks:           # PRs that change what agents may do wait for you
+      who: you
+      paths: [hooks/, rules/]
   - match: you/*
     profile: owner-sole
   - match: example-org/*

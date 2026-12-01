@@ -29,16 +29,19 @@ repository's profile add to them.
    green.
 5. **Commit** in small logical steps, with Conventional Commit subjects of at most 50 characters;
    reference the issue (`Refs #<n>`) in the body.
-6. **Review and push** as the coding workflow's review and push steps say (the reviewer agents on
-   `git diff <base>...HEAD` before the first push of code changes). Push with a standalone command,
-   not chained with `&&`: `git push -u origin HEAD`. Where the repository's profile gives you no
-   push rights, fork first (`gh repo fork --remote`) and push to the fork. Never push to the
-   default branch, never force-push.
-7. **Draft PR,** with `--draft` as the first flag:
+6. **Push early, as a draft:** push work in progress with a standalone command, not chained with
+   `&&`: `git push -u origin HEAD`. Pushes before the PR is marked ready need no review. Where the
+   repository's profile gives you no push rights, fork first (`gh repo fork --remote`) and push to
+   the fork. Never push to the default branch, never force-push. After the first push, open the
+   draft PR with `--draft` as the first flag:
    `gh pr create --draft --repo <owner>/<repo> --base <base-branch> --title "<title>" --body-file <file>`.
    `<title>` is a Conventional Commit subject of at most 50 characters. The body (in a file under
    `$TMPDIR` or the session scratchpad): `Closes #<n>`, summary, verification (commands and
    results), declined review findings, open questions.
+7. **Review before ready:** once the work is finished, run the reviewer agents on
+   `git diff <base>...HEAD` as the coding workflow's review step says (its lanes decide which), fix
+   what it says to fix, rerun the checks and push. Every push of code changes after that is
+   reviewed the same way.
 8. **CI and automated reviews:** follow the coding workflow's CI and ready steps: watch CI and fix
    failures (at most 3 iterations), mark the PR ready as soon as all its conditions hold, then
    handle the automated reviewers' threads.

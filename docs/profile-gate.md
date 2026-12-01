@@ -98,7 +98,35 @@ repositories:
     allowed_actions: [merge]     # this repository only
 ```
 
-`responsibilities` is free text for agents and people; the gate reads only `allowed_actions`.
+`responsibilities` is free text for agents and people; the gate reads only `allowed_actions` and
+`merge_asks`.
+
+### Guarded paths
+
+`merge_asks` names paths whose changes only one person merges, e.g. the hooks and rules that say
+what agents may do. A merge of a PR that touches one of them asks, in every profile: also in
+`owner-sole` repositories and where `allowed_actions` lists `merge`. A `deny` of the profile stays a
+`deny`.
+
+```yaml
+repositories:
+  - match: you/agent-kit
+    profile: owner-sole
+    merge_asks:
+      who: you                   # GitHub login, named in the prompt (default: the owner)
+      paths: [hooks/, rules/, "settings/**/*.json", profiles.yaml]
+```
+
+Patterns are relative to the repository root: `dir/` matches everything below the folder, `*` and
+`?` match within one folder, `**` across folders (`a/**/b` also matches `a/b`); anything else is an
+exact path. The gate lists the PR's files with `gh api repos/<owner>/<repo>/pulls/<n>/files`, so it
+needs an authenticated `gh` for these repositories; a renamed file counts under its old and its new
+name. It asks without listing the files when it can't tell the PR (`gh pr merge` without a number
+or PR URL, a branch merge through `POST merges`), for auto-merges (`gh pr merge --auto`), whose PR
+may change before it merges, and when the list fails.
+
+Guarded paths gate merges only. Pushes to the default branch bypass them; protect that branch with
+a ruleset.
 
 ### Unknown repositories
 
