@@ -114,3 +114,30 @@ def test_within(tmp_path: Path) -> None:
     assert not util.within(tmp_path, tmp_path)
     assert not util.within("/etc/passwd", tmp_path)
     assert not util.within(tmp_path / "a" / "ln" / "passwd", tmp_path)
+
+
+def test_make_writable_owner_unknown(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A dir that vanishes during the owner lookup keeps the original error.
+
+    Args:
+        tmp_path: Pytest fixture.
+        monkeypatch: Pytest fixture.
+    """
+    real = os.lstat
+    calls: list[str] = []
+
+    def lstat_once(path: str) -> os.stat_result:
+        calls.append(path)
+        if len(calls) > 1:
+            raise FileNotFoundError(2, "gone", path)
+        return real(path)
+
+    def not_owner(path: str, mode: int) -> None:
+        raise PermissionError(1, "Operation not permitted", path)
+
+    monkeypatch.setattr("agent_sweeper.util.os.lstat", lstat_once)
+    monkeypatch.setattr("agent_sweeper.util.os.chmod", not_owner)
+    err = PermissionError(13, "Permission denied", str(tmp_path / "f"))
+    with pytest.raises(PermissionError, match=r"owner unknown, not this user") as info:
+        util._make_writable(str(tmp_path), err)
+    assert info.value.filename == str(tmp_path / "f")

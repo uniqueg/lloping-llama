@@ -167,7 +167,7 @@ def within(path: str | Path, parent: str | Path) -> bool:
     return resolved != base and base in resolved.parents
 
 
-def _make_writable(path: str, err: BaseException) -> None:
+def _make_writable(path: str, err: OSError) -> None:
     """Add owner read, write and search permission to a dir.
 
     Args:
@@ -182,11 +182,12 @@ def _make_writable(path: str, err: BaseException) -> None:
         mode = os.lstat(path).st_mode
         os.chmod(path, stat.S_IMODE(mode) | stat.S_IRWXU)
     except PermissionError as chmod_err:
-        owner = os.lstat(path).st_uid
+        try:
+            owner = f"owner uid {os.lstat(path).st_uid}"
+        except OSError:
+            owner = "owner unknown"
         raise PermissionError(
-            getattr(err, "errno", None),
-            f"{getattr(err, 'strerror', err)} (owner uid {owner}, not this user)",
-            getattr(err, "filename", path),
+            err.errno, f"{err.strerror} ({owner}, not this user)", err.filename
         ) from chmod_err
 
 
@@ -197,7 +198,7 @@ def rmtree(path: str | Path) -> None:
     plain :func:`shutil.rmtree` stops with ``PermissionError``. On such an
     error, the owner gets read, write and search permission on the parent
     dir (only inside the tree) and on the dir itself if it cannot be listed,
-    and the step is retried once.
+    and the step is retried once per path.
 
     Args:
         path: Directory to remove.

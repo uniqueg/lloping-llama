@@ -298,5 +298,6 @@ def test_summary_failed_lines_are_complete() -> None:
     ]
     text = sweep.summarize(outcomes, World(now=0.0), False, True)
     assert f"FAILED prune-trash /r/.trash/c-1: {detail}\n" in text
-    assert "FAILED delete-clone x3: boom" in text and "x4" not in text.split("FAILED")[-1]
+    assert text.count("FAILED ") == 5
+    assert "FAILED delete-clone x3: boom" in text and "FAILED delete-clone x4" not in text
     assert text.endswith("... and 2 more failures in sweep.log\n")
