@@ -1,0 +1,289 @@
+# Sample repository policy of a fictional organization, example-org. It uses
+# every check type once; tests run it against recorded API fixtures. Copy it
+# as the start of an org's own spec (e.g. <org>/.github: policy/repo-policy.yaml).
+#
+# Public by design: names only (secret and variable names, logins), never
+# values. Exceptions last at most 6 months; exceptions to release-blocking
+# items need a decision ID.
+version: 1
+org: example-org
+
+# Cumulative: an item for `testbed` also applies to `production`. dormant
+# (only items with `applies.dormant`) and archived (only GitHub's archived
+# flag) are built in.
+lifecycle: [prototype, testbed, production]
+kinds: [python, image, npm]
+
+repos:
+  app:
+    status: production
+    kinds: [python, image]
+    vars: {docs_slug: example-app}
+    confirmations:
+      - item: publish.pypi
+        by: alice
+        date: 2026-10-01
+        evidence: PyPI project settings, publisher release.yml / environment release
+        expires: 2027-04-01
+  tool:
+    status: testbed
+    kinds: [python]
+  ui:
+    status: production
+    kinds: [npm, image]
+    exceptions:
+      - item: branching.model
+        reason: Extra deployment branches until the maintainers agree on a migration
+        decision: D-1
+        expires: 2027-03-31
+  old-lib:
+    status: dormant
+    kinds: [image]
+  legacy:
+    status: archived
+
+items:
+  - id: branching.model
+    title: "main only, or dev (default) + main"
+    why: K-BRANCHING
+    applies: {status: production}
+    tier: public
+    check:
+      type: branches
+      models:
+        - {branches: [main], default: main, absent: [dev]}
+        - branches: [dev, main]
+          default: dev
+          ancestors: [{branch: main, of: dev}]
+      # Before the first release, main doesn't exist yet
+      before_first_release: {branches: [dev], default: dev}
+      release_tag_pattern: "v*"
+    fix: {class: owner-command, command: "git push git@github.com:{repo}.git <sha>:main"}
+    release_blocking: true
+    visibility: public
+
+  - id: settings.merge
+    title: Squash merges only, with the PR title, and branch deletion
+    applies: {status: testbed}
+    tier: admin
+    check:
+      type: repo_settings
+      equals:
+        allow_squash_merge: true
+        allow_merge_commit: false
+        allow_rebase_merge: false
+        squash_merge_commit_title: PR_TITLE
+        delete_branch_on_merge: true
+    fix:
+      class: owner-command
+      command: >-
+        gh api -X PATCH repos/{repo} -F allow_merge_commit=false -F allow_rebase_merge=false
+        -F squash_merge_commit_title=PR_TITLE -F delete_branch_on_merge=true
+    release_blocking: false
+    visibility: public
+
+  - id: rulesets.set
+    title: Branch and tag rulesets; the CI gate is the only required check
+    applies: {status: production}
+    tier: public
+    paths: [".github/workflows/ci.yml"]
+    check:
+      type: rulesets
+      by_default_branch:
+        main: [main, "release tags"]
+        dev: [dev, main, "release tags"]
+      reference:
+        main: reference/rulesets/main.json
+      required_checks: [{context: CI passed, integration_id: 15368}]
+    fix:
+      class: owner-command
+      command: "gh api -X POST repos/{repo}/rulesets --input reference/rulesets/main.json"
+    release_blocking: true
+    visibility: public
+
+  - id: rulesets.bypass
+    title: Nobody bypasses the main ruleset
+    applies: {status: production}
+    tier: admin
+    check:
+      type: rulesets
+      reference:
+        main: reference/rulesets/main.json
+      compare_bypass: true
+    fix: {class: ui-only, path: "Settings > Rules > Rulesets > main > Bypass list"}
+    release_blocking: false
+    visibility: private
+
+  - id: environments.release
+    title: "Environment release: a maintainer approves, v* tags only"
+    applies: {status: production}
+    tier: public
+    check:
+      type: environments
+      name: release
+      reviewers: [{type: Team, slug: maintainers}]
+      prevent_self_review: false
+      deployment_policy: {type: tag, names: ["v*"]}
+    fix: {class: ui-only, path: "Settings > Environments > release"}
+    release_blocking: true
+    visibility: private
+
+  - id: secrets.release
+    title: Release credentials are visible to the repository (names only)
+    applies: {status: production, kinds: [image]}
+    tier: admin
+    check:
+      type: names_present
+      secrets: [REGISTRY_TOKEN]
+      variables: [REGISTRY_ORG]
+      environment: release
+      forbid_repo_secrets: true
+    fix:
+      class: owner-command
+      command: "gh secret set REGISTRY_TOKEN --org {org} --repos {repo_name}"
+    release_blocking: true
+    visibility: private
+
+  - id: security.immutable-releases
+    title: Releases are immutable
+    applies: {status: production}
+    tier: admin
+    check:
+      type: endpoint
+      path: repos/{repo}/immutable-releases
+      expect: {enabled: true}
+    fix: {class: ui-only, path: "Settings > General > Releases > Enable release immutability"}
+    release_blocking: true
+    visibility: public
+
+  - id: labels.set
+    title: The org's label set, no stray labels
+    applies: {status: prototype}
+    tier: public
+    check:
+      type: labels
+      source: {repo: example-org/.github, path: labels/labels.yml, ref: main}
+      sets: [labels]
+      require_listed: true
+      forbid_strays: true
+    fix: {class: owner-command, command: "labels/sync.sh {repo_name}"}
+    release_blocking: false
+    visibility: public
+
+  - id: issues.labelled
+    title: Every open issue has a type and a priority label
+    applies: {status: testbed}
+    tier: public
+    check: {type: issue_labels, required_prefixes: ["type:", "priority:"]}
+    fix: {class: maintainer, note: label the issues}
+    release_blocking: false
+    visibility: public
+
+  - id: ci.gate
+    title: ci.yml / CI with the gate job passed / CI passed
+    why: K-GHA
+    applies: {status: testbed}
+    tier: files
+    paths: [".github/workflows/ci.yml"]
+    check:
+      type: workflow
+      path: .github/workflows/ci.yml
+      name: CI
+      forbid_paths_filters: true
+      job_id_pattern: "[a-z][a-z0-9]*(-[a-z0-9]+)?"
+      gate: {job_id: passed, name: CI passed, if: always(), action: example-org/.github/actions/gate}
+    fix: {class: agent-pr, lane: light}
+    release_blocking: true
+    visibility: public
+
+  - id: dependabot.config
+    title: Dependabot covers every ecosystem in use, with the org's label
+    applies: {status: testbed}
+    tier: files
+    paths: [".github/dependabot.yml"]
+    check:
+      type: dependabot
+      path: .github/dependabot.yml
+      labels: ["type: dependencies"]
+      forbid_keys: [target-branch]
+      ecosystems:
+        - {accept: [github-actions], marker: '^\.github/workflows/[^/]+\.ya?ml$'}
+        - {accept: [uv, pip], marker: '(^|/)(pyproject\.toml|uv\.lock)$'}
+        - {accept: [npm, bun], marker: '(^|/)package\.json$'}
+        - {accept: [docker], marker: '(^|/)Dockerfile$'}
+    fix: {class: agent-pr, lane: light}
+    release_blocking: false
+    visibility: public
+
+  - id: security.dockerignore
+    title: Image builds exclude .env files
+    applies: {status: prototype, kinds: [image], dormant: true}
+    tier: files
+    paths: ["**/Dockerfile", "**/.dockerignore", "Dockerfile", ".dockerignore"]
+    check:
+      type: dockerignore
+      dockerfile: '(^|/)Dockerfile$'
+      required_any: [[".env*"], ["**/.env*"]]
+    fix: {class: agent-pr, lane: full}
+    release_blocking: true
+    visibility: public
+
+  - id: community.no-overrides
+    title: No own code of conduct, contributing guide or templates
+    why: The org's .github repository provides them
+    applies: {status: prototype}
+    tier: files
+    paths: ["CONTRIBUTING*", "CODE_OF_CONDUCT*", "docs/*", ".github/*"]
+    check:
+      type: file
+      absent_github_match: [CODE_OF_CONDUCT, CONTRIBUTING, ISSUE_TEMPLATE, pull_request_template]
+    fix: {class: agent-pr, lane: light}
+    release_blocking: false
+    visibility: public
+
+  - id: citation.file
+    title: CITATION.cff with version and release date
+    why: K-CITATION
+    applies: {status: production}
+    tier: files
+    paths: [CITATION.cff]
+    check:
+      type: file
+      path: CITATION.cff
+      yaml_has: [cff-version, title, version, date-released]
+      forbid_regex: "^version: 0\\.0\\.0$"
+    fix: {class: agent-pr, lane: feather}
+    release_blocking: true
+    visibility: public
+
+  - id: community.profile
+    title: GitHub's community profile shows a licence and a README
+    applies: {status: prototype}
+    tier: public
+    check: {type: community_profile, require: [license, readme, description], min_health: 50}
+    fix: {class: maintainer}
+    release_blocking: false
+    visibility: public
+
+  - id: docs.published
+    title: Docs are built from the default branch
+    applies: {status: production, kinds: [python]}
+    tier: public
+    check:
+      type: external
+      url: "https://readthedocs.org/api/v3/projects/{docs_slug}/"
+      expect: {default_branch: main}
+    fix: {class: ui-only, path: "Read the Docs > project > Settings > Default branch"}
+    release_blocking: false
+    visibility: public
+
+  - id: publish.pypi
+    title: PyPI trusted publisher is the release workflow
+    applies: {status: production, kinds: [python]}
+    tier: files
+    check:
+      type: confirmed
+      question: Is the PyPI trusted publisher the release workflow with environment release?
+    fix: {class: maintainer, note: confirm on PyPI and record it in the spec}
+    release_blocking: true
+    visibility: public

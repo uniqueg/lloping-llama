@@ -19,5 +19,6 @@ ignores:
   - "site/**"
   - ".venv/**"
   - "sweeper/.venv/**"
+  - "policy/.venv/**"
   - ".cache/**"
   - "node_modules/**"

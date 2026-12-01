@@ -1,0 +1,474 @@
+{
+  "repos/example-org/app": {
+    "json": {
+      "id": 100,
+      "node_id": "R_1",
+      "name": "app",
+      "full_name": "example-org/app",
+      "private": false,
+      "owner": {
+        "login": "example-org",
+        "type": "Organization"
+      },
+      "html_url": "https://github.com/example-org/app",
+      "description": "The app repository",
+      "fork": false,
+      "archived": false,
+      "disabled": false,
+      "visibility": "public",
+      "default_branch": "main",
+      "has_issues": true,
+      "has_wiki": false,
+      "permissions": {
+        "admin": true,
+        "maintain": true,
+        "push": true,
+        "triage": true,
+        "pull": true
+      },
+      "allow_squash_merge": true,
+      "allow_merge_commit": false,
+      "allow_rebase_merge": true,
+      "squash_merge_commit_title": "PR_TITLE",
+      "squash_merge_commit_message": "BLANK",
+      "delete_branch_on_merge": true,
+      "allow_auto_merge": false,
+      "web_commit_signoff_required": true
+    }
+  },
+  "repos/example-org/app/branches?per_page=100": {
+    "pages": [
+      [
+        {
+          "name": "feature-x",
+          "protected": false
+        },
+        {
+          "name": "main",
+          "protected": true
+        }
+      ]
+    ]
+  },
+  "repos/example-org/app/tags?per_page=100": {
+    "pages": [
+      [
+        {
+          "name": "v1.0.0",
+          "commit": {
+            "sha": "c1"
+          }
+        }
+      ]
+    ]
+  },
+  "repos/example-org/app/rulesets?includes_parents=true&per_page=100": {
+    "pages": [
+      [
+        {
+          "id": 11,
+          "name": "main",
+          "target": "branch",
+          "source_type": "Repository",
+          "source": "example-org/app",
+          "enforcement": "active"
+        },
+        {
+          "id": 12,
+          "name": "release tags",
+          "target": "tag",
+          "source_type": "Repository",
+          "source": "example-org/app",
+          "enforcement": "active"
+        }
+      ]
+    ]
+  },
+  "repos/example-org/app/rulesets/11": {
+    "json": {
+      "id": 11,
+      "name": "main",
+      "target": "branch",
+      "source_type": "Repository",
+      "source": "example-org/app",
+      "enforcement": "active",
+      "conditions": {
+        "ref_name": {
+          "exclude": [],
+          "include": [
+            "refs/heads/main"
+          ]
+        }
+      },
+      "rules": [
+        {
+          "type": "deletion"
+        },
+        {
+          "type": "non_fast_forward"
+        },
+        {
+          "type": "pull_request",
+          "parameters": {
+            "required_approving_review_count": 1,
+            "dismiss_stale_reviews_on_push": false,
+            "require_code_owner_review": false,
+            "require_last_push_approval": false,
+            "required_review_thread_resolution": true,
+            "allowed_merge_methods": [
+              "squash"
+            ]
+          }
+        },
+        {
+          "type": "required_status_checks",
+          "parameters": {
+            "strict_required_status_checks_policy": false,
+            "required_status_checks": [
+              {
+                "context": "CI passed",
+                "integration_id": 15368
+              }
+            ]
+          }
+        }
+      ],
+      "node_id": "RRS_11",
+      "created_at": "2026-01-01T00:00:00Z",
+      "updated_at": "2026-02-01T00:00:00Z",
+      "bypass_actors": [],
+      "current_user_can_bypass": "never",
+      "_links": {
+        "self": {
+          "href": "https://api.github.com/repos/example-org/app/rulesets/11"
+        }
+      }
+    }
+  },
+  "repos/example-org/app/rules/branches/main?per_page=100": {
+    "pages": [
+      [
+        {
+          "type": "deletion",
+          "ruleset_source_type": "Repository",
+          "ruleset_source": "example-org/app",
+          "ruleset_id": 11
+        },
+        {
+          "type": "required_status_checks",
+          "ruleset_source_type": "Repository",
+          "ruleset_source": "example-org/app",
+          "ruleset_id": 11,
+          "parameters": {
+            "strict_required_status_checks_policy": false,
+            "required_status_checks": [
+              {
+                "context": "CI passed",
+                "integration_id": 15368
+              }
+            ]
+          }
+        }
+      ]
+    ]
+  },
+  "repos/example-org/app/environments/release": {
+    "json": {
+      "id": 5,
+      "node_id": "EN_5",
+      "name": "release",
+      "protection_rules": [
+        {
+          "id": 51,
+          "node_id": "GA_51",
+          "type": "required_reviewers",
+          "prevent_self_review": false,
+          "reviewers": [
+            {
+              "type": "Team",
+              "reviewer": {
+                "id": 9,
+                "slug": "maintainers",
+                "name": "maintainers"
+              }
+            }
+          ]
+        },
+        {
+          "id": 52,
+          "node_id": "GA_52",
+          "type": "branch_policy"
+        }
+      ],
+      "deployment_branch_policy": {
+        "protected_branches": false,
+        "custom_branch_policies": true
+      }
+    }
+  },
+  "repos/example-org/app/environments/release/deployment-branch-policies?per_page=100": {
+    "pages": [
+      {
+        "total_count": 1,
+        "branch_policies": [
+          {
+            "id": 61,
+            "node_id": "DP_61",
+            "name": "v*",
+            "type": "tag"
+          }
+        ]
+      }
+    ]
+  },
+  "repos/example-org/app/actions/secrets?per_page=100": {
+    "pages": [
+      {
+        "total_count": 0,
+        "secrets": []
+      }
+    ]
+  },
+  "repos/example-org/app/actions/organization-secrets?per_page=100": {
+    "pages": [
+      {
+        "total_count": 1,
+        "secrets": [
+          {
+            "name": "REGISTRY_TOKEN",
+            "created_at": "2026-01-01T00:00:00Z",
+            "updated_at": "2026-01-01T00:00:00Z"
+          }
+        ]
+      }
+    ]
+  },
+  "repos/example-org/app/environments/release/secrets?per_page=100": {
+    "pages": [
+      {
+        "total_count": 0,
+        "secrets": []
+      }
+    ]
+  },
+  "repos/example-org/app/actions/variables?per_page=100": {
+    "pages": [
+      {
+        "total_count": 0,
+        "variables": []
+      }
+    ]
+  },
+  "repos/example-org/app/actions/organization-variables?per_page=100": {
+    "pages": [
+      {
+        "total_count": 1,
+        "variables": [
+          {
+            "name": "REGISTRY_ORG",
+            "value": "example",
+            "created_at": "2026-01-01T00:00:00Z",
+            "updated_at": "2026-01-01T00:00:00Z"
+          }
+        ]
+      }
+    ]
+  },
+  "repos/example-org/app/environments/release/variables?per_page=100": {
+    "pages": [
+      {
+        "total_count": 0,
+        "variables": []
+      }
+    ]
+  },
+  "repos/example-org/app/immutable-releases": {
+    "json": {
+      "enabled": true,
+      "enforced_by_owner": false
+    }
+  },
+  "repos/example-org/app/labels?per_page=100": {
+    "pages": [
+      [
+        {
+          "id": 1,
+          "node_id": "LA_1",
+          "name": "type: bug",
+          "color": "d73a4a",
+          "default": false,
+          "description": "Something is broken"
+        },
+        {
+          "id": 2,
+          "node_id": "LA_2",
+          "name": "type: dependencies",
+          "color": "0366d6",
+          "default": false,
+          "description": "Dependency updates"
+        },
+        {
+          "id": 3,
+          "node_id": "LA_3",
+          "name": "priority: high",
+          "color": "b60205",
+          "default": false,
+          "description": "Needs attention soon"
+        }
+      ]
+    ]
+  },
+  "repos/example-org/app/issues?state=open&per_page=100": {
+    "pages": [
+      [
+        {
+          "number": 3,
+          "title": "Crash",
+          "labels": [
+            {
+              "name": "type: bug"
+            }
+          ]
+        },
+        {
+          "number": 4,
+          "title": "Bump x",
+          "labels": [
+            {
+              "name": "type: dependencies"
+            }
+          ],
+          "pull_request": {
+            "url": ""
+          }
+        },
+        {
+          "number": 5,
+          "title": "Fix",
+          "labels": [
+            {
+              "name": "type: bug"
+            },
+            {
+              "name": "priority: high"
+            }
+          ]
+        }
+      ]
+    ]
+  },
+  "repos/example-org/app/git/trees/main?recursive=1": {
+    "json": {
+      "sha": "abc",
+      "url": "",
+      "truncated": false,
+      "tree": [
+        {
+          "path": ".dockerignore",
+          "mode": "100644",
+          "type": "blob",
+          "sha": "f00",
+          "size": 10
+        },
+        {
+          "path": ".github/dependabot.yml",
+          "mode": "100644",
+          "type": "blob",
+          "sha": "f01",
+          "size": 10
+        },
+        {
+          "path": ".github/workflows/ci.yml",
+          "mode": "100644",
+          "type": "blob",
+          "sha": "f02",
+          "size": 10
+        },
+        {
+          "path": "CITATION.cff",
+          "mode": "100644",
+          "type": "blob",
+          "sha": "f03",
+          "size": 10
+        },
+        {
+          "path": "Dockerfile",
+          "mode": "100644",
+          "type": "blob",
+          "sha": "f04",
+          "size": 10
+        },
+        {
+          "path": "LICENSE",
+          "mode": "100644",
+          "type": "blob",
+          "sha": "f05",
+          "size": 10
+        },
+        {
+          "path": "README.md",
+          "mode": "100644",
+          "type": "blob",
+          "sha": "f06",
+          "size": 10
+        },
+        {
+          "path": "pyproject.toml",
+          "mode": "100644",
+          "type": "blob",
+          "sha": "f07",
+          "size": 10
+        },
+        {
+          "path": "src/app/__init__.py",
+          "mode": "100644",
+          "type": "blob",
+          "sha": "f08",
+          "size": 10
+        },
+        {
+          "path": ".github",
+          "mode": "040000",
+          "type": "tree",
+          "sha": "d0"
+        }
+      ]
+    }
+  },
+  "repos/example-org/app/community/profile": {
+    "json": {
+      "health_percentage": 85,
+      "description": "A repository",
+      "documentation": null,
+      "files": {
+        "code_of_conduct": null,
+        "contributing": null,
+        "issue_template": null,
+        "pull_request_template": null,
+        "license": {
+          "key": "apache-2.0",
+          "name": "Apache License 2.0",
+          "spdx_id": "Apache-2.0"
+        },
+        "readme": {
+          "url": "",
+          "html_url": ""
+        }
+      },
+      "updated_at": "2026-11-01T10:00:00Z",
+      "content_reports_enabled": false
+    }
+  },
+  "repos/example-org/app/contents/.github/workflows/ci.yml?ref=main": {
+    "raw": "name: CI\n\non:\n  push:\n    branches: [main]\n  pull_request:\n\njobs:\n  lint:\n    name: Lint\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n  test:\n    name: Test\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n  passed:\n    name: CI passed\n    if: always()\n    needs: [lint, test]\n    runs-on: ubuntu-latest\n    steps:\n      - uses: example-org/.github/actions/gate@0123456789abcdef0123456789abcdef01234567 # v1\n        with:\n          needs: ${{ toJSON(needs) }}\n"
+  },
+  "repos/example-org/app/contents/.github/dependabot.yml?ref=main": {
+    "raw": "version: 2\nupdates:\n- package-ecosystem: github-actions\n  directory: /\n  schedule:\n    interval: weekly\n  labels:\n  - 'type: dependencies'\n- package-ecosystem: pip\n  directory: /\n  schedule:\n    interval: weekly\n  labels:\n  - 'type: dependencies'\n- package-ecosystem: docker\n  directory: /\n  schedule:\n    interval: weekly\n  labels:\n  - 'type: dependencies'\n"
+  },
+  "repos/example-org/app/contents/.dockerignore?ref=main": {
+    "raw": ".git\n.env*\n!.env.example\n"
+  },
+  "repos/example-org/app/contents/CITATION.cff?ref=main": {
+    "raw": "cff-version: 1.2.0\ntitle: app\nversion: 1.0.0\ndate-released: 2026-10-01\nauthors:\n  - name: Example Org\n"
+  }
+}

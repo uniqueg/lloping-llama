@@ -1,0 +1,133 @@
+{
+  "repos/example-org/tool": {
+    "json": {
+      "id": 100,
+      "node_id": "R_1",
+      "name": "tool",
+      "full_name": "example-org/tool",
+      "private": false,
+      "owner": {
+        "login": "example-org",
+        "type": "Organization"
+      },
+      "html_url": "https://github.com/example-org/tool",
+      "description": "The tool repository",
+      "fork": false,
+      "archived": false,
+      "disabled": false,
+      "visibility": "public",
+      "default_branch": "dev",
+      "has_issues": true,
+      "has_wiki": false,
+      "permissions": {
+        "admin": false,
+        "maintain": false,
+        "push": false,
+        "triage": true,
+        "pull": true
+      }
+    }
+  },
+  "repos/example-org/tool/labels?per_page=100": {
+    "pages": [
+      [
+        {
+          "id": 1,
+          "node_id": "LA_1",
+          "name": "type: bug",
+          "color": "d73a4a",
+          "default": false,
+          "description": "Something is broken"
+        },
+        {
+          "id": 2,
+          "node_id": "LA_2",
+          "name": "type: dependencies",
+          "color": "0366d6",
+          "default": false,
+          "description": "Dependency updates"
+        },
+        {
+          "id": 3,
+          "node_id": "LA_3",
+          "name": "priority: high",
+          "color": "b60205",
+          "default": false,
+          "description": "Needs attention soon"
+        },
+        {
+          "id": 4,
+          "name": "bug",
+          "color": "d73a4a",
+          "default": true,
+          "description": "Something isn't working"
+        }
+      ]
+    ]
+  },
+  "repos/example-org/tool/issues?state=open&per_page=100": {
+    "pages": [
+      []
+    ]
+  },
+  "repos/example-org/tool/git/trees/dev?recursive=1": {
+    "json": {
+      "sha": "abc",
+      "url": "",
+      "truncated": false,
+      "tree": [
+        {
+          "path": "CONTRIBUTING.md",
+          "mode": "100644",
+          "type": "blob",
+          "sha": "f00",
+          "size": 10
+        },
+        {
+          "path": "README.md",
+          "mode": "100644",
+          "type": "blob",
+          "sha": "f01",
+          "size": 10
+        },
+        {
+          "path": "pyproject.toml",
+          "mode": "100644",
+          "type": "blob",
+          "sha": "f02",
+          "size": 10
+        },
+        {
+          "path": ".github",
+          "mode": "040000",
+          "type": "tree",
+          "sha": "d0"
+        }
+      ]
+    }
+  },
+  "repos/example-org/tool/community/profile": {
+    "json": {
+      "health_percentage": 71,
+      "description": "A repository",
+      "documentation": null,
+      "files": {
+        "code_of_conduct": null,
+        "contributing": null,
+        "issue_template": null,
+        "pull_request_template": null,
+        "license": {
+          "key": "apache-2.0",
+          "name": "Apache License 2.0",
+          "spdx_id": "Apache-2.0"
+        },
+        "readme": {
+          "url": "",
+          "html_url": ""
+        }
+      },
+      "updated_at": "2026-11-01T10:00:00Z",
+      "content_reports_enabled": false
+    }
+  }
+}
