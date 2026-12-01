@@ -791,6 +791,9 @@ def test_round_two_regressions(
         "git push --forc origin x",
         "git push --force-w origin x",
         "git push --mirr origin",
+        "git push --m origin",
+        "git config remote.origin.mirror true",
+        "git config remote.origin.push +refs/heads/*:refs/heads/*",
         "git -c remote.origin.push=+HEAD:refs/heads/x push origin",
         "git -c remote.origin.mirror=true push origin",
     ],
@@ -801,6 +804,10 @@ def test_force_pushes_are_denied(
     """Force pushes are denied in every profile, owner-sole included."""
     repo = make_repo(origin="git@github.com:you/tool.git")
     git(repo, "config", "alias.fp", "push --force")
+    if command.startswith("git config "):
+        # Force set in the stored config: a later plain push forces
+        git(repo, *command.split()[1:])
+        command = "git push origin"
     result = run(command.format(repo=repo), repo, profiles_list)
     assert result is not None, command
     assert result[0] == "deny", command
@@ -816,6 +823,8 @@ def test_force_pushes_are_denied(
         "git push -oci.force origin x",
         "git push -ofoo origin x",
         "git -c remote.origin.push=HEAD:refs/heads/x push origin",
+        "git -c remote.origin.mirror=false push origin x",
+        "git push origin x  # (it) pushes",
         "git push --force ../other main",
         "git push -f /srv/git/x.git main",
     ],
@@ -826,6 +835,17 @@ def test_other_pushes_are_not_force(
     """Push options that only look like force, and local targets, pass."""
     repo = make_repo(origin="git@github.com:you/tool.git")
     assert run(command, repo, profiles_list) is None, command
+
+
+def test_stored_refspecs_yield_to_the_command(
+    make_repo: Callable[..., Path], profiles_list: Path
+) -> None:
+    """Command refspecs replace a forced ``remote.<name>.push``; other remotes don't count."""
+    repo = make_repo(origin="git@github.com:you/tool.git")
+    git(repo, "config", "remote.origin.push", "+refs/heads/*:refs/heads/*")
+    git(repo, "config", "remote.other.mirror", "true")
+    git(repo, "config", "remote.origin.mirror", "false")
+    assert run("git push origin x", repo, profiles_list) is None
 
 
 # Here-documents and quoting
@@ -896,6 +916,13 @@ def test_heredoc_without_delimiter_line(tmp_path: Path, profiles_list: Path) -> 
         "source /dev/stdin <<EOF\ngit push origin main\nEOF",
         ". /dev/stdin <<EOF\ngit push origin main\nEOF",
         "xargs -I{} sh -c {} <<EOF\ngit push origin main\nEOF",
+        "bash <<'EOF' 2>&1\ngit push origin main\nEOF",
+        "bash <<'EOF' >/dev/null 2>&1 | tail\ngit push origin main\nEOF",
+        "bash <<'EOF' && echo done\ngit push origin main\nEOF",
+        "bash <<'A'; cat <<'B'\ngit push origin main\nA\nhi\nB",
+        "cat <<'EOF' |\ngit push origin main\nEOF\nbash",
+        "cat <<'EOF' &&\ngit push origin main\nEOF\ntrue",
+        'echo $(true)#"$(git push origin main)"',
     ],
 )
 def test_misread_heredocs_keep_gating(

@@ -189,13 +189,17 @@ HEREDOC_DELIMITER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 # continues the word (<<E"OF"), which the gate doesn't read
 HEREDOC_DELIMITER_END = frozenset(" \t\n;&|<>()")
 # Characters before a word: a # after one of them starts a comment
-WORD_BREAKS = frozenset(" \t\n;&|()<>")
+WORD_BREAKS = frozenset(" \t\n;&|(<>")  # not ")": $(x)#y goes on as one word
 # Commands that run a here-document's body as shell code; xargs, a wrapper, is
 # checked separately in body_is_code
 BODY_RUNNERS = frozenset({"source", ".", "eval"})
 # Shell keywords that open and close compound commands, whose parts may not run
 BLOCK_OPENERS = frozenset({"if", "while", "until", "for", "select", "case"})
 BLOCK_CLOSERS = frozenset({"fi", "done", "esac"})
+# Values that turn a boolean git setting off
+FALSE_VALUES = frozenset({"false", "no", "off", "0"})
+# Line ends that continue a command on the next line
+CONTINUATIONS = ("|", "&&", "||", "|&", "\\")
 # A brace expansion ({a,b}, {1..3}), which may turn into a forced refspec
 BRACE_EXPANSION = re.compile(r"\{[^{}]*(?:,|\.\.)[^{}]*\}")
 VARIABLE = re.compile(r"\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))")
@@ -739,7 +743,7 @@ def push_action(args: Sequence[str], git_opts: Sequence[str], ctx: Context) -> l
         elif arg.startswith("--"):
             # git accepts unique abbreviations of long options (--forc, --mirr)
             name = arg.partition("=")[0]
-            force = force or (len(name) > 3 and any(o.startswith(name) for o in PUSH_FORCE_OPTIONS))
+            force = force or (len(name) > 2 and any(o.startswith(name) for o in PUSH_FORCE_OPTIONS))
         elif arg.startswith("-"):
             # A cluster of short flags, e.g. -fu; -o takes the rest of the
             # cluster as its value (-ofoo, -oci.force), so only flags before it count
@@ -753,6 +757,7 @@ def push_action(args: Sequence[str], git_opts: Sequence[str], ctx: Context) -> l
     force = force or config_forces(git_opts)
     if remote is None:
         remote = default_push_remote(git_opts, ctx)
+    force = force or stored_forces(remote, len(positionals) > 1, git_opts, ctx)
     repos = remote_repos(remote, git_opts, ctx)
     if repos and any("$" in a or "`" in a or BRACE_EXPANSION.search(a) for a in args):
         # A substitution or expansion may turn into -f or +refspec
@@ -782,10 +787,36 @@ def config_forces(git_opts: Sequence[str]) -> bool:
         if re.fullmatch(r"remote\..+\.push", key):
             force = force or "+" in setting
         elif re.fullmatch(r"remote\..+\.mirror", key):
-            force = force or setting.lower() not in ("false", "no", "off", "0")
+            force = force or setting.lower() not in FALSE_VALUES
         elif re.fullmatch(r"url\..+\.pushinsteadof", key):
             raise GateError("cannot tell where `git push` goes: -c sets pushInsteadOf")
     return force
+
+
+def stored_forces(remote: str, refspecs: bool, git_opts: Sequence[str], ctx: Context) -> bool:
+    """Tell whether a remote's stored settings make a push force.
+
+    Args:
+        remote: The remote name (a URL has no settings).
+        refspecs: Whether the command names refspecs, which replace
+            ``remote.<name>.push``.
+        git_opts: Global git options of the command.
+        ctx: The command's context.
+
+    Returns:
+        True if ``remote.<name>.mirror`` is set to anything but false, or
+        ``remote.<name>.push`` holds a ``+`` refspec that the push uses.
+    """
+    if "/" in remote or ":" in remote:
+        return False
+    found = run_git([*git_opts, "config", "--get-regexp", r"^remote\."], ctx) or ""
+    for entry in found.splitlines():
+        key, _, value = entry.partition(" ")
+        if key == f"remote.{remote}.mirror" and value.lower() not in FALSE_VALUES:
+            return True
+        if key == f"remote.{remote}.push" and not refspecs and "+" in value:
+            return True
+    return False
 
 
 def default_push_remote(git_opts: Sequence[str], ctx: Context) -> str:
@@ -1237,9 +1268,8 @@ class Heredoc:
         body: The lines between the operator's line and the delimiter.
         expands: Whether the delimiter is unquoted, so that command
             substitutions in the body run.
-        line: The command text of the operator's line, from the last ``;``,
-            ``&`` or ``(`` on, pipelines included: the commands that may read
-            the body.
+        line: The whole line of the operator (all commands on it, with its
+            line break): the commands that may read the body.
     """
 
     body: str
@@ -1355,9 +1385,7 @@ def split_heredocs(command: str) -> tuple[str, str, list[Heredoc]]:
             continue
         keep(c)
         i += 1
-        if c in ";&(":
-            line = len(out)
-        elif c == "\n":
+        if c == "\n":
             if pending:
                 text = "".join(out[line:])
                 for doc in pending:
@@ -1425,9 +1453,12 @@ def body_is_code(line: str) -> bool:
 
     Returns:
         True when a shell without ``-c`` (``bash``, ``sh -s``, ``cat | sh``),
-        ``source``, ``.``, ``eval`` or ``xargs`` is in the line, and when the
-        line can't be read; False otherwise.
+        ``source``, ``.``, ``eval`` or ``xargs`` is in the line, when the line
+        goes on after the body (it ends in ``|``, ``&&``, ``||`` or a backslash),
+        and when the line can't be read; False otherwise.
     """
+    if line.rstrip().endswith(CONTINUATIONS):
+        return True
     try:
         commands = simple_commands(tokenize(line))
     except ValueError:

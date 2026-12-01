@@ -182,14 +182,14 @@ doesn't exist yet, unbalanced quotes), it asks.
 
 A `git push` that may overwrite remote history is denied in every profile, `owner-sole` included:
 `--force`, `-f` (also in a cluster such as `-fu`), `--force-with-lease`, `--force-if-includes`,
-`--mirror` (also abbreviated, e.g. `--forc`), refspecs that start with `+`, and `-c` settings with
-the same effect (`remote.<name>.push=+...`, `remote.<name>.mirror`), also through `git -C <dir>` and
-git aliases. The deny names the rule ("never force-push"). Push options (`-o <option>`) never
-count as force. A push argument the gate can't expand (a variable it doesn't know, a command
-substitution, `$'...'`, a brace expansion) may turn into a force push, so such a push asks. Pushes
-to local paths are not gated. Deleting a branch (`git push origin :x`, `--delete`) isn't a force
-push and is left to rulesets. This backs up the force-push deny rules of your settings, which
-match only the command forms they spell out.
+`--mirror` (also abbreviated, e.g. `--forc`), refspecs that start with `+`, and settings with the
+same effect (`remote.<name>.push=+...`, `remote.<name>.mirror`; given with `-c` or stored in the
+repository's config), also through `git -C <dir>` and git aliases. The deny names the rule
+("never force-push"). Push options (`-o <option>`) never count as force. A push argument the gate
+can't expand (a variable it doesn't know, a command substitution, `$'...'`, a brace expansion) may
+turn into a force push, so such a push asks. Pushes to local paths are not gated. Deleting a branch
+(`git push origin :x`, `--delete`) isn't a force push and is left to rulesets. This backs up the
+force-push deny rules of your settings, which match only the command forms they spell out.
 
 ## Limits
 
@@ -204,8 +204,9 @@ there.
 
 Here-document bodies are data (a PR body, a Python script), so they are taken out before the
 command is read: their words neither make it unparsable nor count as commands. Two exceptions: when
-a shell without `-c`, `source`, `.`, `eval` or `xargs` stands in the operator's line
-(`bash <<EOF`, `cat <<EOF | sh`), the body is checked as commands; and command substitutions in a
+a shell without `-c`, `source`, `.`, `eval` or `xargs` stands anywhere in the operator's line
+(`bash <<EOF 2>&1`, `cat <<EOF | sh`), or the line goes on after the body (it ends in `|`, `&&`,
+`||` or a backslash), the body is checked as commands; and command substitutions in a
 body with an unquoted delimiter (`<<EOF`) are checked, because they run. A `<<` in a comment or in
 arithmetic (`$((1<<2))`) is no here-document. A delimiter that isn't a plain word, one that goes on
 past the quotes (`<<E"OF"`), or a missing delimiter line leaves the command as it is. Backquotes and
