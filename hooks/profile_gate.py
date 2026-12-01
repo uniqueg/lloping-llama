@@ -190,7 +190,8 @@ HEREDOC_DELIMITER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 HEREDOC_DELIMITER_END = frozenset(" \t\n;&|<>()")
 # Characters before a word: a # after one of them starts a comment
 WORD_BREAKS = frozenset(" \t\n;&|()<>")
-# Commands that run a here-document's body as shell code (xargs, a wrapper, too)
+# Commands that run a here-document's body as shell code; xargs, a wrapper, is
+# checked separately in body_is_code
 BODY_RUNNERS = frozenset({"source", ".", "eval"})
 # Shell keywords that open and close compound commands, whose parts may not run
 BLOCK_OPENERS = frozenset({"if", "while", "until", "for", "select", "case"})

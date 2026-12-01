@@ -197,9 +197,10 @@ The gate guards against mistakes, not against a determined adversary. It reads t
 agents write: chains (`&&`, `||`, `;`, `|`, newlines), subshells, command and process substitution
 (also in double quotes), loops and conditionals (`do`, `then`, `{`, `!`, fish's `and`/`or`),
 `VAR=value` prefixes, wrappers such as `env`, `sudo`, `timeout` and `command`, `bash -c`, `eval`,
-redirections and git aliases. It does
-not see through scripts in files, functions, `xargs` input or gh aliases (`gh alias set`), and a
-quoted argument made only of operator characters (e.g. `-o ";"`) splits the command there.
+redirections and git aliases. It does not see through scripts in files, functions, `xargs` input
+or gh aliases (`gh alias set`); variables assigned in a `{ ...; }` group or a function body count
+as set. A quoted argument made only of operator characters (e.g. `-o ";"`) splits the command
+there.
 
 Here-document bodies are data (a PR body, a Python script), so they are taken out before the
 command is read: their words neither make it unparsable nor count as commands. Two exceptions: when
