@@ -3,7 +3,8 @@
 `profile-gate` is a `PreToolUse` hook for the Bash tool. It applies the repository profiles of your
 overlay's `profiles.yaml` (see [Profiles](profiles.md)) to `gh` and `git` commands: before a command
 runs, it finds the actions that change a GitHub repository, works out which repository each one
-targets and answers `deny` or `ask` where the profile doesn't allow the action.
+targets and answers `deny` or `ask` where the profile doesn't allow the action, or where a merge
+touches [guarded paths](#guarded-paths).
 
 It never answers `allow`. An action the profile allows is left to your other permission rules
 (settings, auto mode, your global rules), so the gate can only add restrictions.
@@ -74,6 +75,7 @@ owner-shared               -                            ask: needs consensus wit
 maintainer                 -                            ask: ask <owner>
 developer                  -                            ask: ask <owner>
 contributor                deny: push to your fork      deny: the maintainers merge
+merge_asks (any profile)   -                            ask: <who> merges guarded paths
 unknown repository         ask once per session: record its profile in profiles.yaml
 ```
 
@@ -98,7 +100,45 @@ repositories:
     allowed_actions: [merge]     # this repository only
 ```
 
-`responsibilities` is free text for agents and people; the gate reads only `allowed_actions`.
+`responsibilities` is free text for agents and people; the gate reads only `allowed_actions` and
+`merge_asks`.
+
+### Guarded paths
+
+`merge_asks` names paths whose changes only one person merges, e.g. the hooks and rules that say
+what agents may do. A merge of a PR that touches one of them asks, in every profile: also in
+`owner-sole` repositories and where `allowed_actions` lists `merge`. A `deny` of the profile stays a
+`deny`.
+
+```yaml
+repositories:
+  - match: you/agent-kit
+    profile: owner-sole
+    merge_asks:
+      who: you                   # GitHub login, named in the prompt (default: the entry's
+                                 # owner or maintainer, else "the owner")
+      paths: [hooks/, rules/, "settings/**/*.json", profiles.yaml]
+```
+
+Patterns are relative to the repository root, without a leading `/`. A pattern matches the path
+itself and, if it names a folder, everything below it (`hooks`, `hooks/` and `hooks/**` alike); `*`
+and `?` match within one folder, `**` across folders (`a/**/b` also matches `a/b`). The gate lists
+the PR's files with `gh api repos/<owner>/<repo>/pulls/<n>/files` (with `--hostname` for a GitHub
+instance other than github.com), so it needs an authenticated `gh` for these repositories; a
+renamed file counts under its old and its new name. All lists of one command share 40 seconds,
+below the hook's timeout.
+
+It asks without listing the files when it can't tell the PR (`gh pr merge` without a number or PR
+URL, a branch merge through `POST merges`), for auto-merges (`gh pr merge --auto`), whose PR may
+change before it merges, when the same command also pushes or changes a PR's base (`gh pr edit
+--base`, `gh api -X PATCH .../pulls/<n> -f base=...`), when the list fails or runs out of time, and
+at 3000 listed names (GitHub lists no more files; old names of renamed files count too).
+
+The prompt goes to whoever runs the session; answer it only as the person `who` names. Guarded
+paths gate merges only: pushes to the default branch bypass them, so protect that branch with a
+ruleset. Changes from another session between the file list and the merge, and base changes through
+GraphQL (`updatePullRequest`), aren't seen; pass `--match-head-commit <sha>` to `gh pr merge` to pin
+the merge to the commit you checked, and merge in a command of its own.
 
 ### Unknown repositories
 
@@ -115,8 +155,8 @@ Command        Repository
 git push       the push URLs of the remote named in the command (or --repo), else of the
                branch's pushRemote, remote.pushDefault, the branch's remote or origin;
                a URL in the command is used directly; local paths pass
-gh pr merge    --repo/-R, else the repository in a PR URL, else GH_REPO, else the remote
-               marked by gh repo set-default, else all remotes (the strictest one counts)
+gh pr merge    --repo/-R and the repository in a PR URL (both count), else GH_REPO, else the
+               remote marked by gh repo set-default, else all remotes (the strictest one counts)
 gh api         repos/<owner>/<repo>/... in the endpoint; {owner}/{repo} as for gh pr merge
 ```
 
