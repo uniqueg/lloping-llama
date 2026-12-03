@@ -27,6 +27,7 @@ which repository a gated action targets.
 
 from __future__ import annotations
 
+import functools
 import itertools
 import json
 import os
@@ -563,6 +564,7 @@ def normalise_repo(host: str, path: str) -> str | None:
     return name if github else f"{host}/{name}"
 
 
+@functools.lru_cache(maxsize=64)
 def ssh_hostname(host: str) -> str | None:
     """Resolve an SSH host alias with ``ssh -G``, which only reads the configuration.
 
@@ -1544,12 +1546,26 @@ def gitlab_hosts(ctx: Context) -> tuple[str, ...]:
         host = host_of(value)
         if host:
             return (host,)
-    hosts: list[str] = []
+    hosts = [r.split("/", 1)[0] for r in working_dir_repos(ctx) if r.count("/") >= 2]
+    return tuple(dict.fromkeys(hosts)) or (DEFAULT_GITLAB_HOST,)
+
+
+def working_dir_repos(ctx: Context) -> list[str]:
+    """List the repositories of the working directory's remotes.
+
+    Args:
+        ctx: The command's context.
+
+    Returns:
+        The normalised repositories of all remotes, in git's order; remotes
+        with local paths or unreadable URLs are left out.
+    """
+    repos: list[str] = []
     for name in (run_git(["remote"], ctx) or "").split():
         repo = repo_from_url(run_git(["remote", "get-url", name], ctx) or "")
-        if repo and repo.count("/") >= 2:
-            hosts.append(repo.split("/", 1)[0])
-    return tuple(dict.fromkeys(hosts)) or (DEFAULT_GITLAB_HOST,)
+        if repo:
+            repos.append(repo)
+    return repos
 
 
 def glab_repo(value: str, ctx: Context) -> tuple[str, ...]:
@@ -1597,11 +1613,7 @@ def glab_default_repos(ctx: Context) -> tuple[str, ...]:
     Raises:
         GateError: If there are none.
     """
-    repos: list[str] = []
-    for name in (run_git(["remote"], ctx) or "").split():
-        repo = repo_from_url(run_git(["remote", "get-url", name], ctx) or "")
-        if repo:
-            repos.append(repo)
+    repos = working_dir_repos(ctx)
     if not repos:
         raise GateError("cannot tell which repository glab targets")
     return tuple(dict.fromkeys(repos))
@@ -1745,6 +1757,9 @@ def glab_api(args: Sequence[str], ctx: Context) -> list[Action]:
         endpoint = url[2]
     endpoint = endpoint.lstrip("/").removeprefix("api/v4/").split("?", 1)[0]
     if endpoint == "graphql":
+        # Broader than for gh: any GitLab mutation asks, since mutations name
+        # their project by ID or path and GitLab has many that change refs or
+        # merge. --input files are read as plain text, so a JSON body counts
         inputs = [f"query=@{i}" for i in options.get("--input", [])]
         for text in graphql_queries(fields + inputs, ctx):
             if re.search(r"\bmutation\b", text):

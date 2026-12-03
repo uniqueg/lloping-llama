@@ -115,6 +115,7 @@ def isolated_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     ):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(pg, "ssh_hostname", fake_ssh_hostname)
+    REAL_SSH_HOSTNAME.cache_clear()
 
 
 def fake_ssh_hostname(host: str) -> str | None:

@@ -223,6 +223,16 @@ Hosts:
   SSH configuration) is looked up as `owner/repo`. The gate asks `ssh -G <host>`, which reads the
   configuration without connecting.
 
+Changed in 0.6.0: before, a remote on a host other than github.com without an entry of its own
+was always looked up as `owner/repo`, and its path had to have exactly two parts (longer paths
+passed as if local). Now hosts that no entry names get `contributor` rights, also GitHub Enterprise
+and other servers, and `unknown: ask`/`deny` applies only to repositories on hosts that entries
+name. SSH host aliases of github.com keep the GitHub profile only where `ssh` can resolve them;
+record other hosts' repositories in `profiles.yaml`.
+
+`glab mr merge` waits for the pipeline and merges when it passes unless `--auto-merge=false` is
+given, so the gate treats it as an auto-merge (as `gh pr merge --auto`).
+
 Limits on GitLab: a merge of a repository with [guarded paths](#guarded-paths) always asks, because
 the gate can't list a merge request's files. GraphQL calls (`glab api graphql`) that hold a
 `mutation` always ask. A project ID (`projects/123/...`), a custom placeholder (`--placeholder`) or

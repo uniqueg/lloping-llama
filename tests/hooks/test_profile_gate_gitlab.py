@@ -263,6 +263,18 @@ def test_glab_unreadable_repo_asks(tmp_path: Path, profiles: Path, value: str) -
     assert "cannot read the repository" in result[1]
 
 
+def test_glab_merge_is_auto_by_default() -> None:
+    """`glab mr merge` waits for the pipeline unless --auto-merge=false."""
+    ctx = pg.Context(None)
+    url = "-R https://git.example.org/team/app"
+    for args, auto in [("", True), ("--auto-merge", True), ("--auto-merge=false", False)]:
+        actions = pg.glab_actions(f"glab mr merge 3 {url} {args}".split(), ctx)
+        assert len(actions) == 1
+        action = actions[0]
+        assert isinstance(action, pg.PullMerge)
+        assert (action.auto, action.gitlab, action.pr) == (auto, True, "3"), args
+
+
 def test_glab_merge_guarded_paths_ask(tmp_path: Path, profiles: Path) -> None:
     """Guarded paths on GitLab always ask: the gate can't list an MR's files."""
     result = run("glab mr merge 4 -R https://git.example.org/guarded/app", tmp_path, profiles)
@@ -432,7 +444,7 @@ def test_glab_api_graphql(tmp_path: Path, profiles: Path) -> None:
     assert result[0] == "ask"
     assert "GraphQL mutation" in result[1]
     assert run("glab api graphql -f query='{ currentUser { name } }'", tmp_path, profiles) is None
-    (tmp_path / "q.json").write_text('{"query": "mutation { commitCreate }"}')
+    (tmp_path / "q.json").write_text('{"query": "mutation { commitCreate }"}', encoding="utf-8")
     assert verdict(run("glab api graphql --input q.json", tmp_path, profiles)) == "ask"
 
 
@@ -506,12 +518,15 @@ def test_ssh_hostname(monkeypatch: pytest.MonkeyPatch) -> None:
         return subprocess.CompletedProcess(args, 0, "user git\n", "")
 
     monkeypatch.setattr(subprocess, "run", no_hostname)
+    assert REAL_SSH_HOSTNAME("work") == "github.com", "answers are cached"
+    REAL_SSH_HOSTNAME.cache_clear()
     assert REAL_SSH_HOSTNAME("work") is None
 
     def broken(*_: Any, **__: Any) -> subprocess.CompletedProcess[str]:  # noqa: ANN401 - mirrors subprocess.run
         raise OSError("no ssh")
 
     monkeypatch.setattr(subprocess, "run", broken)
+    REAL_SSH_HOSTNAME.cache_clear()
     assert REAL_SSH_HOSTNAME("work") is None
 
 
