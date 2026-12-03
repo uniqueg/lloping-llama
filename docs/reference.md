@@ -280,4 +280,6 @@ templates/overlay/projects/example-project/  state.md, decisions.md, runbooks/, 
                                              reports/
 templates/systemd/                           agent-sweep.service (with placeholders) and
                                              agent-sweep.timer
+templates/settings.example.json              base permissions for your user settings (see
+                                             Rules, "Base settings")
 ```
