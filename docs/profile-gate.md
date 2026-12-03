@@ -174,11 +174,25 @@ gh api         repos/<owner>/<repo>/... in the endpoint; {owner}/{repo} as for g
 ```
 
 `git -C <dir>`, `-c`, `--git-dir` and `--work-tree` are honoured, and so is `cd <dir>` earlier in
-the same command (not out of a subshell); after `popd` the directory counts as unknown. Variables
-assigned or exported earlier in the same command (`S=/tmp/x; git -C $S/work push`) are expanded,
-also from the hook's environment. A variable counts as unknown when it is set by `for`, `read`,
-`unset` or a command substitution, or where the assignment may not run in the command's own shell:
-after `&&` or `||`, in a pipeline, a subshell, a conditional or a loop. A remote added with
+the same command (not out of a subshell); after `popd` the directory counts as unknown. A leading
+`~` expands where the shell expands it: in the separate value of `-C`, `--git-dir` and
+`--work-tree` (`git -C ~/clone push`), in `cd`, at the start of an assignment value
+(`d=~/clone; git -C $d push`) and in a `for` list, but not after `=` in an option
+(`--git-dir=~/x` reaches git as it is). Variables assigned or exported earlier in the same command
+(`S=/tmp/x; git -C $S/work push`) are expanded, also from the hook's environment. A variable counts
+as unknown when it is set by `read`, `unset` or a command substitution, or where the assignment may
+not run in the command's own shell: after `&&` or `||`, in a pipeline, a subshell, a conditional
+or a loop.
+
+A `for` loop over a literal list (`for r in a b; do gh pr merge 1 --repo org/$r; done`) is checked
+once per value, with the loop variable set to that value, and the strictest verdict counts: the
+loop passes only if every value's repository passes, and asks or is denied as soon as one value's
+repository asks (e.g. it has no profile) or is denied. This holds for `gh`, `glab` and `git`
+alike. The list must be literal: a list with a variable, a command substitution, a glob or a brace
+expansion, `for r; do` (the script's arguments), an empty list, a loop without `do` or `done`, and
+a loop that would unroll into more than 256 commands are not unrolled, so the variable stays
+unknown and the gated command in the loop asks. After the loop, its variable counts as unknown,
+because a `break` may end the loop early. A remote added with
 `git remote add` (or changed with `set-url`) earlier in the same command counts next to the URLs
 git reports, e.g. in a repository the command creates. A `git config` that writes `remote.*` or
 `url.*` keys before a push makes the push ask, and so does a git alias set earlier in the same
@@ -186,6 +200,11 @@ command. Remotes whose URLs are local paths are nothing to gate. Names are match
 case-insensitively as `owner/repo`; remotes outside github.com as `host/path` (see
 [GitLab](#gitlab) for hosts without entries and SSH host aliases for GitHub, e.g.
 `github-work:owner/repo`).
+
+Changed in 0.6.1: before, `~` in `-C`, `--git-dir`, `--work-tree` and in assignment values
+reached git unexpanded, so `git -C ~/clone push` asked ("cannot resolve the remote"), and every
+`for` loop variable counted as unknown, so `for r in a b; do gh pr merge 1 --repo org/$r; done`
+asked ("org/$r has no profile").
 
 Where the gate can't tell the target of a gated action (an unknown remote, `cd -`, a directory that
 doesn't exist yet, unbalanced quotes), it asks.
