@@ -448,6 +448,11 @@ def test_quoted_hashes_and_closed_comments_keep_the_directory(
         "git push # -C ../mine",
         "cd ../mine; gh pr merge 5 ${x:- #} --repo upstream-org/tool",
         "cd ../mine; gh pr merge 5 x\\\n#y --repo upstream-org/tool",
+        "cd ../mine; gh pr merge 5 --subject Fix\\ #74 --repo upstream-org/tool",
+        "cd ../mine; gh pr merge 5 -b x\\;#y --repo upstream-org/tool",
+        "cd ../mine; gh pr merge 5 -b x\\|#y --repo upstream-org/tool",
+        "true \\\n# see <<EOF\ngit push --force origin main\nEOF",
+        "\\\n# see <<EOF\ngit push\nEOF",
     ],
 )
 def test_comments_hide_no_gated_command(
@@ -1568,3 +1573,27 @@ def test_tilde_after_another_c_option_stays_literal(
     result = run("git -C home -C ~/mine push", tmp_path, profiles_list)
     assert result is not None
     assert result[0] == "ask"
+
+
+C = pg.COMMENT
+
+
+@pytest.mark.parametrize(
+    ("command", "expected"),
+    [
+        ("case x in x) :;; esac", [["case", "x", "in", "x"], ";", [":"], ";;", ["esac"]]),
+        (
+            "case x in (x|y) :;; esac",
+            [["case", "x", "in", "x"], "|", ["y"], ";", [":"], ";;", ["esac"]],
+        ),
+        # Not a case of bash: the parentheses stay a subshell
+        ('"case" x in; ( : )', [["case", "x", "in"], ";", [], ["("], "(", [":"], [")"], ")", []]),
+        # An unbalanced parenthesis in a comment is kept, balanced ones are dropped
+        ("true # (", [["true"], C + ";", [C, "#"], [C, "("], C + "(", [C]]),
+        ("true # ( )", [["true"], C + ";", [C, "#"], [C], C + "(", [C], [C], C + ")", [C]]),
+    ],
+)
+def test_command_items(command: str, expected: list[list[str] | str]) -> None:
+    """Case patterns lose their parentheses; a comment starts commands of its own."""
+    text = pg.split_heredocs(command)[0]
+    assert pg.command_items(pg.tokenize(text)) == expected

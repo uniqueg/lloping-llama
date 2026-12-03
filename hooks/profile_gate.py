@@ -2453,22 +2453,18 @@ def split_heredocs(command: str) -> tuple[str, str, list[Heredoc]]:
             keep(c)
             i += 1
             continue
-        if command.startswith("${", i) or (c == "}" and braces):
-            braces += 1 if c == "$" else -1
-            keep(command[i : i + 1 + (c == "$")])
-            i += 1 + (c == "$")
+        if command.startswith("${", i):
+            braces += 1
+            keep("${")
+            i += 2
             continue
+        if c == "}" and braces:
+            braces -= 1
         if c == "`":
             backquoted = not backquoted
-        # Not a comment: a # in ${...} (${x:- #}), in backquotes (where a
-        # comment would end at the closing backquote) or after a line
-        # continuation (x\<newline>#y is the word x#y)
-        if (
-            c == "#"
-            and not braces
-            and not backquoted
-            and (not out or (out[-1][-1] in WORD_BREAKS and out[-1] != "\\\n"))
-        ):
+        # Not a comment: a # in ${...} (${x:- #}) or in backquotes (where a
+        # comment would end at the closing backquote)
+        if c == "#" and not braces and not backquoted and _starts_word(out):
             stop = command.find("\n", i)
             stop = n if stop < 0 else stop
             keep(f" {COMMENT} {command[i:stop]}", " " * (stop - i))
@@ -2505,6 +2501,28 @@ def split_heredocs(command: str) -> tuple[str, str, list[Heredoc]]:
                 pending = []
             line = len(out)
     return "".join(out), "".join(masked), docs
+
+
+def _starts_word(pieces: Sequence[str]) -> bool:
+    r"""Tell whether a character after these pieces of a command starts a word.
+
+    Args:
+        pieces: The pieces of the command before it, as ``split_heredocs``
+            keeps them: an escape (``\ ``, ``\;``) is one piece.
+
+    Returns:
+        True at the start of the command and after a word break (see
+        ``WORD_BREAKS``); an escaped character continues the word, and a
+        line continuation (backslash and newline) counts as nothing
+        (``x \<newline>#y``: a comment; ``x\<newline>#y``: the word ``x#y``).
+    """
+    for piece in reversed(pieces):
+        if piece == "\\\n":
+            continue
+        if len(piece) == 2 and piece.startswith("\\"):
+            return False
+        return piece[-1:] in WORD_BREAKS
+    return True
 
 
 def _arithmetic_end(command: str, start: int) -> int:

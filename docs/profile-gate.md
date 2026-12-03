@@ -225,8 +225,8 @@ pipeline or in the background (`{ cd x; } | cat`) runs in a subshell, so the dir
 the one before it.
 
 A comment runs from a `#` at the start of a word to the end of the line. A quoted or escaped `#`
-(`git commit -m '#1'`, `"a#b"`, `\#`), a `#` inside a word (`x#y`, `${x#y}`, `x\` and a newline,
-then `#y`) and a `#` in `${...}` or in backquotes start none. Words in a comment are no arguments of
+(`git commit -m '#1'`, `"a#b"`, `\#`), a `#` inside a word (`x#y`, `${x#y}`, `Fix\ #1`, `x\` and
+a newline, then `#y`) and a `#` in `${...}` or in backquotes start none. Words in a comment are no arguments of
 the command before it (`gh pr merge 5 # --repo org/other` merges in the current repository), and
 what stands in a comment doesn't run, so its `cd`, `;`, `&&`, parentheses and block words (`fi`,
 `}`) change neither the directory nor the blocks and chains around it (`cd ~/a # ; cd ~/b`).
