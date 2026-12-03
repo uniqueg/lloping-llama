@@ -33,9 +33,11 @@ repo-policy check --spec SPEC [--repo R]... [--gate release|align|all] [--tier f
     one result per (repository, item)
 repo-policy plan --repo R --results FILE [--out FILE]
     instruction-set skeleton of one repository, from the JSON of check
-repo-policy status-diff --spec FILE --base REF [--format md|json] [--out FILE]
+repo-policy status-diff --spec FILE --base REF [--gaps [--tier public|admin]] [--format md|json]
+                        [--out FILE]
     repositories whose status or kinds changed against a git ref, and the items that become
-    required or are no longer required (for spec pull requests)
+    required or are no longer required (for spec pull requests); with --gaps, how many of the
+    newly required items are gaps now
 ```
 
 All commands take `--date YYYY-MM-DD` before the command name (default: today); exception terms
@@ -71,6 +73,23 @@ repository) must be made with `--public-only`; without it, reports hold private 
 Exit status: 0 nothing in scope failed; 1 gaps (including expired exceptions); 2 invalid spec
 (including one that can't be fetched), results file or arguments; 3 something in scope wasn't
 checked (and no gaps), or listing the organization's repositories failed.
+
+Options of `status-diff`:
+
+- `--gaps`: also check the newly required items of each changed repository with the current spec
+  and count them, so that a spec pull request shows what an elevation costs. The counts cover
+  public items of public repositories only (as `check --public-only`), so the output can go to a
+  public pull request: `gaps` (gaps and expired exceptions), `not_checked`, and `hidden` (newly
+  required items that are private, or whose repository isn't public or has a visibility the run
+  couldn't read; their status isn't shown). The Markdown output adds the total and one
+  `gaps now` line per repository with new requirements; the JSON output adds the three counts to
+  every change. It reads the repositories through the API, so it needs a `gh` login (or
+  `GH_TOKEN`); without `--gaps`, `status-diff` only reads git.
+- `--tier` (needs `--gaps`): the highest credential the run has, `public` (default) or `admin`;
+  items of a higher tier count as `not_checked`.
+
+`status-diff` exits 0 whatever it finds, also with `--gaps`: it informs a pull request, it doesn't
+gate it (2 for an invalid spec, ref or arguments).
 
 ## Spec format
 

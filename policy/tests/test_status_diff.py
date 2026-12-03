@@ -8,11 +8,12 @@ from typing import Any
 
 import pytest
 import yaml
-from conftest import TODAY, item_data, make_spec, spec_data
+from conftest import ORG, TODAY, FakeRunner, item_data, make_spec, spec_data
 
 from repo_policy.files import LocalFiles, changed_paths, run_git
+from repo_policy.gh import Gh
 from repo_policy.spec import SpecError
-from repo_policy.status_diff import diff, render, spec_at
+from repo_policy.status_diff import count_gaps, diff, render, spec_at
 
 
 def git(repo: Path, *args: str) -> None:
@@ -129,6 +130,74 @@ def test_diff_items_only(repo: Path) -> None:
     [change] = diff(old, new)
     assert (change["change"], change["required"]) == ("items", ["prod"])
     assert render(diff(new, new), "main").endswith("No repository's requirements change.\n")
+
+
+def test_count_gaps(gh: Gh, runner: FakeRunner) -> None:
+    """Only newly required public items of public repositories are counted."""
+    items = [
+        item_data(id="low", check={"type": "file", "path": "L"}),
+        item_data(
+            id="p.gap", applies={"status": "production"}, check={"type": "file", "path": "A"}
+        ),
+        item_data(id="p.ok", applies={"status": "production"}, check={"type": "file", "path": "B"}),
+        item_data(id="p.private", applies={"status": "production"}, visibility="private"),
+        item_data(id="p.admin", applies={"status": "production"}, tier="admin"),
+    ]
+    old = make_spec(
+        spec_data(
+            items=items,
+            repos={
+                "alpha": {"status": "testbed"},
+                "beta": {"status": "testbed"},
+                "gone": {"status": "testbed"},
+            },
+        )
+    )
+    new = make_spec(
+        spec_data(
+            items=items,
+            repos={
+                "alpha": {"status": "production"},
+                "beta": {"status": "testbed", "kinds": ["image"]},
+                "secret": {"status": "prototype"},
+            },
+        )
+    )
+    runner.json(f"repos/{ORG}/alpha", {"private": False, "default_branch": "main"})
+    runner.raw(f"{ORG}/alpha", "B", "main", "x")
+    runner.json(f"repos/{ORG}/secret", {"private": True, "default_branch": "main"})
+    changes = count_gaps(diff(old, new), new, gh, TODAY)
+    counts = [(c["repo"], c["gaps"], c["not_checked"], c["hidden"]) for c in changes]
+    assert counts == [
+        ("alpha", 1, 1, 1),
+        ("beta", 0, 0, 0),
+        ("gone", 0, 0, 0),
+        ("secret", 0, 0, 1),
+    ]
+    # Only repositories with new requirements, and only those items, are read
+    paths = [call[-1] for call in runner.calls]
+    assert f"repos/{ORG}/secret/contents/L?ref=main" in paths
+    assert not [
+        path for path in paths if "/beta" in path or "/gone" in path or "alpha/contents/L" in path
+    ]
+    text = render(changes, "main")
+    assert "Gaps now in newly required items (public items only): 1\n" in text
+    assert "  - gaps now: 1 (1 not checked, 1 private not shown)" in text
+    assert "  - gaps now: 0 (1 private not shown)" in text
+    assert text.count("gaps now:") == 2
+
+
+def test_count_gaps_without_requirements(gh: Gh, runner: FakeRunner) -> None:
+    """Without new requirements nothing is read and every count is zero."""
+    old = make_spec(spec_data(repos={"alpha": {"status": "testbed"}}))
+    new = make_spec(spec_data(repos={"alpha": {"status": "production"}}))
+    assert count_gaps([], new, gh, TODAY) == []
+    [change] = count_gaps(diff(old, new), new, gh, TODAY)
+    assert (change["gaps"], change["not_checked"], change["hidden"]) == (0, 0, 0)
+    assert runner.calls == []
+    text = render([change], "main")
+    assert "Gaps now in newly required items (public items only): 0\n" in text
+    assert "gaps now:" not in text
 
 
 def test_spec_at_new_file(repo: Path) -> None:

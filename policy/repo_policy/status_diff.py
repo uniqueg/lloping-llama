@@ -2,16 +2,21 @@
 
 For a spec PR: repositories whose status or kinds changed (an elevation, a
 demotion, a new repository) and, for every repository, the items that become
-required or are no longer required.
+required or are no longer required. Optionally, how many of the newly required
+items are gaps now (public items of public repositories only), so that a spec
+PR shows the cost of an elevation.
 """
 
 from __future__ import annotations
 
+import dataclasses
 import datetime
 from pathlib import Path
 from typing import Any
 
+from repo_policy.engine import FAILING, NOT_CHECKED, Engine
 from repo_policy.files import run_git
+from repo_policy.gh import Fetcher, Gh, http_get_json
 from repo_policy.spec import Spec, SpecSource, parse_text
 
 
@@ -114,11 +119,81 @@ def diff(old: Spec | None, new: Spec) -> list[dict[str, Any]]:
     return changes
 
 
+def count_gaps(
+    changes: list[dict[str, Any]],
+    spec: Spec,
+    gh: Gh,
+    today: datetime.date,
+    tier: str = "public",
+    fetch: Fetcher = http_get_json,
+) -> list[dict[str, Any]]:
+    """Count how many of the newly required items are gaps now.
+
+    Checks only the newly required items of the repositories that have any,
+    with the current spec. Results that public-only output leaves out
+    (private items, repositories that aren't public or whose visibility
+    couldn't be read) are counted as hidden, without their status.
+
+    Args:
+        changes: The result of :func:`diff`.
+        spec: The current version of the spec.
+        gh: The API client.
+        today: The date of the run.
+        tier: The highest tier the run can read (``public`` or ``admin``).
+        fetch: The reader of public HTTPS APIs.
+
+    Returns:
+        The changes, each with ``gaps`` (gaps and expired exceptions),
+        ``not_checked`` and ``hidden`` (counts of newly required items).
+    """
+    counted = []
+    for change in changes:
+        required = set(change["required"])
+        results: list[dict[str, Any]] = []
+        if required:
+            # One run per repository, so that it reads only that repository's new items
+            subset = dataclasses.replace(
+                spec, items=tuple(item for item in spec.items if item.id in required)
+            )
+            run = Engine(subset, gh, today, tier=tier, fetch=fetch).run([change["repo"]])
+            results = run.to_json(public_only=True)["results"]
+        counted.append(
+            change
+            | {
+                "gaps": sum(result["status"] in FAILING for result in results),
+                "not_checked": sum(result["status"] == NOT_CHECKED for result in results),
+                "hidden": len(required) - len(results),
+            }
+        )
+    return counted
+
+
+def _gap_line(change: dict[str, Any]) -> str | None:
+    """Render the gap counts of one change.
+
+    Args:
+        change: A change with counts (see :func:`count_gaps`).
+
+    Returns:
+        The list item, or ``None`` if nothing became required.
+    """
+    if not change["required"]:
+        return None
+    extra = []
+    if change["not_checked"]:
+        extra.append(f"{change['not_checked']} not checked")
+    if change["hidden"]:
+        extra.append(f"{change['hidden']} private not shown")
+    suffix = f" ({', '.join(extra)})" if extra else ""
+    return f"  - gaps now: {change['gaps']}{suffix}"
+
+
 def render(changes: list[dict[str, Any]], base: str) -> str:
     """Render a spec diff as Markdown.
 
     Args:
-        changes: The result of :func:`diff`.
+        changes: The result of :func:`diff`, or of :func:`count_gaps`
+            (then with the gap counts).
         base: The base ref, for the title.
 
     Returns:
@@ -127,6 +202,10 @@ def render(changes: list[dict[str, Any]], base: str) -> str:
     lines = [f"# Repository policy changes against `{base}`", ""]
     if not changes:
         return "\n".join([*lines, "No repository's requirements change."]) + "\n"
+    counted = "gaps" in changes[0]
+    if counted:
+        total = sum(change["gaps"] for change in changes)
+        lines += [f"Gaps now in newly required items (public items only): {total}", ""]
     for change in changes:
         status = " → ".join(str(value) for value in change["status"])
         kinds = " → ".join(
@@ -139,4 +218,7 @@ def render(changes: list[dict[str, Any]], base: str) -> str:
             lines.append(
                 f"  - no longer required: {', '.join(f'`{i}`' for i in change['dropped'])}"
             )
+        gap_line = _gap_line(change) if counted else None
+        if gap_line is not None:
+            lines.append(gap_line)
     return "\n".join(lines) + "\n"
