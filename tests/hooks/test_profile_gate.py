@@ -316,6 +316,11 @@ def test_cd_is_followed(make_repo: Callable[..., Path], profiles_list: Path) -> 
         "fish -c 'false; and cd ../mine; git push'",
         "fish -c 'true; or cd ../mine; git push'",
         "fish -c 'false; and begin; cd ../mine; end; git push'",
+        "cd ../up; { cd ../mine; begin; } | cat; git push",
+        "cd ../up; { cd ../mine; begin; } & git push",
+        "cd ../up; { cd ../mine; not {; } | cat; git push",
+        "cd ../up; { cd ../mine; and begin; } | cat; git push",
+        "function f { cd ../mine; }; f; git push",
     ],
 )
 def test_conditional_cd_makes_the_directory_unknown(

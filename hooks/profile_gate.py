@@ -837,8 +837,11 @@ def command_list(tokens: Sequence[str]) -> list[Command]:
 
     A command is steady when it runs whenever the command before it in its
     sequence ran, in the same shell as the commands after it: it doesn't
-    follow ``&&``, ``||`` or ``|``, and isn't followed by ``|`` or ``&``. It
-    may still stand in a block or a subshell; ``actions_in`` tracks those.
+    follow ``&&``, ``||`` or ``|``, and isn't followed by ``|`` or ``&``;
+    fish's ``and``/``or`` commands, ``function`` headers and the command
+    after a header (the body, which only defines the function) aren't
+    steady either. It may still stand in a block or a subshell;
+    ``actions_in`` tracks those.
     Only a steady ``cd`` sets the directory of later commands.
 
     Args:
@@ -2648,6 +2651,9 @@ def actions_in(
             forget(words[1:2], shell)
         elif name in ("read", "unset"):
             forget(words[1:], shell)
+        elif name == "function" and any(os.path.basename(w) in DIR_CHANGERS for w in words):
+            # A one-line ``function f { cd x; }``: calling f changes the directory
+            cwd = None
         elif name in ("cd", "pushd"):
             # A change that may not run leaves the directory unknown
             cwd = None if uncertain else change_dir(cwd, words[1:])
@@ -2695,8 +2701,13 @@ def enter_blocks(
         the top level ran (or may run in a subshell), and the directory
         after the blocks it closes.
     """
+    groups = words[: leading(words, LEADING_KEYWORDS)].count("{")
+    blocks += [(not steady, cwd)] * groups
+    # Fish's begin and a { after and/or/not are commands in bash, so a later
+    # } may close them instead of a real group: they count as conditional
+    # and forget the directory, so that such a } can't restore a wrong one
     lead = words[: leading(words, GROUP_PREFIXES)]
-    blocks += [(not steady, cwd)] * (lead.count("{") + lead.count("begin"))
+    blocks += [(True, None)] * (lead.count("{") + lead.count("begin") - groups)
     if words[:1] == ["function"]:
         blocks += [(True, cwd)] * words.count("{")
     head = block_word(words)
@@ -2709,6 +2720,8 @@ def enter_blocks(
         closed = blocks[len(blocks) - closers :]
         del blocks[len(blocks) - closers :]
         if not steady:
+            # In a subshell: back to the directory before the outermost
+            # block it closes
             cwd = closed[0][1]
     return uncertain, cwd
 
