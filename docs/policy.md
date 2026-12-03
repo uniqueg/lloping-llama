@@ -260,10 +260,12 @@ call GitHub: they serve responses from `policy/tests/fixtures/github/` (shapes o
 GitHub's REST responses, trimmed) through a fake `gh` runner, and need 100 % line and branch
 coverage. CI job `policy` runs them on the oldest and newest supported Python.
 
-The check types live in the package `policy/repo_policy/checks/`, one module per family:
-`base` (the context, `NotChecked` and shared helpers), `repository` (`repo_settings`, `endpoint`,
-`community_profile`), `branches` (`branches`, `rulesets`), `environments` (`environments`,
-`names_present`), `labels` (`labels`, `issue_labels`), `contents` (`file`, `dependabot`,
-`dockerignore`), `workflows` (`workflow`), `external` and `confirmed`. A new check type goes into
-its family's module, or a new one, and is registered in `CHECKS` in `checks/__init__.py`, and in
-`FILE_CHECKS` too if it reads only files and the spec.
+### Code layout
+
+The check types live in the package `policy/repo_policy/checks/`, one module per family: `base` (the
+context, `NotChecked`, `subset_mismatches` and the helpers `join`, `fmt` and `load_yaml`),
+`repository` (`repo_settings`, `endpoint`, `community_profile`), `branches` (`branches`,
+`rulesets`), `environments` (`environments`, `names_present`), `labels` (`labels`, `issue_labels`),
+`contents` (`file`, `dependabot`, `dockerignore`), `workflows` (`workflow`), `external` and
+`confirmed`. A new check type goes into its family's module, or a new one, and is registered in
+`CHECKS` in `checks/__init__.py`, and in `FILE_CHECKS` too if it reads only files and the spec.
