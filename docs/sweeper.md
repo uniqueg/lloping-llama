@@ -210,7 +210,7 @@ clone is kept too; uv's cache dirs and empty `.git` marker files don't count. In
 without git only the unambiguous caches go (`node_modules`, `.venv*`, tool caches), never
 `build/`, `dist/` or `site/`.
 
-Changed in 0.6.1: before, build outputs went once the clone was unchanged for 2 hours outside its
+Changed in 0.6.2: before, build outputs went once the clone was unchanged for 2 hours outside its
 build outputs, and at once for the ledger states `ready` and `handed-over` as well. Now they need
 24 hours without activity, writes inside build outputs and ledger updates included, and only
 `merged` removes them at once.
