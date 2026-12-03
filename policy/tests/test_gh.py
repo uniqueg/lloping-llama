@@ -131,16 +131,17 @@ def test_http_get_json_only_https() -> None:
 def test_package_reads_only() -> None:
     """No module of the package names an HTTP method other than GET.
 
-    Deliberately crude: it scans every line, docstrings included, so that no
-    write can slip in through an unusual call; reword a docstring rather than
-    loosen the pattern.
+    Subpackages included. Deliberately crude: it scans every line,
+    docstrings included, so that no write can slip in through an unusual
+    call; reword a docstring rather than loosen the pattern.
     """
     methods = re.compile(
         r"""(--method|-X|method=)\s*["']?\s*(?!GET\b)[A-Z]+|\b(POST|PUT|PATCH|DELETE)\b"""
     )
-    for module in PACKAGE.glob("*.py"):
+    for module in PACKAGE.rglob("*.py"):
+        name = module.relative_to(PACKAGE)
         for number, line in enumerate(module.read_text(encoding="utf-8").splitlines(), 1):
-            assert not methods.search(line), f"{module.name}:{number}: {line.strip()}"
+            assert not methods.search(line), f"{name}:{number}: {line.strip()}"
 
 
 @pytest.mark.parametrize("error", [FileNotFoundError("gh"), subprocess.TimeoutExpired("gh", 120)])

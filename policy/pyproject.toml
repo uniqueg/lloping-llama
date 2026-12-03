@@ -30,7 +30,7 @@ test = [
 repo-policy = "repo_policy.cli:main"
 
 [tool.setuptools]
-packages = ["repo_policy"]
+packages = ["repo_policy", "repo_policy.checks"]
 
 [tool.setuptools.package-data]
 repo_policy = ["schema/*.json"]
