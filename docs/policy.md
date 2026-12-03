@@ -99,22 +99,39 @@ The JSON Schema is `policy/repo_policy/schema/repo-policy.schema.json`; the samp
 - `version: 1` and `org` (the organization login).
 - `lifecycle`: cumulative statuses, lowest first, for example `[prototype, testbed, production]`.
   An item for `testbed` also applies to `production`. Two statuses are built in: `dormant` (only
-  items with `applies.dormant: true`, such as security items) and `archived` (only the check that
-  GitHub's archived flag is set).
+  items with `applies.dormant: true`, such as security items, plus the check for new activity) and
+  `archived` (only the check that GitHub's archived flag is set).
 - `kinds`: what repositories build (`python`, `image`, …), orthogonal to the status.
 - `repos`: per repository `status`, `kinds`, optional `vars` (values for URL templates of
-  `external` checks), `exceptions` and `confirmations`.
+  `external` checks), `exceptions`, `confirmations` and `since` (the date the repository got its
+  status, not in the future; `lifecycle.dormant` uses it).
 - `items`: the requirements.
 
 ### Built-in items
 
-Two items exist in every run without being in the spec:
+Three items exist in every run without being in the spec:
 
 - `lifecycle.classify`: a repository that the organization has (or that `--repo` names) but the
   spec lacks. It is a release-blocking gap, and the repository is checked as the lowest lifecycle
   status until the spec classifies it.
 - `lifecycle.archived`: for a repository with status `archived`, GitHub's archived flag must be
   set. It is `not-checked` at tier `files` and left out with `--paths-from` (it covers no file).
+- `lifecycle.dormant`: for a repository with status `dormant`, a "revive?" finding when people
+  are active on it again: commits on the default branch and pull requests (any state) after the
+  repository's `since` date, or within the last 90 days when the spec has no `since`. Bots
+  (accounts of type `Bot` or whose login ends in `[bot]`, such as Dependabot) don't count, because
+  dormant repositories still get security updates. A finding is a gap with fix class
+  `maintainer`: give the repository a lifecycle level in the spec (revive it), or keep it dormant
+  and move `since` to the day of the decision. It isn't release-blocking, so the release gate
+  leaves it out; it is `not-checked` at tier `files` and left out with `--paths-from`. Each
+  dormant repository costs two requests (one page each, so counts stop at "100 or more").
+
+  ```yaml
+  repos:
+    old-lib:
+      status: dormant
+      since: 2026-06-01
+  ```
 
 Item fields:
 
