@@ -1,0 +1,467 @@
+#!/usr/bin/env python3
+"""PreToolUse hook that holds ExitPlanMode while the user's last message waits for a reply.
+
+Plan mode asks Claude to end every turn with AskUserQuestion or ExitPlanMode. When the user's
+last message asks Claude a question, or offers material ("I can send you the papers", "want me
+to share the schema?", "here are the logs" with nothing attached), that rule can win over the
+turn the user opened: Claude says "yes, please" and puts the plan up for approval in the same
+turn, before the material has arrived.
+
+Claude Code runs this hook before every ExitPlanMode call (see ``hooks.json``) and passes the
+call as JSON on stdin, with the session's ``transcript_path``. The hook reads the last real user
+prompt from the transcript and denies the call, with a short reason, when that prompt holds an
+open question or offer. It holds the call only once per turn: if an earlier ExitPlanMode call of
+the same turn already got a result (for example this hook's denial), the call goes ahead, so a
+false hold costs one extra tool call, not a turn.
+
+The checks are deliberately narrow (false holds interrupt the user's flow); the labelled corpus
+in ``tests/corpus/`` measures them: ``python3 hooks/exit_plan_guard.py corpus <file>...``.
+
+The hook fails open: unreadable transcripts, unexpected input shapes and errors let the call go
+ahead, because a broken guard must not lock a session in plan mode. Only the Python standard
+library is used.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import sys
+from collections import deque
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, TextIO
+
+#: The tool this hook guards; other tools pass unchecked.
+GUARDED_TOOL = "ExitPlanMode"
+
+#: Only the last lines of a transcript are read (transcripts grow large).
+TAIL_LINES = 5000
+
+#: Text that starts a harness message in a user entry (not a prompt).
+HARNESS_TAGS = (
+    "<task-notification",
+    "<command-",
+    "<local-command",
+    "<system-reminder",
+    "<bash-",
+    "<user-prompt-submit-hook",
+)
+
+#: Entry flags of entries that are no prompts: sidechains, meta entries, compaction summaries.
+SKIP_FLAGS = ("isSidechain", "isMeta", "isCompactSummary", "isVisibleInTranscriptOnly")
+
+#: Content block types that carry material the user attached.
+ATTACHMENT_TYPES = ("image", "document")
+
+_VERBS = (
+    r"(?:send|share|give|provide|paste|upload|forward|attach|dig\s+up|look\s+(?:\w+\s+)?up|"
+    r"pull\s+(?:\w+\s+)?up|export|post|get|show)"
+)
+_THINGS = r"(?:the|a|an|some|any|my|our|it|them|that|this|those|these|more)"
+
+#: Offers anywhere in the message: "I can send you ...", "I'm happy to share ...".
+OFFER_STATEMENTS = (
+    re.compile(
+        rf"\bI(?:'m|\s+am|'d\s+be|\s+would\s+be)?\s+(?:can|could|happy\s+to|glad\s+to)\s+"
+        rf"(?:also\s+|easily\s+|quickly\s+)?{_VERBS}\b",
+        re.IGNORECASE,
+    ),
+    re.compile(r"\bif\s+you\s+(?:want|need|like)\s+(?:it|them|that|those|one)\b", re.IGNORECASE),
+    re.compile(r"\blet\s+me\s+know\s+if\s+you\s+(?:want|need)\b", re.IGNORECASE),
+)
+
+#: Offers inside a question: "want me to ...?", "do you need the ...?", "want it?".
+OFFER_QUESTIONS = (
+    re.compile(r"\bwant\s+me\s+to\b", re.IGNORECASE),
+    re.compile(rf"\b(?:do|would)\s+you\s+(?:want|need|like)\s+(?:me\s+to\b|{_THINGS}\b)", re.I),
+    re.compile(rf"^(?:want|need)\s+{_THINGS}\b", re.IGNORECASE),
+    re.compile(r"\b(?:want|need)\s+(?:it|them|that|those|one)\s*$", re.IGNORECASE),
+)
+
+#: Questions that ask Claude for a reply, by their opening words.
+QUESTION_OPENERS = re.compile(
+    r"^(?:why|(?:do|does|did|is|are|was|were|have|has|had)\b|"
+    r"(?:don|doesn|didn|isn|aren|wasn|weren|haven|hasn|wouldn|shouldn|couldn|won)'t\b|"
+    r"(?:should|shall)\s+I\b|any\s+(?:thoughts|objections|concerns|ideas|questions)\b)",
+    re.IGNORECASE,
+)
+
+#: Questions that ask for Claude's view, wherever the words stand.
+QUESTION_MARKERS = re.compile(
+    r"\b(?:you\s+think|your\s+(?:view|take|opinion)|would\s+you\s+(?:prefer|rather|recommend|"
+    r"suggest)|do\s+you\s+(?:prefer|recommend|suggest))\b",
+    re.IGNORECASE,
+)
+
+#: Question openers that are requests or permission checks, not questions.
+QUESTION_EXCEPTIONS = re.compile(r"^do\s+you\s+mind\b", re.IGNORECASE)
+
+#: Wording that sends the message's questions into the plan itself.
+INTO_PLAN = re.compile(
+    r"\b(?:(?:in|into)\s+(?:the|your)\s+plan|update\s+the\s+plan|cover\s+(?:that|this|it)|"
+    r"replan)\b",
+    re.IGNORECASE,
+)
+
+#: "Here are the results." as the message's last sentence: material announced, none given.
+HERE_IS = re.compile(
+    rf"^here(?:'s|\s+is|\s+are)\s+{_THINGS}\b[^:]*$",
+    re.IGNORECASE,
+)
+
+_FENCED = re.compile(r"^ {0,3}(`{3,}|~{3,})[^\n]*\n.*?(?:^ {0,3}\1[ \t]*$|\Z)", re.M | re.S)
+_INLINE_CODE = re.compile(r"`[^`\n]*`")
+_BLOCKQUOTE = re.compile(r"^ {0,3}>.*$", re.MULTILINE)
+_QUOTED = re.compile(
+    r"\"[^\"\n]*\"|\N{LEFT DOUBLE QUOTATION MARK}[^\n]*?"
+    r"\N{RIGHT DOUBLE QUOTATION MARK}"
+)
+_SENTENCE = re.compile(r"[^\n]+?(?:[.!?]+(?=\s|$)|$)", re.MULTILINE)
+_LEAD = re.compile(
+    r"^(?:(?:and|but|also|so|ok|okay|then|btw|by\s+the\s+way|first|plus)\b[\s,:;]*)+",
+    re.IGNORECASE,
+)
+_CLAUSE_BREAK = re.compile(r"[:;\N{EM DASH}]")
+
+
+@dataclass(frozen=True)
+class Prompt:
+    """The user's last prompt.
+
+    Attributes:
+        text: The prompt's text.
+        attachment: Whether the prompt carries attached material (images, documents).
+    """
+
+    text: str
+    attachment: bool = False
+
+
+def clean(text: str) -> str:
+    """Remove what isn't the user's own words: code, block quotes and quoted speech.
+
+    Args:
+        text: The prompt's text.
+
+    Returns:
+        The text without fenced code blocks, inline code, block quotes and double-quoted
+        passages, with typographic apostrophes made plain.
+    """
+    text = text.replace("\N{RIGHT SINGLE QUOTATION MARK}", "'")
+    for pattern in (_FENCED, _INLINE_CODE, _BLOCKQUOTE, _QUOTED):
+        text = pattern.sub(" ", text)
+    return text
+
+
+def sentences(text: str) -> list[str]:
+    """Split cleaned text into sentences.
+
+    Args:
+        text: Cleaned prompt text.
+
+    Returns:
+        The sentences, stripped, with their end punctuation; empty ones dropped.
+    """
+    return [part.strip() for part in _SENTENCE.findall(text) if part.strip()]
+
+
+def _core(question: str) -> str:
+    """Return the part of a question sentence that carries the question.
+
+    Takes the clause after the last colon, semicolon or dash, and drops leading fillers such as
+    "Also," or "Ok, but".
+
+    Args:
+        question: A sentence that ends with a question mark.
+
+    Returns:
+        The question clause without its question mark.
+    """
+    clause = _CLAUSE_BREAK.split(question)[-1].strip().rstrip("?").strip()
+    return _LEAD.sub("", clause).strip()
+
+
+def open_item(prompt: Prompt) -> str | None:
+    """Find a question or offer in the prompt that waits for Claude's reply.
+
+    Args:
+        prompt: The user's last prompt.
+
+    Returns:
+        What is open (``"an offer"`` or ``"a question"``), or None.
+    """
+    text = clean(prompt.text)
+    if any(pattern.search(text) for pattern in OFFER_STATEMENTS):
+        return "an offer"
+    parts = sentences(text)
+    questions = [_core(part) for part in parts if part.endswith("?")]
+    for question in questions:
+        if any(pattern.search(question) for pattern in OFFER_QUESTIONS):
+            return "an offer"
+    if parts and not prompt.attachment:
+        last = parts[-1].rstrip(".!").strip()
+        if HERE_IS.match(last) and not parts[-1].endswith("?"):
+            return "an offer"
+    if INTO_PLAN.search(text):
+        return None
+    for question in questions:
+        if QUESTION_EXCEPTIONS.match(question):
+            continue
+        if QUESTION_OPENERS.match(question) or QUESTION_MARKERS.search(question):
+            return "a question"
+    return None
+
+
+def _content_text(content: object) -> tuple[str | None, bool]:
+    """Return the text of a user entry's content and whether it has attachments.
+
+    Args:
+        content: ``message.content`` of a transcript entry.
+
+    Returns:
+        The joined text blocks (None for tool results or content without text) and whether
+        image or document blocks are attached.
+    """
+    if isinstance(content, str):
+        return content, False
+    if not isinstance(content, list):
+        return None, False
+    parts: list[str] = []
+    attachment = False
+    for block in content:
+        if not isinstance(block, dict):
+            continue
+        kind = block.get("type")
+        if kind == "tool_result":
+            return None, False
+        if kind in ATTACHMENT_TYPES:
+            attachment = True
+        elif kind == "text" and isinstance(block.get("text"), str):
+            parts.append(block["text"])
+    if not parts:
+        # An attachment without text is still a prompt (with empty text)
+        return ("" if attachment else None), attachment
+    return "\n".join(parts), attachment
+
+
+def _prompt_of(entry: dict[str, Any]) -> Prompt | None:
+    """Return the prompt an entry holds, if it is a real user prompt.
+
+    Args:
+        entry: A transcript entry.
+
+    Returns:
+        The prompt, or None for tool results, meta, sidechain and harness entries.
+    """
+    if entry.get("type") != "user" or any(entry.get(flag) for flag in SKIP_FLAGS):
+        return None
+    message = entry.get("message")
+    if not isinstance(message, dict):
+        return None
+    text, attachment = _content_text(message.get("content"))
+    if text is None or text.lstrip().startswith(HARNESS_TAGS):
+        return None
+    return Prompt(text, attachment)
+
+
+def _blocks(entry: dict[str, Any]) -> list[dict[str, Any]]:
+    """Return the content blocks of an entry's message.
+
+    Args:
+        entry: A transcript entry.
+
+    Returns:
+        The blocks that are objects (empty for string content).
+    """
+    message = entry.get("message")
+    content = message.get("content") if isinstance(message, dict) else None
+    if not isinstance(content, list):
+        return []
+    return [block for block in content if isinstance(block, dict)]
+
+
+def read_entries(path: Path) -> list[dict[str, Any]]:
+    """Parse the last lines of a transcript, skipping broken ones.
+
+    Args:
+        path: The transcript file.
+
+    Returns:
+        The entries that are JSON objects, oldest first.
+
+    Raises:
+        OSError: If the file can't be read.
+    """
+    with path.open(encoding="utf-8", errors="replace") as handle:
+        lines = deque(handle, maxlen=TAIL_LINES)
+    entries: list[dict[str, Any]] = []
+    for line in lines:
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(entry, dict):
+            entries.append(entry)
+    return entries
+
+
+def last_turn(entries: list[dict[str, Any]]) -> tuple[Prompt, bool] | None:
+    """Find the last prompt and whether ExitPlanMode was already tried after it.
+
+    Args:
+        entries: Transcript entries, oldest first.
+
+    Returns:
+        The prompt and True if an ExitPlanMode call of this turn already has a result; None if
+        no prompt is found.
+    """
+    for index in range(len(entries) - 1, -1, -1):
+        prompt = _prompt_of(entries[index])
+        if prompt is not None:
+            break
+    else:
+        return None
+    calls: set[object] = set()
+    results: set[object] = set()
+    for entry in entries[index + 1 :]:
+        if entry.get("isSidechain"):
+            continue
+        for block in _blocks(entry):
+            kind = block.get("type")
+            if kind == "tool_use" and block.get("name") == GUARDED_TOOL:
+                calls.add(block.get("id"))
+            elif kind == "tool_result":
+                results.add(block.get("tool_use_id"))
+    calls.discard(None)
+    return prompt, bool(calls & results)
+
+
+def evaluate(event: object) -> str | None:
+    """Decide on one hook event.
+
+    Args:
+        event: The decoded hook input.
+
+    Returns:
+        The reason to hold the call, or None if it may go ahead.
+    """
+    if not isinstance(event, dict) or event.get("tool_name") != GUARDED_TOOL:
+        return None
+    path = event.get("transcript_path")
+    if not isinstance(path, str) or not path:
+        return None
+    try:
+        turn = last_turn(read_entries(Path(path).expanduser()))
+    except OSError:
+        return None
+    if turn is None or turn[1]:
+        return None
+    found = open_item(turn[0])
+    if found is None:
+        return None
+    return (
+        f"Plan held (lloping-llama exit_plan_guard): the user's last message holds {found} "
+        "that waits for your reply. Answer the question, or accept or decline the offer, in "
+        "plain text and end your turn without ExitPlanMode, so the user can reply or send the "
+        "material. If your text in this turn already answers it and nothing you need is still "
+        "on its way, call ExitPlanMode again; this hook holds it only once per turn."
+    )
+
+
+def hold(reason: str) -> dict[str, Any]:
+    """Build the hook output that denies the ExitPlanMode call.
+
+    Args:
+        reason: Why the call is held.
+
+    Returns:
+        The PreToolUse hook output.
+    """
+    return {
+        "hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": "deny",
+            "permissionDecisionReason": reason,
+        }
+    }
+
+
+def load_corpus(path: Path) -> list[dict[str, Any]]:
+    """Load a labelled corpus file.
+
+    Each line is a JSON object with ``id``, ``label`` (``hold`` or ``pass``), ``prompt`` and
+    optional ``attachment`` (bool) and ``note``.
+
+    Args:
+        path: The corpus file (JSONL).
+
+    Returns:
+        The entries.
+    """
+    with path.open(encoding="utf-8") as handle:
+        return [json.loads(line) for line in handle if line.strip()]
+
+
+def measure(entries: list[dict[str, Any]]) -> dict[str, Any]:
+    """Classify a labelled corpus and count the outcomes.
+
+    Args:
+        entries: Corpus entries.
+
+    Returns:
+        Counts (``tp``, ``fp``, ``fn``, ``tn``), ``precision`` and ``recall`` (None when
+        undefined) and the ``wrong`` entries' ids.
+    """
+    counts = {"tp": 0, "fp": 0, "fn": 0, "tn": 0}
+    wrong: list[str] = []
+    for entry in entries:
+        held = open_item(Prompt(entry["prompt"], bool(entry.get("attachment")))) is not None
+        expected = entry["label"] == "hold"
+        key = ("t" if held == expected else "f") + ("p" if held else "n")
+        counts[key] += 1
+        if held != expected:
+            wrong.append(entry["id"])
+    held_total = counts["tp"] + counts["fp"]
+    hold_total = counts["tp"] + counts["fn"]
+    return {
+        **counts,
+        "precision": counts["tp"] / held_total if held_total else None,
+        "recall": counts["tp"] / hold_total if hold_total else None,
+        "wrong": wrong,
+    }
+
+
+def main(argv: list[str], stdin: TextIO, stdout: TextIO, stderr: TextIO) -> int:
+    """Run the hook, or measure corpus files with ``corpus <file>...``.
+
+    Args:
+        argv: The command line arguments after the script name.
+        stdin: The hook input stream.
+        stdout: Where the decision or the measurement goes.
+        stderr: Where errors go.
+
+    Returns:
+        The exit status: 0, or 1 if a corpus entry is misclassified, or 64 on wrong usage.
+    """
+    if argv:
+        if argv[0] != "corpus" or len(argv) < 2:
+            print("usage: exit_plan_guard.py [corpus FILE...]", file=stderr)
+            return 64
+        status = 0
+        for name in argv[1:]:
+            result = measure(load_corpus(Path(name)))
+            print(f"{name}: {json.dumps(result)}", file=stdout)
+            status = 1 if result["wrong"] else status
+        return status
+    try:
+        reason = evaluate(json.load(stdin))
+        if reason is not None:
+            json.dump(hold(reason), stdout)
+    except Exception as error:  # noqa: BLE001 - fail open: never lock a session in plan mode
+        print(f"exit_plan_guard: let the call through after an error: {error!r}", file=stderr)
+    return 0
+
+
+if __name__ == "__main__":  # pragma: no cover - exercised by the subprocess test
+    sys.exit(main(sys.argv[1:], sys.stdin, sys.stdout, sys.stderr))

@@ -1,7 +1,17 @@
 {
-  "description": "Block Slack sends that the people file doesn't allow (lloping-llama message-drafts); profile-gate: applies the repository profiles of the overlay's profiles.yaml to gh and git commands (opt-in via LLOPING_LLAMA_PROFILES); pre-push-checks: semgrep and ast-grep before git push; deny-env-files: no file tools on .env files; claude-notify: a push notification on permission prompts (opt-in via its config file)",
+  "description": "Block Slack sends that the people file doesn't allow (lloping-llama message-drafts); exit_plan_guard: holds ExitPlanMode once per turn while the user's last message asks a question or offers material; profile-gate: applies the repository profiles of the overlay's profiles.yaml to gh and git commands (opt-in via LLOPING_LLAMA_PROFILES); pre-push-checks: semgrep and ast-grep before git push; deny-env-files: no file tools on .env files; claude-notify: a push notification on permission prompts (opt-in via its config file)",
   "hooks": {
     "PreToolUse": [
+      {
+        "matcher": "ExitPlanMode",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/exit_plan_guard.py\"",
+            "timeout": 10
+          }
+        ]
+      },
       {
         "matcher": "mcp__.*__slack_(send|schedule)_message$",
         "hooks": [

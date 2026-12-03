@@ -1,0 +1,62 @@
+{"id": "hold-01", "label": "hold", "prompt": "Plan the import of the new site atlas. I could also send you the two papers that describe it as context.", "note": "the original case: an offer of material"}
+{"id": "hold-02", "label": "hold", "prompt": "Want me to share the old schema before you plan this?", "note": "offer as a question"}
+{"id": "hold-03", "label": "hold", "prompt": "I can send you the error logs from last night if that helps.", "note": "conditional offer"}
+{"id": "hold-04", "label": "hold", "prompt": "Didn't I just ask you something about the context?", "note": "follow-up question about an earlier question"}
+{"id": "hold-05", "label": "hold", "prompt": "Here are the benchmark results.", "note": "here are, nothing attached"}
+{"id": "hold-06", "label": "hold", "prompt": "Should I paste the config file first?", "note": "offer as should-I question"}
+{"id": "hold-07", "label": "hold", "prompt": "Do you want me to dig up the original design doc?", "note": "offer"}
+{"id": "hold-08", "label": "hold", "prompt": "What do you think about splitting the service in two?", "note": "opinion question"}
+{"id": "hold-09", "label": "hold", "prompt": "Why did you drop the caching layer from the last plan?", "note": "why question"}
+{"id": "hold-10", "label": "hold", "prompt": "Let's plan the upgrade. Do you have access to the staging cluster?", "note": "yes/no question to Claude"}
+{"id": "hold-11", "label": "hold", "prompt": "I have a spreadsheet with all the endpoints if you need it.", "note": "have ... if you need it"}
+{"id": "hold-12", "label": "hold", "prompt": "Which of the two approaches would you prefer?", "note": "preference question"}
+{"id": "hold-13", "label": "hold", "prompt": "Shall I forward you the thread with the vendor?", "note": "offer"}
+{"id": "hold-14", "label": "hold", "prompt": "Let me know if you want the test data, I can upload it.", "note": "offer"}
+{"id": "hold-15", "label": "hold", "prompt": "Are you sure the API supports pagination?", "note": "yes/no question"}
+{"id": "hold-16", "label": "hold", "prompt": "I can give you read access to the dashboard so you can check the numbers yourself.", "note": "offer of access"}
+{"id": "hold-17", "label": "hold", "prompt": "Is there a reason you want to rewrite the parser instead of patching it?", "note": "question about Claude's reasoning"}
+{"id": "hold-18", "label": "hold", "prompt": "Ok, go ahead and plan it. Would you like the list of affected customers too?", "note": "offer after a request"}
+{"id": "hold-19", "label": "hold", "prompt": "Here is the migration guide from the vendor.", "note": "here is, nothing attached"}
+{"id": "hold-20", "label": "hold", "prompt": "Any thoughts on whether we should keep the old endpoint?", "note": "asks for thoughts"}
+{"id": "hold-21", "label": "hold", "prompt": "Do you need the credentials file location, or can you find it?", "note": "do you need"}
+{"id": "hold-22", "label": "hold", "prompt": "Have you looked at how the other team solved this?", "note": "have-you question"}
+{"id": "hold-23", "label": "hold", "prompt": "I could paste the stack trace here.", "note": "offer"}
+{"id": "hold-24", "label": "hold", "prompt": "Plan the refactor, but first: did you see the failing nightly build?", "note": "question after a request"}
+{"id": "hold-25", "label": "hold", "prompt": "I can also share some screenshots of the current UI.", "note": "offer"}
+{"id": "hold-26", "label": "hold", "prompt": "Does that match what you found in the code?", "note": "yes/no question"}
+{"id": "hold-27", "label": "hold", "prompt": "Should we wait for the upstream release, in your view?", "note": "question for Claude's judgement"}
+{"id": "hold-28", "label": "hold", "prompt": "I'm happy to send over the requirements document from the client.", "note": "happy to send"}
+{"id": "hold-29", "label": "hold", "prompt": "Wouldn't it be simpler to keep one database?", "note": "negative yes/no question"}
+{"id": "hold-30", "label": "hold", "prompt": "Shall I send you the papers first, or do you want to start right away?", "note": "offer with alternative"}
+{"id": "pass-01", "label": "pass", "prompt": "Plan the import of the new site atlas into the database.", "note": "plain request"}
+{"id": "pass-02", "label": "pass", "prompt": "Can you plan the migration to the new storage backend?", "note": "request phrased as a question"}
+{"id": "pass-03", "label": "pass", "prompt": "Could you come up with a plan for the release?", "note": "request phrased as a question"}
+{"id": "pass-04", "label": "pass", "prompt": "Here are the benchmark results.", "attachment": true, "note": "here are, with an attachment"}
+{"id": "pass-05", "label": "pass", "prompt": "Here is the config I use:\n\n```yaml\nreplicas: 3\nimage: example/app:1.2\n```\n\nPlan the rollout.", "note": "here is, with pasted content"}
+{"id": "pass-06", "label": "pass", "prompt": "How should we structure the new module?", "note": "the plan answers a how question"}
+{"id": "pass-07", "label": "pass", "prompt": "What's the best way to roll this out without downtime?", "note": "the plan answers it"}
+{"id": "pass-08", "label": "pass", "prompt": "I can't send you the production data, so plan with synthetic data only.", "note": "negated offer"}
+{"id": "pass-09", "label": "pass", "prompt": "Yes, go with option B and write the plan.", "note": "an answer, no question"}
+{"id": "pass-10", "label": "pass", "prompt": "The papers are in docs/papers/; read them and plan the import.", "note": "material is available"}
+{"id": "pass-11", "label": "pass", "prompt": "Here is what I want: a CLI that imports the atlas and reports duplicates.", "note": "here is + colon content"}
+{"id": "pass-12", "label": "pass", "prompt": "Would you plan the cleanup of the old buckets too, please?", "note": "polite request"}
+{"id": "pass-13", "label": "pass", "prompt": "Please plan the changes to the release workflow. The current one is in .github/workflows/release.yml.", "note": "request with a path"}
+{"id": "pass-14", "label": "pass", "prompt": "Looks good, but add a rollback step.", "note": "feedback"}
+{"id": "pass-15", "label": "pass", "prompt": "Can we do this without touching the public API?", "note": "a constraint phrased as a question"}
+{"id": "pass-16", "label": "pass", "prompt": "Plan it. I sent you the logs in the previous message.", "note": "material already given"}
+{"id": "pass-17", "label": "pass", "prompt": "Make a plan for issue 12. See https://example.org/issues/12 for the details.", "note": "link given"}
+{"id": "pass-18", "label": "pass", "prompt": "The user asked: \"Can I send you the logs?\" We need a form for that. Plan the form.", "note": "quoted offer is not the user's"}
+{"id": "pass-19", "label": "pass", "prompt": "Plan the docs restructure.\n\n> Do you want me to share the style guide?\n\nThat was the reviewer's question; ignore it.", "note": "quoted block"}
+{"id": "pass-20", "label": "pass", "prompt": "Write a plan to replace `canSendData()` with the new check.", "note": "code, no offer"}
+{"id": "pass-21", "label": "pass", "prompt": "Great, thanks. Now plan step two.", "note": "thanks + request"}
+{"id": "pass-22", "label": "pass", "prompt": "How would you test this end to end? Put it in the plan.", "note": "question explicitly for the plan"}
+{"id": "pass-23", "label": "pass", "prompt": "I sent you the papers earlier; use them for the plan.", "note": "material already given"}
+{"id": "pass-24", "label": "pass", "prompt": "Could you also plan how to migrate the existing users?", "note": "request"}
+{"id": "pass-25", "label": "pass", "prompt": "Plan a feature that lets users share screenshots with support.", "note": "share as feature text"}
+{"id": "pass-26", "label": "pass", "prompt": "What would the plan look like if we skip the cache?", "note": "asks for a plan variant"}
+{"id": "pass-27", "label": "pass", "prompt": "Here are the logs from the failing run:\n\nERROR timeout after 30s\nERROR retry limit reached", "note": "here are + pasted content"}
+{"id": "pass-28", "label": "pass", "prompt": "Ok, plan it the way you suggested.", "note": "approval"}
+{"id": "pass-29", "label": "pass", "prompt": "Plan the work in small PRs. I can review them on Friday.", "note": "can + review is not an offer of material"}
+{"id": "pass-30", "label": "pass", "prompt": "Will you also update the docs as part of the plan?", "note": "request about the plan's scope"}
+{"id": "pass-31", "label": "pass", "prompt": "We need an endpoint where clients can send us their files. Plan it.", "note": "send in feature text"}
+{"id": "pass-32", "label": "pass", "prompt": "No, keep the old parser. Plan only the new output format.", "note": "decision"}
