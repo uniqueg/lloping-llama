@@ -561,6 +561,8 @@ def parse_text(text: str, source: SpecSource, today: datetime.date) -> Spec:
         raw = yaml.safe_load(text)
     except yaml.YAMLError as error:
         raise SpecError([f"{source.label}: invalid YAML: {error}"]) from error
+    except ValueError as error:  # e.g. an impossible unquoted date (2026-02-30)
+        raise SpecError([f"{source.label}: invalid value: {error}"]) from error
     return parse(raw, source, today)
 
 

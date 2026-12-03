@@ -55,7 +55,7 @@
       }
     ]
   },
-  "repos/example-org/old-lib/pulls?state=all&sort=created&direction=desc&per_page=100": {
+  "repos/example-org/old-lib/pulls?state=all&sort=updated&direction=desc&per_page=100": {
     "json": [
       {
         "number": 12,
@@ -63,7 +63,9 @@
         "user": {
           "login": "dependabot[bot]",
           "type": "Bot"
-        }
+        },
+        "updated_at": "2026-11-02T06:00:00Z",
+        "merged_at": null
       },
       {
         "number": 11,
@@ -71,7 +73,9 @@
         "user": {
           "login": "alice",
           "type": "User"
-        }
+        },
+        "updated_at": "2026-03-10T09:00:00Z",
+        "merged_at": null
       }
     ]
   },

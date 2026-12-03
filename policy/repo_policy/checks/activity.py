@@ -120,28 +120,28 @@ def _pages(
     return items, True
 
 
-def _incomplete(read: int, noun: str, day: str) -> NotChecked:
-    """Return the error for a capped list without activity by people.
+def _since(pull: dict[str, Any], day: str) -> bool:
+    """Return whether a pull request was opened or merged from a day on.
 
     Args:
-        read: How many items were read.
-        noun: What was read (plural).
-        day: The cutoff day.
+        pull: The pull request object.
+        day: The cutoff day (ISO).
 
     Returns:
-        The error: the result would otherwise be a false ``ok``.
+        Whether ``created_at`` or ``merged_at`` is on or after the day.
     """
-    return NotChecked(f"the {read} newest {noun} since {day} are all by bots; older ones not read")
+    return pull["created_at"][:10] >= day or (pull.get("merged_at") or "")[:10] >= day
 
 
 def dormant_activity(ctx: Context, cutoff: datetime.date) -> list[str]:
     """Report commits and pull requests by people from a day on.
 
-    Reads the commits of the default branch since the cutoff and the newest
-    pull requests (any state) back to the cutoff, at most :data:`MAX_PAGES`
-    pages each. Merge commits don't count: the commits they bring in are
-    checked on their own (a person merging a bot's pull request isn't
-    activity of its own).
+    Reads the commits of the default branch since the cutoff and the most
+    recently updated pull requests (any state) back to the cutoff, at most
+    :data:`MAX_PAGES` pages each. A pull request counts when it was opened or
+    merged from the cutoff on. Merge commits don't count: their pull request
+    does, unless a bot opened it (a person merging a bot's security update
+    isn't activity of its own).
 
     Args:
         ctx: The repository context.
@@ -153,10 +153,12 @@ def dormant_activity(ctx: Context, cutoff: datetime.date) -> list[str]:
     Raises:
         GhError: If a request fails (an empty repository's HTTP 409 for
             commits means no commits).
-        NotChecked: If the cap was reached with activity by bots only.
+        NotChecked: If nothing by people was found but a list reached the
+            cap with activity by bots only.
     """
     day = cutoff.isoformat()
     found: list[str] = []
+    incomplete: list[str] = []
     try:
         commits, capped = _pages(
             ctx, f"repos/{ctx.full_name}/commits?since={day}T00:00:00Z&per_page={PAGE}"
@@ -178,21 +180,26 @@ def dormant_activity(ctx: Context, cutoff: datetime.date) -> list[str]:
             f"(latest {latest['sha'][:7]} on {latest['commit']['committer']['date'][:10]})"
         )
     elif capped:
-        raise _incomplete(len(commits), "commits", day)
+        incomplete.append(f"{len(commits)} newest commits")
     pulls, capped = _pages(
         ctx,
-        f"repos/{ctx.full_name}/pulls?state=all&sort=created&direction=desc&per_page={PAGE}",
-        lambda page: page[-1]["created_at"][:10] < day,
+        f"repos/{ctx.full_name}/pulls?state=all&sort=updated&direction=desc&per_page={PAGE}",
+        lambda page: page[-1]["updated_at"][:10] < day,
     )
-    recent = [pull for pull in pulls if pull["created_at"][:10] >= day]
+    recent = [pull for pull in pulls if _since(pull, day)]
     human = [pull for pull in recent if not _is_bot(pull.get("user"))]
     if human:
         numbers = [f"#{pull['number']}" for pull in human[:LISTED]]
         if len(human) > LISTED:
             numbers.append("…")
         found.append(
-            f"{_count(human, capped, 'pull request')} opened since {day}: " + ", ".join(numbers)
+            f"{_count(human, capped, 'pull request')} opened or merged since {day}: "
+            + ", ".join(numbers)
         )
     elif capped:
-        raise _incomplete(len(recent), "pull requests", day)
+        incomplete.append(f"{len(pulls)} most recently updated pull requests")
+    if incomplete and not found:
+        raise NotChecked(
+            f"the {' and the '.join(incomplete)} since {day} are all by bots; older ones not read"
+        )
     return found

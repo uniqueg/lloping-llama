@@ -380,7 +380,7 @@ def _dormant_routes(runner: FakeRunner, commits: list[dict[str, Any]]) -> None:
         commits: The commits after the cutoff.
     """
     runner.json(f"repos/{ORG}/alpha/commits?since=2026-06-02T00:00:00Z&per_page=100", commits)
-    runner.json(f"repos/{ORG}/alpha/pulls?state=all&sort=created&direction=desc&per_page=100", [])
+    runner.json(f"repos/{ORG}/alpha/pulls?state=all&sort=updated&direction=desc&per_page=100", [])
 
 
 def test_dormant_activity(gh: Gh, runner: FakeRunner) -> None:
@@ -442,6 +442,7 @@ def test_dormant_bots_only_not_checked(gh: Gh, runner: FakeRunner) -> None:
     runner.json(DORMANT_COMMITS, [bot] * 100)
     for number in range(2, 6):
         runner.json(f"{DORMANT_COMMITS}&page={number}", [bot] * 100)
+    runner.json(f"repos/{ORG}/alpha/pulls?state=all&sort=updated&direction=desc&per_page=100", [])
     [result] = Engine(spec, gh, TODAY).run(["alpha"]).results
     assert result.status == "not-checked"
     assert result.details[0].startswith("the 500 newest commits since 2026-09-02 are all by bots")

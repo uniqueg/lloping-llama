@@ -15,7 +15,7 @@ from repo_policy.spec import RepoEntry
 
 CUTOFF = datetime.date(2026, 6, 2)
 COMMITS = f"repos/{ORG}/alpha/commits?since=2026-06-02T00:00:00Z&per_page=100"
-PULLS = f"repos/{ORG}/alpha/pulls?state=all&sort=created&direction=desc&per_page=100"
+PULLS = f"repos/{ORG}/alpha/pulls?state=all&sort=updated&direction=desc&per_page=100"
 
 
 def _commit(sha: str, date: str, login: str | None = "alice", kind: str = "User") -> dict[str, Any]:
@@ -38,7 +38,13 @@ def _commit(sha: str, date: str, login: str | None = "alice", kind: str = "User"
     }
 
 
-def _pull(number: int, created: str, login: str = "alice", kind: str = "User") -> dict[str, Any]:
+def _pull(
+    number: int,
+    created: str,
+    login: str = "alice",
+    kind: str = "User",
+    merged: str | None = None,
+) -> dict[str, Any]:
     """Return a pull request object of the pulls API.
 
     Args:
@@ -46,11 +52,18 @@ def _pull(number: int, created: str, login: str = "alice", kind: str = "User") -
         created: When it was opened (ISO timestamp).
         login: Who opened it.
         kind: The account type (``User`` or ``Bot``).
+        merged: When it was merged, if it was; also its last update.
 
     Returns:
         The pull request object.
     """
-    return {"number": number, "created_at": created, "user": {"login": login, "type": kind}}
+    return {
+        "number": number,
+        "created_at": created,
+        "updated_at": merged or created,
+        "merged_at": merged,
+        "user": {"login": login, "type": kind},
+    }
 
 
 def test_cutoff() -> None:
@@ -98,7 +111,7 @@ def test_human_activity_is_reported(gh: Gh, runner: FakeRunner) -> None:
     )
     assert dormant_activity(ctx, CUTOFF) == [
         "2 commits on the default branch since 2026-06-02 (latest aaaaaaa on 2026-11-19)",
-        "2 pull requests opened since 2026-06-02: #7, #6",
+        "2 pull requests opened or merged since 2026-06-02: #7, #6",
     ]
 
 
@@ -155,7 +168,9 @@ def test_pages_are_read_up_to_the_cap(gh: Gh, runner: FakeRunner) -> None:
         )
     details = dormant_activity(ctx, CUTOFF)
     assert details[0].startswith("500 or more commits on the default branch since 2026-06-02")
-    assert details[1].startswith("500 or more pull requests opened since 2026-06-02: #900, #899")
+    assert details[1].startswith(
+        "500 or more pull requests opened or merged since 2026-06-02: #900, #899"
+    )
     assert details[1].endswith("#891, …")
     assert len(runner.calls) == 2 * MAX_PAGES
 
@@ -169,7 +184,7 @@ def test_short_page_or_cutoff_ends_reading(gh: Gh, runner: FakeRunner) -> None:
     runner.json(PULLS, [*pulls, _pull(101, "2026-05-01T10:00:00Z")])
     details = dormant_activity(ctx, CUTOFF)
     assert details[0].startswith("150 commits on the default branch")
-    assert details[1].startswith("99 pull requests opened since 2026-06-02")
+    assert details[1].startswith("99 pull requests opened or merged since 2026-06-02")
     assert len(runner.calls) == 3
 
 
@@ -178,14 +193,43 @@ def test_bots_up_to_the_cap_are_not_checked(gh: Gh, runner: FakeRunner) -> None:
     ctx, _ = make_ctx(gh, {"type": "file", "path": "x"})
     for number in range(1, MAX_PAGES + 1):
         runner.json(_page(COMMITS, number), _bot_commits(PAGE))
+    runner.json(PULLS, [])
     with pytest.raises(NotChecked, match="the 500 newest commits since 2026-06-02 are all by bots"):
         dormant_activity(ctx, CUTOFF)
     runner.json(COMMITS, [])
     bots = [_pull(n, "2026-11-19T10:00:00Z", login="dependabot[bot]") for n in range(PAGE)]
     for number in range(1, MAX_PAGES + 1):
         runner.json(_page(PULLS, number), bots)
-    with pytest.raises(NotChecked, match="the 500 newest pull requests since 2026-06-02"):
+    with pytest.raises(
+        NotChecked, match="the 500 most recently updated pull requests since 2026-06-02"
+    ):
         dormant_activity(ctx, CUTOFF)
+
+
+def test_old_pull_requests_merged_later(gh: Gh, runner: FakeRunner) -> None:
+    """A person's old pull request merged after the cutoff counts; a bot's doesn't."""
+    ctx, _ = make_ctx(gh, {"type": "file", "path": "x"})
+    runner.json(COMMITS, [])
+    runner.json(
+        PULLS,
+        [
+            _pull(4, "2025-03-01T10:00:00Z", merged="2026-11-20T10:00:00Z"),
+            _pull(
+                3, "2025-02-01T10:00:00Z", login="dependabot[bot]", merged="2026-11-19T10:00:00Z"
+            ),
+            _pull(2, "2025-01-01T10:00:00Z", merged="2025-01-02T10:00:00Z"),
+        ],
+    )
+    assert dormant_activity(ctx, CUTOFF) == ["1 pull request opened or merged since 2026-06-02: #4"]
+
+
+def test_capped_bot_commits_with_human_pull(gh: Gh, runner: FakeRunner) -> None:
+    """A person's pull request is reported even when bot commits fill every page."""
+    ctx, _ = make_ctx(gh, {"type": "file", "path": "x"})
+    for number in range(1, MAX_PAGES + 1):
+        runner.json(_page(COMMITS, number), _bot_commits(PAGE))
+    runner.json(PULLS, [_pull(4, "2026-11-19T10:00:00Z")])
+    assert dormant_activity(ctx, CUTOFF) == ["1 pull request opened or merged since 2026-06-02: #4"]
 
 
 def test_merge_commits_do_not_count(gh: Gh, runner: FakeRunner) -> None:
@@ -207,7 +251,7 @@ def test_one_each(gh: Gh, runner: FakeRunner) -> None:
     runner.json(PULLS, [_pull(4, "2026-11-19T10:00:00Z")])
     assert dormant_activity(ctx, CUTOFF) == [
         "1 commit on the default branch since 2026-06-02 (latest aaaaaaa on 2026-11-19)",
-        "1 pull request opened since 2026-06-02: #4",
+        "1 pull request opened or merged since 2026-06-02: #4",
     ]
 
 
