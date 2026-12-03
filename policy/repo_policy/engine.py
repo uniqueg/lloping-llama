@@ -293,7 +293,8 @@ class Engine:
                 checks read it instead of the API.
             changed: Only check items whose ``paths`` match one of these
                 files (the soft gate on PRs); ``None`` for all items.
-            items: Only check the items with these IDs; ``None`` for all.
+            items: Only check the spec items with these IDs; ``None`` for
+                all. The built-in items (classify, archived) aren't filtered.
             public_repos_only: Check nothing of a repository that isn't
                 public (it is only listed in ``private_repos``).
 
