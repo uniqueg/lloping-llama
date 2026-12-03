@@ -65,15 +65,17 @@ generic rules. It denies:
   letter), `DELETE`, `collaborators`, `secrets`, `hooks`, `environments`, `force`,
   `visibility`, `archived`, `/keys`, `_keys`, `--input`, `query=@` (GraphQL from a file),
   `$(` or a backtick, or `=@` file paths in home folders, `/etc`, `/root`, `/proc`, `~`,
-  `$…`, relative paths starting with `.`, or `.env` files (`=@/tmp/…` and plain relative paths
-  stay open); `gh` body files (`--body-file`, `-F`) from the same folders;
-- force-pushes (`--force` and its abbreviations, `-f` alone or bundled, `+refspec`, also
-  quoted, `--mirror` and its abbreviations), also behind `git -C <dir>`;
+  `$HOME`, relative paths starting with `.`, or `.env` files (`=@/tmp/…`, `=@$TMPDIR/…` and plain
+  relative paths stay open); `gh` body files (`--body-file`, `-F`) from the same folders;
+- force-pushes (`--force` and its abbreviations, `-f` alone or in common bundles such as
+  `-uf` and `-vf`, `+refspec`, also quoted, `--mirror` and its abbreviations) and remote branch
+  deletions (`--delete`, `-d`), also behind `git -C <dir>`;
 - git options that make git run a program (`-c`, `--config`, `--exec-path`, `--upload-pack`,
   `--receive-pack`, `--template`, `--separate-git-dir`, `sshCommand`), git config writes to
   the global, system or another file, git config keys that run programs (`core.hooksPath`,
   `core.fsmonitor`, aliases, pagers, editors, `diff.external`, `textconv`, filters, credential
-  helpers, `askPass`, `gpg.program`), and `GIT_SSH_COMMAND` and `GIT_CONFIG_*` variables;
+  helpers, `askPass`, `gpg.program`), and setting `GIT_SSH_COMMAND`, `GIT_SSH`, `GIT_ASKPASS`,
+  `GIT_EXTERNAL_DIFF`, `GIT_PROXY_COMMAND` and `GIT_CONFIG_*` with `export` or `env`;
 - reading your secret files: SSH and GPG keys; gh, glab, AWS, Kubernetes and Docker
   credentials; `.netrc`, `.git-credentials`, Claude Code's `~/.claude/.credentials.json`; and
   `.env` and `.env.*` files anywhere, `.env.example` included. Claude Code applies a `Read`
@@ -86,7 +88,8 @@ It asks and allows:
   and output styles in any `.claude/` folder (`~/.claude/` included), and `.git/hooks/` and
   `.git/config`; git clone options and subcommands that run programs (`-c`, `-u` and their
   bundles, `--upload-pack`, `--config`, `--template`, `--reference`, `--recurse-submodules`,
-  `--separate-git-dir`, `--bundle-uri`, `ext::` URLs, `rebase --exec`/`-x`, `bisect run`,
+  `--separate-git-dir`, `--bundle-uri`, `ext::` URLs, the same options after
+  `gh repo clone … --`, `rebase --exec`/`-x`, `bisect run`,
   `difftool`, `mergetool`, `filter-branch`, `submodule foreach`). Memory and plan files, and
   ordinary project files, don't ask.
 - `allow`: read-only `gh` commands (`issue view/list`, `pr view/list/diff/checks`,
@@ -95,8 +98,10 @@ It asks and allows:
 Merge the three lists into your own `permissions` (deny wins over ask, ask over allow), and set
 the permission mode yourself. Adjust these before you copy:
 
-- If you use another config directory (`CLAUDE_CONFIG_DIR`), add its credentials file to the
-  `Read` denies.
+- If you use another config directory (`CLAUDE_CONFIG_DIR`, e.g. `~/.claude-work`), add its
+  `.credentials.json` to the `Read` denies, and its `settings.json`, `settings.local.json`,
+  `.claude.json`, `agents/**`, `hooks/**`, `skills/**`, `commands/**`, `rules/**` and
+  `output-styles/**` to the `Edit` asks: the asks match folders named `.claude` only.
 - Add the paths of your own secret files (e.g. a notification token) to the `Read` denies, and
   your agent setup's folders (e.g. a clone of your overlay) to the `Edit` asks.
 
@@ -107,6 +112,12 @@ Know the trade-offs and limits:
   `gh api …/replies -f body='no longer deletes it'` are denied. Pass messages and bodies as files
   (`git commit -F <file>`, `--body-file /tmp/…`, `-F body=@/tmp/…`) and read pull request state
   with `gh pr view --json`.
+- `-c` followed later by any `=` reads as git's config option, so combined diffs with other
+  options (`git log -c --format=%H`, also `diff` and `show`) are denied: use `--cc`.
+- Not covered: deleting a remote branch with an empty source (`git push origin :main`; a rule
+  ending in a space and `:*` would be read as the wildcard suffix), and variables set in front of a command
+  (`GIT_SSH_COMMAND=… git fetch`), because Claude Code matches deny rules after the leading
+  assignments.
 - Bash rules match the command text Claude writes, not the program: `sh -c 'git push -f'`,
   `/usr/bin/gh auth token` or a script get past them, and Claude Code may strip leading variable
   assignments before matching. `Read` and `Edit` rules cover Claude's file tools and the file
