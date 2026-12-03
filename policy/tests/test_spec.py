@@ -60,7 +60,7 @@ def test_minimal_spec_defaults() -> None:
     """Optional fields get defaults."""
     spec = make_spec(spec_data(repos={"alpha": {"status": "testbed"}}))
     entry = spec.repos["alpha"]
-    assert (entry.kinds, entry.vars, entry.exceptions) == ((), {}, {})
+    assert (entry.kinds, entry.vars, entry.exceptions, entry.since) == ((), {}, {}, None)
     item = spec.items[0]
     assert (item.why, item.kinds, item.dormant, item.paths) == (None, (), False, ())
 
@@ -175,6 +175,18 @@ def test_exception_terms_and_warnings() -> None:
         "repos.alpha.confirmations.x.item: expires on 2026-12-31",
     )
     assert spec.repos["alpha"].confirmations["x.item"].by == "alice"
+
+
+def test_since() -> None:
+    """``since`` is a date of the past (or today); a future date is an error."""
+    repos = {"alpha": {"status": "dormant", "since": datetime.date(2026, 6, 1)}}
+    spec = make_spec(spec_data(repos=repos))
+    assert spec.repos["alpha"].since == datetime.date(2026, 6, 1)
+    repos = {"alpha": {"status": "dormant", "since": str(TODAY)}}
+    assert make_spec(spec_data(repos=repos)).repos["alpha"].since == TODAY
+    repos = {"alpha": {"status": "dormant", "since": "2026-12-02"}}
+    assert _problems(spec_data(repos=repos)) == ["repos.alpha.since: 2026-12-02 is in the future"]
+    assert _problems(spec_data(repos={"alpha": {"status": "dormant", "since": "soon"}}))
 
 
 def test_credentials_are_refused() -> None:

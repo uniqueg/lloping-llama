@@ -38,6 +38,9 @@ repos:
         expires: 2027-03-31
   old-lib:
     status: dormant
+    # Dormant since: a commit or PR by a person after this date is a
+    # "revive?" finding (built-in item lifecycle.dormant)
+    since: 2026-06-01
     kinds: [image]
   legacy:
     status: archived

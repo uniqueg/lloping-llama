@@ -105,6 +105,8 @@ class RepoEntry:
         vars: Values for URL templates.
         exceptions: Its exceptions, by item ID.
         confirmations: Its confirmations, by item ID.
+        since: When it got its status, if recorded; for a dormant
+            repository, activity after this day is a "revive?" finding.
     """
 
     name: str
@@ -113,6 +115,7 @@ class RepoEntry:
     vars: dict[str, str] = field(default_factory=dict)
     exceptions: dict[str, PolicyException] = field(default_factory=dict)
     confirmations: dict[str, Confirmation] = field(default_factory=dict)
+    since: datetime.date | None = None
 
 
 @dataclass(frozen=True)
@@ -421,6 +424,8 @@ def _semantic(data: dict[str, Any], today: datetime.date) -> tuple[list[str], li
         names.add(name.lower())
         if repo["status"] not in statuses:
             errors.append(f"{where}.status: not one of {statuses}")
+        if "since" in repo and _date(repo["since"]) > today:
+            errors.append(f"{where}.since: {repo['since']} is in the future")
         unknown = sorted(set(repo.get("kinds") or []) - kinds)
         if unknown:
             errors.append(f"{where}.kinds: unknown kinds {unknown}")
@@ -504,6 +509,7 @@ def parse(raw: Any, source: SpecSource, today: datetime.date) -> Spec:  # noqa: 
                 )
                 for entry in repo.get("confirmations") or []
             },
+            since=_date(repo["since"]) if "since" in repo else None,
         )
         for name, repo in data["repos"].items()
     }

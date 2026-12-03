@@ -36,6 +36,45 @@
       "web_commit_signoff_required": true
     }
   },
+  "repos/example-org/old-lib/commits?since=2026-06-02T00:00:00Z&per_page=100": {
+    "json": [
+      {
+        "sha": "0d1e0d1e0d1e0d1e0d1e0d1e0d1e0d1e0d1e0d1e",
+        "commit": {
+          "author": {
+            "name": "dependabot[bot]"
+          },
+          "committer": {
+            "date": "2026-11-03T06:00:00Z"
+          }
+        },
+        "author": {
+          "login": "dependabot[bot]",
+          "type": "Bot"
+        }
+      }
+    ]
+  },
+  "repos/example-org/old-lib/pulls?state=all&sort=created&direction=desc&per_page=100": {
+    "json": [
+      {
+        "number": 12,
+        "created_at": "2026-11-02T06:00:00Z",
+        "user": {
+          "login": "dependabot[bot]",
+          "type": "Bot"
+        }
+      },
+      {
+        "number": 11,
+        "created_at": "2026-03-10T09:00:00Z",
+        "user": {
+          "login": "alice",
+          "type": "User"
+        }
+      }
+    ]
+  },
   "repos/example-org/old-lib/git/trees/main?recursive=1": {
     "json": {
       "sha": "abc",
