@@ -174,8 +174,7 @@ gh api         repos/<owner>/<repo>/... in the endpoint; {owner}/{repo} as for g
 ```
 
 `git -C <dir>`, `-c`, `--git-dir` and `--work-tree` are honoured, and so is `cd <dir>` earlier in
-the same command (not out of a subshell); after `popd` the directory counts as unknown until a
-`cd` to an absolute path. A leading
+the same command (not out of a subshell); after `popd` the directory counts as unknown. A leading
 `~` expands where the shell expands it: in the separate value of `-C`, `--git-dir` and
 `--work-tree` (`git -C ~/clone push`), in `cd`, at the start of an assignment value
 (`d=~/clone; git -C $d push`) and in a `for` list, but not after `=` in an option
@@ -199,8 +198,8 @@ loop asks. A command line whose loops together add more than 256 commands asks. 
 its variable counts as unknown, because a `break` may end the loop early. If the loop body changes
 the directory (`cd`, `pushd`, `popd`), the directory counts as unknown at the start of each value
 and after the loop, because `break`, `continue`, a condition or a pipeline may skip the change or
-keep it in a subshell: `cd ~/$d` or `git -C ~/$d` in the body still resolve, a relative `cd $d`
-asks. A remote added with
+keep it in a subshell, so a push after such a `cd` asks; use `git -C ~/$d push` in loops instead.
+A remote added with
 `git remote add` (or changed with `set-url`) earlier in the same command counts next to the URLs
 git reports, e.g. in a repository the command creates. A `git config` that writes `remote.*` or
 `url.*` keys before a push makes the push ask, and so does a git alias set earlier in the same

@@ -1159,7 +1159,6 @@ def test_tilde_in_assignments(
         "for r in you/tool example-org/x\ndo\n  gh pr merge 1 --repo $r\ndone",
         "for o in you example-org; do for r in a b; do gh pr merge 1 --repo $o/$r; done; done",
         "for d in ~/mine; do git -C $d push; done",
-        "for d in mine; do cd ~/$d && git push; cd ..; done",
         "for r in you/tool; do gh pr merge 1 --repo $r; done; git status",
     ],
 )
@@ -1264,28 +1263,18 @@ def test_assignment_after_a_block_in_a_loop_is_unsure(
         "for d in ~/mine; do cd $d; done & git push origin x",
         "cd ~/up; for d in ~/mine; do false || continue; cd $d; done; git push origin x",
         "for d in mine; do cd $d && git push origin x; cd ..; done",
+        "for d in mine; do cd ~/$d && git push origin x; done",
     ],
 )
 def test_directory_changes_in_loops_are_unsure(
     make_repo: Callable[..., Path], profiles_list: Path, tmp_path: Path, command: str
 ) -> None:
-    """A cd in a loop body may be skipped or stay in a subshell, so relative paths ask."""
+    """A cd in a loop body may be skipped or stay in a subshell, so the directory is unknown."""
     make_repo("home/mine", origin="git@github.com:you/tool.git")
     up = make_repo("home/up", origin="git@github.com:upstream-org/tool.git")
     result = run(command, up.parent, profiles_list)
     assert result is not None, command
     assert result[0] == "ask", command
-
-
-def test_cd_to_an_absolute_path_from_an_unknown_directory(
-    make_repo: Callable[..., Path], profiles_list: Path, tmp_path: Path
-) -> None:
-    """After the directory became unknown, cd to an absolute path makes it known again."""
-    make_repo("home/mine", origin="git@github.com:you/tool.git")
-    assert run("cd -; cd ~/mine; git push", tmp_path, profiles_list) is None
-    result = run("cd -; cd mine; git push", tmp_path, profiles_list)
-    assert result is not None
-    assert result[0] == "ask"
 
 
 def test_loop_budget_covers_the_whole_command(tmp_path: Path, profiles_list: Path) -> None:

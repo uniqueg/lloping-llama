@@ -2400,12 +2400,9 @@ def change_dir(cwd: Path | None, args: Sequence[str]) -> Path | None:
     if not args:
         return Path.home()
     target = args[0]
-    if target == "-" or "$" in target:
+    if target == "-" or "$" in target or cwd is None:
         return None
-    path = Path(target).expanduser()
-    if cwd is None and not path.is_absolute():
-        return None
-    return (path if cwd is None else cwd / path).resolve()
+    return (cwd / Path(target).expanduser()).resolve()
 
 
 def shell_script(args: Sequence[str]) -> str | None:
