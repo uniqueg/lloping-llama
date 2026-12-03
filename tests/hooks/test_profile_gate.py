@@ -302,6 +302,20 @@ def test_cd_is_followed(make_repo: Callable[..., Path], profiles_list: Path) -> 
         "false && { true; cd ../mine; }; git push",
         "false && { { cd ../mine; }; }; git push",
         "{ false && cd ../mine; }; git push",
+        "cd ../mine |& cat; git push",
+        "if false; then :; fi && cd ../mine; git push",
+        "false && # note\ncd ../mine; git push",
+        "false || #\ncd ../mine\ngit push",
+        "f() { cd ../mine; }; git push",
+        "f () { cd ../mine; }\ngit push",
+        "f()\n{\ncd ../mine\n}\ngit push",
+        "function f {\ncd ../mine\n}\ngit push",
+        "function f\n{\ncd ../mine\n}\ngit push",
+        "time if false; then cd ../mine; fi; git push",
+        "time -p if false; then cd ../mine; fi; git push",
+        "fish -c 'false; and cd ../mine; git push'",
+        "fish -c 'true; or cd ../mine; git push'",
+        "fish -c 'false; and begin; cd ../mine; end; git push'",
     ],
 )
 def test_conditional_cd_makes_the_directory_unknown(
@@ -327,6 +341,9 @@ def test_conditional_cd_makes_the_directory_unknown(
         "true && (cd ../up); cd ../mine; git push",
         "sleep 1 & cd ../mine; git push",
         "if true; then :; fi; cd ../mine; git push",
+        "cd ../mine || exit 1; git push",
+        "# note\ncd ../mine; git push",
+        "time cd ../mine; git push",
     ],
 )
 def test_unconditional_cd_is_followed(
@@ -336,6 +353,27 @@ def test_unconditional_cd_is_followed(
     make_repo("mine", origin="git@github.com:you/tool.git")
     up = make_repo("up", origin="git@github.com:upstream-org/tool.git")
     assert run(command, up, profiles_list) is None, command
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "{ cd ../mine; } | cat; git push",
+        "{ cd ../mine; } 2>&1 | cat; git push",
+        "{ cd ../mine\n} & git push",
+        "{ cd ../mine; } |& cat; git push",
+        "if true; then cd ../mine; fi | cat; git push",
+    ],
+)
+def test_cd_in_a_piped_group_stays_in_it(
+    make_repo: Callable[..., Path], profiles_list: Path, command: str
+) -> None:
+    """A cd in a { } group or block in a pipeline runs in a subshell and doesn't leak out."""
+    make_repo("mine", origin="git@github.com:you/tool.git")
+    up = make_repo("up", origin="git@github.com:upstream-org/tool.git")
+    result = run(command, up, profiles_list)
+    assert result is not None, command
+    assert result[0] == "deny", command
 
 
 def test_cd_unknown_asks(
@@ -1142,6 +1180,7 @@ def test_variables_resolve(make_repo: Callable[..., Path], profiles_list: Path) 
         "false && export r=you/tool; gh pr merge 1 --repo $r",
         "false &&\nr=you/tool; gh pr merge 1 --repo $r",
         "false ||\n\nr=you/tool; gh pr merge 1 --repo $r",
+        "false && # x\nr=you/tool; gh pr merge 1 --repo $r",
     ],
 )
 def test_unknown_variables_ask(
