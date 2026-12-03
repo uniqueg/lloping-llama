@@ -5,6 +5,7 @@ from __future__ import annotations
 import datetime
 import json
 from pathlib import Path
+from typing import Any
 
 import pytest
 from conftest import (
@@ -87,7 +88,7 @@ def test_sample_org(recorded: FakeRunner, gh: Gh, sample: Spec) -> None:
     assert statuses["ui"]["branching.model"] == "excepted"
     assert statuses["ui"]["secrets.release"] == "not-checked"
     assert [s for s in statuses["ui"].values()].count("gap") == 6
-    assert statuses["old-lib"] == {"security.dockerignore": "ok"}
+    assert statuses["old-lib"] == {"lifecycle.dormant": "ok", "security.dockerignore": "ok"}
     assert statuses["legacy"] == {"lifecycle.archived": "ok"}
     assert statuses["newthing"] == {
         "lifecycle.classify": "gap",
@@ -369,3 +370,95 @@ def test_run_items_and_public_repos_only(gh: Gh, runner: FakeRunner) -> None:
     assert [(r.repo, r.item) for r in run.results] == [("alpha", "b")]
     assert run.private_repos == {"secret"}
     assert not [call for call in runner.calls if "secret/contents" in call[-1]]
+
+
+def _dormant_routes(runner: FakeRunner, commits: list[dict[str, Any]]) -> None:
+    """Answer the activity requests of a dormant ``alpha`` (cutoff 2026-06-02).
+
+    Args:
+        runner: The fake runner.
+        commits: The commits after the cutoff.
+    """
+    runner.json(f"repos/{ORG}/alpha/commits?since=2026-06-02T00:00:00Z&per_page=100", commits)
+    runner.json(f"repos/{ORG}/alpha/pulls?state=all&sort=updated&direction=desc&per_page=100", [])
+
+
+def test_dormant_activity(gh: Gh, runner: FakeRunner) -> None:
+    """New activity on a dormant repository is a revive? gap; none is ok."""
+    repos = {"alpha": {"status": "dormant", "since": "2026-06-01"}}
+    spec = make_spec(spec_data(repos=repos, items=[]))
+    commit = {
+        "sha": "a" * 40,
+        "commit": {"author": {"name": "Alice"}, "committer": {"date": "2026-11-19T10:00:00Z"}},
+        "author": {"login": "alice", "type": "User"},
+    }
+    _dormant_routes(runner, [commit])
+    [result] = Engine(spec, gh, TODAY).run(["alpha"]).results
+    assert (result.item, result.status, result.release_blocking) == (
+        "lifecycle.dormant",
+        "gap",
+        False,
+    )
+    assert result.details == [
+        "1 commit on the default branch since 2026-06-02 (latest aaaaaaa on 2026-11-19)"
+    ]
+    assert result.fix["class"] == "maintainer"
+    _dormant_routes(runner, [])
+    [result] = Engine(spec, gh, TODAY).run(["alpha"]).results
+    assert (result.status, result.details) == ("ok", [])
+
+
+DORMANT_COMMITS = f"repos/{ORG}/alpha/commits?since=2026-09-02T00:00:00Z&per_page=100"
+
+
+@pytest.mark.parametrize(
+    ("commits", "detail"),
+    [
+        (None, f"request failed: {DORMANT_COMMITS}: gh: Server Error (HTTP 500)"),
+        ([{}], "unexpected data: KeyError: 'commit'"),
+    ],
+)
+def test_dormant_not_checked(
+    gh: Gh, runner: FakeRunner, commits: list[dict[str, Any]] | None, detail: str
+) -> None:
+    """Failed reads and odd data make the dormant item not checked, not a crash."""
+    spec = make_spec(spec_data(repos={"alpha": {"status": "dormant"}}, items=[]))
+    if commits is None:
+        runner.error(DORMANT_COMMITS, "gh: Server Error (HTTP 500)")
+    else:
+        runner.json(DORMANT_COMMITS, commits)
+    [result] = Engine(spec, gh, TODAY).run(["alpha"]).results
+    assert (result.status, result.details) == ("not-checked", [detail])
+
+
+def test_dormant_bots_only_not_checked(gh: Gh, runner: FakeRunner) -> None:
+    """Bot activity up to the read cap is reported as not checked."""
+    spec = make_spec(spec_data(repos={"alpha": {"status": "dormant"}}, items=[]))
+    bot = {
+        "sha": "b" * 40,
+        "commit": {"author": {"name": "x"}, "committer": {"date": "2026-11-19T10:00:00Z"}},
+        "author": {"login": "dependabot[bot]", "type": "Bot"},
+    }
+    runner.json(DORMANT_COMMITS, [bot] * 100)
+    for number in range(2, 6):
+        runner.json(f"{DORMANT_COMMITS}&page={number}", [bot] * 100)
+    runner.json(f"repos/{ORG}/alpha/pulls?state=all&sort=updated&direction=desc&per_page=100", [])
+    [result] = Engine(spec, gh, TODAY).run(["alpha"]).results
+    assert result.status == "not-checked"
+    assert result.details[0].startswith("the 500 newest commits since 2026-09-02 are all by bots")
+
+
+def test_dormant_tier_files(gh: Gh, runner: FakeRunner) -> None:
+    """At tier files the dormant item isn't checked."""
+    spec = make_spec(spec_data(repos={"alpha": {"status": "dormant"}}, items=[]))
+    [result] = Engine(spec, gh, TODAY, tier="files").run(["alpha"]).results
+    assert (result.status, result.details) == ("not-checked", ["needs tier public"])
+    assert runner.calls == []
+
+
+def test_dormant_left_out(gh: Gh, runner: FakeRunner, tmp_path: Path) -> None:
+    """The release gate and changed files (the soft gate) leave the dormant item out."""
+    spec = make_spec(spec_data(repos={"alpha": {"status": "dormant"}}, items=[]))
+    assert Engine(spec, gh, TODAY, gate="release").run(["alpha"]).results == []
+    run = Engine(spec, gh, TODAY, tier="files").run(["alpha"], clone=tmp_path, changed=["x"])
+    assert run.results == []

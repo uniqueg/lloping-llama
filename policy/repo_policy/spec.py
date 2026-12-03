@@ -105,6 +105,8 @@ class RepoEntry:
         vars: Values for URL templates.
         exceptions: Its exceptions, by item ID.
         confirmations: Its confirmations, by item ID.
+        since: When it got its status, if recorded; for a dormant
+            repository, activity after this day is a "revive?" finding.
     """
 
     name: str
@@ -113,6 +115,7 @@ class RepoEntry:
     vars: dict[str, str] = field(default_factory=dict)
     exceptions: dict[str, PolicyException] = field(default_factory=dict)
     confirmations: dict[str, Confirmation] = field(default_factory=dict)
+    since: datetime.date | None = None
 
 
 @dataclass(frozen=True)
@@ -421,6 +424,8 @@ def _semantic(data: dict[str, Any], today: datetime.date) -> tuple[list[str], li
         names.add(name.lower())
         if repo["status"] not in statuses:
             errors.append(f"{where}.status: not one of {statuses}")
+        if "since" in repo and _date(repo["since"]) > today:
+            errors.append(f"{where}.since: {repo['since']} is in the future")
         unknown = sorted(set(repo.get("kinds") or []) - kinds)
         if unknown:
             errors.append(f"{where}.kinds: unknown kinds {unknown}")
@@ -469,7 +474,9 @@ def parse(raw: Any, source: SpecSource, today: datetime.date) -> Spec:  # noqa: 
         SpecError: If the spec is invalid.
     """
     data = _normalize_dates(raw)
-    validator = jsonschema.Draft202012Validator(schema())
+    validator = jsonschema.Draft202012Validator(
+        schema(), format_checker=jsonschema.Draft202012Validator.FORMAT_CHECKER
+    )
     problems = [
         f"{'.'.join(str(part) for part in error.absolute_path) or 'top level'}: {error.message}"
         for error in sorted(validator.iter_errors(data), key=lambda e: list(e.absolute_path))
@@ -504,6 +511,7 @@ def parse(raw: Any, source: SpecSource, today: datetime.date) -> Spec:  # noqa: 
                 )
                 for entry in repo.get("confirmations") or []
             },
+            since=_date(repo["since"]) if "since" in repo else None,
         )
         for name, repo in data["repos"].items()
     }
@@ -553,6 +561,8 @@ def parse_text(text: str, source: SpecSource, today: datetime.date) -> Spec:
         raw = yaml.safe_load(text)
     except yaml.YAMLError as error:
         raise SpecError([f"{source.label}: invalid YAML: {error}"]) from error
+    except ValueError as error:  # e.g. an impossible unquoted date (2026-02-30)
+        raise SpecError([f"{source.label}: invalid value: {error}"]) from error
     return parse(raw, source, today)
 
 

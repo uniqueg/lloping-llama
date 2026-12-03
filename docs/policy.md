@@ -99,22 +99,44 @@ The JSON Schema is `policy/repo_policy/schema/repo-policy.schema.json`; the samp
 - `version: 1` and `org` (the organization login).
 - `lifecycle`: cumulative statuses, lowest first, for example `[prototype, testbed, production]`.
   An item for `testbed` also applies to `production`. Two statuses are built in: `dormant` (only
-  items with `applies.dormant: true`, such as security items) and `archived` (only the check that
-  GitHub's archived flag is set).
+  items with `applies.dormant: true`, such as security items, plus the check for new activity) and
+  `archived` (only the check that GitHub's archived flag is set).
 - `kinds`: what repositories build (`python`, `image`, …), orthogonal to the status.
 - `repos`: per repository `status`, `kinds`, optional `vars` (values for URL templates of
-  `external` checks), `exceptions` and `confirmations`.
+  `external` checks), `exceptions`, `confirmations` and `since` (the date the repository got its
+  status, a real date not in the future; `lifecycle.dormant` uses it).
 - `items`: the requirements.
 
 ### Built-in items
 
-Two items exist in every run without being in the spec:
+Three items exist in every run without being in the spec:
 
 - `lifecycle.classify`: a repository that the organization has (or that `--repo` names) but the
   spec lacks. It is a release-blocking gap, and the repository is checked as the lowest lifecycle
   status until the spec classifies it.
 - `lifecycle.archived`: for a repository with status `archived`, GitHub's archived flag must be
   set. It is `not-checked` at tier `files` and left out with `--paths-from` (it covers no file).
+- `lifecycle.dormant`: for a repository with status `dormant`, a "revive?" finding when people
+  are active on it again: commits on the default branch, and pull requests (any state) opened or
+  merged, from the day after the repository's `since` date on (whole days, UTC; the `since` day
+  itself doesn't count), or within the last 90 days when the spec has no `since`. Bots (accounts
+  of type `Bot` or whose login ends in `[bot]`, such as Dependabot) don't count, because dormant
+  repositories still get security updates. Merge commits don't count either: the merged pull
+  request does, unless a bot opened it, so a person merging a security update isn't a finding. A
+  finding is a gap with fix class `maintainer`: give the repository a lifecycle level in the spec
+  (revive it), or keep it dormant and move `since` to the day of the decision. It isn't
+  release-blocking, so the release gate leaves it out; it is `not-checked` at tier `files` and
+  left out with `--paths-from`. The engine reads at most 5 pages of 100 commits and 100 pull
+  requests (most recently updated first) per dormant repository, so counts stop at "500 or more"
+  (also when there are exactly 500). If nothing by people was found and bots fill all pages of a
+  list, the item is `not-checked`, because people's activity could hide behind them.
+
+  ```yaml
+  repos:
+    old-lib:
+      status: dormant
+      since: 2026-06-01
+  ```
 
 Item fields:
 
