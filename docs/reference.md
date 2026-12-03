@@ -177,9 +177,10 @@ prompts, and exits with 1 if there are any. Only English phrasing is recognised.
 Hook          Event               Needs                      Does
 ------------  ------------------  -------------------------  ----------------------------------------
 profile-gate  PreToolUse (Bash)   bash; python3 with PyYAML  denies or asks before pushes and merges
-                                  or uv; gh (logged in)      that the repository's profile doesn't
-                                  for merge_asks             allow, and before merges that touch
-                                                             guarded paths (merge_asks); opt-in via
+                                  or uv; gh (logged in)      (git, gh, glab; GitHub and GitLab) that
+                                  for merge_asks; ssh for    the repository's profile doesn't allow,
+                                  SSH host aliases           and before merges that touch guarded
+                                                             paths (merge_asks); opt-in via
                                                              LLOPING_LLAMA_PROFILES
 ```
 

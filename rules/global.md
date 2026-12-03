@@ -71,6 +71,13 @@ Names are short, expressive and the same in every repo. Required status checks m
 - **One gate job per workflow with required checks:** `passed` / `CI passed` in `ci.yml`, with `needs:` on every other job and `if: always()`; it fails if any needed job failed or was cancelled, and allows only intended skips (e.g. image pushes on PRs). The repo's ruleset requires only the gate (source: GitHub Actions), plus external checks that report on every PR. Matrix changes, new jobs and renames then never touch the ruleset.
 - **Renaming the gate or adding a required check** needs the maintainer to change the ruleset: open the PR, let the new check report once, ask me to switch the ruleset, then merge and update open PR branches.
 
+## GitLab
+
+- Repositories on GitLab follow the same workflow, with `glab` in place of `gh` and merge requests (MRs) in place of PRs. Their profiles-file entries are named with the host (`<host>/<path>`, e.g. `gitlab.example.org/group/project`); the profile gate applies them to `glab` commands and GitLab remotes, and gives a host without entries contributor rights.
+- Draft MR: `glab mr create --draft` (add `--fill --push` or push first with `git push -u origin HEAD`); mark it ready with `glab mr update <n> --ready`. CI: `glab ci status` for the branch's pipeline, `glab ci view` for its jobs and logs.
+- GitLab has no Copilot or Sourcery reviews: skip the automated-review wait of coding workflow step 9 and mark the MR ready once CI passes and the review of step 6 is done.
+- Blocker links, labels and boards follow the project's own GitLab conventions (e.g. its labels, linked issues and issue boards), not the GitHub ones of "Issues and PRs".
+
 ## Delegation
 
 - Use background agents to avoid idle time while reviews or CI run, but never let two agents work on things that can foreseeably conflict (same files, same branch, merges in a stack).
