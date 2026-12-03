@@ -106,7 +106,6 @@ def test_endpoint_spellings_gated(tmp_path: Path, profiles_list: Path, args: str
         "graphql/",
         "//graphql",
         "GraphQL",
-        "graphql?x=1",
         "graphql#x",
         "https://api.github.com/graphql",
         "HTTPS://API.GITHUB.COM/graphql/",
@@ -217,3 +216,106 @@ def test_pr_base_change_through_any_spelling() -> None:
     ):
         actions = pg.gh_api(args, ctx)
         assert [type(a) for a in actions] == [pg.PullEdit], args
+
+
+# Second review round of #69
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "gh api -X POST 'graphql?query=mutation{mergePullRequest(input:{}){x}}'",
+        "gh api -X POST 'https://api.github.com/graphql?query=x'",
+        "gh api 'graphql?x=1' -f query='{ viewer { login } }'",
+        "glab api -X POST 'graphql?query=mutation%7BmergeRequestAccept%7D'",
+    ],
+)
+def test_graphql_query_string_asks(tmp_path: Path, profiles_list: Path, command: str) -> None:
+    """A GraphQL URL with a query string may carry the query there: ask."""
+    result = run(command, tmp_path, profiles_list)
+    assert result is not None, command
+    assert result[0] == "ask", command
+
+
+def test_glab_unexpanded_graphql_field_key_asks(tmp_path: Path, profiles_list: Path) -> None:
+    """A glab GraphQL field whose name isn't expanded may be the query: ask."""
+    command = 'glab api graphql -f "$K=mutation { mergeRequestAccept }"'
+    result = run(command, tmp_path, profiles_list)
+    assert result is not None
+    assert result[0] == "ask"
+
+
+def test_create_linked_branch_asks(tmp_path: Path, profiles_list: Path) -> None:
+    """The mutation createLinkedBranch creates a ref: ask."""
+    command = "gh api graphql -f query='mutation { createLinkedBranch(input: {}) { x } }'"
+    result = run(command, tmp_path, profiles_list)
+    assert result is not None
+    assert "createLinkedBranch" in result[1]
+
+
+@pytest.mark.parametrize(
+    ("body", "edits"),
+    [
+        ('{"base": "main"}', True),
+        ('{"title": "x"}', False),
+        ("not json", True),
+        ('["base"]', True),
+        (None, True),
+    ],
+)
+def test_pr_base_change_through_input(tmp_path: Path, body: str | None, edits: bool) -> None:
+    """A PATCH of a PR with --input counts as a base change unless its body has no base."""
+    if body is not None:
+        (tmp_path / "b.json").write_text(body)
+    ctx = pg.Context(cwd=tmp_path)
+    args = ["-X", "PATCH", "repos/upstream-org/tool/pulls/1", "--input", "b.json"]
+    actions = pg.gh_api(args, ctx)
+    assert [type(a) for a in actions] == ([pg.PullEdit] if edits else [])
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        # Gated on main before .. was resolved: still gated
+        "-X PUT /repos/upstream-org/tool/contents/a/..",
+        "-X DELETE repos/upstream-org/tool/git/refs/..",
+        "-X PUT repos/upstream-org/tool/contents/..",
+        # Percent-encoded and case variants
+        "-X PUT repos/upstream-org/tool/pulls/1/m%65rge",
+        "-X PUT repos/upstream-org/tool/pulls/1/x/%2e%2e/merge",
+        "-X PUT repos/upstream-org/tool/Pulls/1/merge",
+        "-X PUT Repos/upstream-org/tool/pulls/1/MERGE",
+        "-X PUT API/V3/repos/upstream-org/tool/pulls/1/merge",
+        # Creates the release's tag
+        "-X POST repos/upstream-org/tool/releases -f tag_name=v1",
+    ],
+)
+def test_round_two_spellings_gated(tmp_path: Path, profiles_list: Path, args: str) -> None:
+    """Raw, resolved and decoded spellings all count: the strictest wins."""
+    result = run(f"gh api {args}", tmp_path, profiles_list)
+    assert result is not None, args
+    assert result[0] == "deny", args
+
+
+def test_encoded_slash_in_owner_still_asks(tmp_path: Path, profiles_list: Path) -> None:
+    """Decoding %2F must not shift the owner/repo parts past the gate."""
+    result = run("gh api -X PUT repos/a%2Fb/c/pulls/1/merge", tmp_path, profiles_list)
+    assert result is not None
+    assert result[0] == "ask"
+
+
+def test_large_graphql_file_asks(tmp_path: Path, profiles_list: Path) -> None:
+    """A query file too large to read whole may hide a mutation at its end: ask."""
+    (tmp_path / "big.graphql").write_text("#" * 1_000_001 + "\nmutation { mergePullRequest }")
+    result = run("gh api graphql -F query=@big.graphql", tmp_path, profiles_list)
+    assert result is not None
+    assert result[0] == "ask"
+
+
+def test_json_escapes_outside_valid_json(tmp_path: Path, profiles_list: Path) -> None:
+    """Escapes in a body that isn't valid JSON (e.g. with comments) are decoded too."""
+    body = '// c\n{"query": "mutation { \\u006dergePullRequest }"}'
+    (tmp_path / "q.json").write_text(body)
+    result = run("gh api graphql --input q.json", tmp_path, profiles_list)
+    assert result is not None
+    assert "mergePullRequest" in result[1]
