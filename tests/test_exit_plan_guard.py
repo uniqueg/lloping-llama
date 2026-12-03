@@ -476,3 +476,12 @@ def test_reads_only_the_tail_bytes(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     path = write_transcript(tmp_path / "t.jsonl", entries)
     monkeypatch.setattr(guard, "TAIL_BYTES", len(json.dumps(entries[1])) + 5)
     assert [entry["message"]["content"] for entry in guard.read_entries(path)] == [OFFER]
+
+
+def test_long_prompts_checked_at_both_ends() -> None:
+    """Long prompts are checked at their start and end only."""
+    filler = "log line. " * 10_000
+    assert guard.open_item(guard.Prompt(filler + OFFER)) == "an offer"
+    assert guard.open_item(guard.Prompt(OFFER + filler)) == "an offer"
+    middle = filler[: guard.MAX_CHARS] + OFFER + filler[: guard.MAX_CHARS]
+    assert guard.open_item(guard.Prompt(middle)) is None

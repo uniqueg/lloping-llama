@@ -69,3 +69,8 @@
 {"id": "pass-39", "label": "pass", "prompt": "Here is the spec @docs/spec.md and the code @src/app.py.", "note": "@-mentions (review round 1)"}
 {"id": "pass-40", "label": "pass", "prompt": "Plan the bot so it asks users: do you want the summary?", "note": "product wording after asks: (review round 1)"}
 {"id": "pass-41", "label": "pass", "prompt": "Plan adding a dialog that asks: Do you want to save changes?", "note": "product wording after asks: (review round 1)"}
+{"id": "pass-42", "label": "pass", "prompt": "I can upload a PNG but the preview stays blank. Fix the preview.", "note": "bug report (review round 2)"}
+{"id": "pass-43", "label": "pass", "prompt": "Currently I can share a board but not a single card. Plan the card sharing.", "note": "current state (review round 2)"}
+{"id": "pass-44", "label": "pass", "prompt": "I could paste text before the update; now the editor drops it. Find the cause.", "note": "bug report (review round 2)"}
+{"id": "hold-31", "label": "hold", "prompt": "Let me ask: is the cache still needed?", "note": "own question after ask: (review round 2)"}
+{"id": "hold-32", "label": "hold", "prompt": "I want to ask you: why do we need the cache?", "note": "own question after ask you: (review round 2)"}

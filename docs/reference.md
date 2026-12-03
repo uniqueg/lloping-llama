@@ -136,14 +136,16 @@ prompt holds:
   ...?", "do you want/need the ...?", or "here are the ..." as the last sentence with nothing
   attached (no image or document in the prompt, no `@` file mention, URL or path in the
   sentence). Descriptions don't count: "so that I can export ...", "a page where I can upload
-  ...", "as a user, I can share ...", "the error says I can post ...";
+  ...", "as a user, I can share ...", "the error says I can post ...", and neither do reports of the
+  current state ("I can upload a PNG but the preview stays blank": sentences with "but", "not",
+  "now", "currently", ...);
 - a question for Claude: a sentence ending in `?` that starts with "why", "do/does/did",
   "is/are/was/were", "have/has/had", a negated form ("didn't", "isn't", ...), "should/shall I" or
   "any thoughts/objections/...", or asks for Claude's view ("what do you think", "your take",
   "would you prefer"). Requests phrased as questions ("can you ...?", "could you ...?", "how
   should we ...?", "do you mind ...?") don't count, and neither do questions when the prompt sends
   them into the plan ("cover that in the plan", "update the plan"), or quote words for the product
-  ("a dialog that asks: do you want to save?").
+  ("a dialog that asks: do you want to save?"; your own "let me ask: ...?" still counts).
 
 Code, inline code, block quotes and double-quoted passages are ignored, so quoted text from someone
 else never counts. The denial tells Claude to answer or accept the offer in plain text and end its
@@ -154,7 +156,8 @@ error lets the call through, because a broken guard must not lock a session in p
 
 A slash command or skill you type starts a turn of its own and is checked by its arguments; a
 background task's notification starts a turn with nothing to check. So an offer from an earlier
-turn never holds a later plan.
+turn never holds a later plan. Prompts over 40,000 characters (pasted logs) are checked at
+their first and last 20,000 characters only.
 
 The plugin registers the hook in `hooks/hooks.json`; nothing to configure. Only the last 8 MB and
 5000 lines of the transcript are read: if the last prompt lies further back, the call goes ahead.

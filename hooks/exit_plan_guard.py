@@ -78,7 +78,10 @@ OFFER_STATEMENTS = (
         rf"(?:also\s+|easily\s+|quickly\s+)?{_VERBS}\b",
         re.IGNORECASE,
     ),
-    re.compile(r"\bif\s+you\s+(?:want|need|like)\s+(?:it|them|that|those|one)\b", re.IGNORECASE),
+    re.compile(
+        r"\bif\s+you\s+(?:want|need|like)\s+(?:it|them|that|those|one)\b(?=\s*(?:[.,;:!?)]|$))",
+        re.IGNORECASE,
+    ),
     re.compile(r"\blet\s+me\s+know\s+if\s+you\s+(?:want|need)\b", re.IGNORECASE),
 )
 
@@ -89,6 +92,16 @@ SUBORDINATE = re.compile(
     r"user|admin|customer|role)|\bas\s+an?\s+\w+)[\s,]*$",
     re.IGNORECASE,
 )
+
+#: Words that make an "I can ..." sentence a report of the current state, not an offer: "I can
+#: upload a PNG but the preview stays blank".
+STATE = re.compile(
+    r"\b(?:but|however|currently|now|anymore|any\s+more|not|no\s+longer)\b|n't\b",
+    re.IGNORECASE,
+)
+
+#: Prompts longer than this are checked at both ends only (pasted logs can be huge).
+MAX_CHARS = 40_000
 
 #: A token that attaches or points at material: an @-mention, a URL or a path.
 MATERIAL = re.compile(r"(?:^|\s)@\S|\b[a-z][a-z0-9+.-]*://|\S/\S", re.IGNORECASE)
@@ -136,10 +149,11 @@ _FENCED = re.compile(r"^ {0,3}(`{3,}|~{3,})[^\n]*\n.*?(?:^ {0,3}\1[ \t]*$|\Z)", 
 _INLINE_CODE = re.compile(r"`[^`\n]*`")
 _BLOCKQUOTE = re.compile(r"^ {0,3}>.*$", re.MULTILINE)
 _QUOTED = re.compile(
-    r"\"[^\"\n]*\"|\N{LEFT DOUBLE QUOTATION MARK}[^\n]*?"
+    r"\"[^\"\n]*\"|\N{LEFT DOUBLE QUOTATION MARK}"
+    r"[^\n\N{LEFT DOUBLE QUOTATION MARK}\N{RIGHT DOUBLE QUOTATION MARK}]*"
     r"\N{RIGHT DOUBLE QUOTATION MARK}"
 )
-_SENTENCE = re.compile(r"[^\n]+?(?:[.!?]+(?=\s|$)|$)", re.MULTILINE)
+_SENTENCE_BREAK = re.compile(r"(?<=[.!?])\s+|\n")
 _LEAD = re.compile(
     r"^(?:(?:and|but|also|so|ok|okay|then|btw|by\s+the\s+way|first|plus)\b[\s,:;]*)+",
     re.IGNORECASE,
@@ -147,7 +161,7 @@ _LEAD = re.compile(
 _CLAUSE_BREAK = re.compile(r"[:;\N{EM DASH}]")
 #: A clause that introduces someone else's words: "a dialog that asks: ...".
 _REPORTED = re.compile(
-    r"\b(?:asks?|asking|says?|saying|prompts?|reads?|shows?)(?:\s+\w+)?\s*$", re.IGNORECASE
+    r"\b(?:asks|says|prompts|reads|shows)(?:\s+(?!you\b|me\b)\w+)?\s*$", re.IGNORECASE
 )
 
 
@@ -174,6 +188,9 @@ def clean(text: str) -> str:
         The text without fenced code blocks, inline code, block quotes and double-quoted
         passages, with typographic apostrophes made plain.
     """
+    if len(text) > MAX_CHARS:
+        half = MAX_CHARS // 2
+        text = f"{text[:half]}\n{text[-half:]}"
     text = text.replace("\N{RIGHT SINGLE QUOTATION MARK}", "'")
     for pattern in (_FENCED, _INLINE_CODE, _BLOCKQUOTE, _QUOTED):
         text = pattern.sub(" ", text)
@@ -189,7 +206,7 @@ def sentences(text: str) -> list[str]:
     Returns:
         The sentences, stripped, with their end punctuation; empty ones dropped.
     """
-    return [part.strip() for part in _SENTENCE.findall(text) if part.strip()]
+    return [part.strip() for part in _SENTENCE_BREAK.split(text) if part.strip()]
 
 
 def _core(question: str) -> str | None:
@@ -220,6 +237,8 @@ def _offers(sentence: str) -> bool:
     Returns:
         True if an offer pattern matches outside a description such as "so that I can".
     """
+    if STATE.search(sentence):
+        return False
     for pattern in OFFER_STATEMENTS:
         for match in pattern.finditer(sentence):
             if not SUBORDINATE.search(sentence[: match.start()]):
