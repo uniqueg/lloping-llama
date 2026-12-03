@@ -55,46 +55,72 @@ Rights don't change between sessions. Pick the permission mode in your user sett
 
 [`templates/settings.example.json`](https://github.com/uniqueg/lloping-llama/blob/main/templates/settings.example.json)
 is a safe starting point for the `permissions` of your user settings (`~/.claude/settings.json`).
-It holds only generic rules:
+You find it in your clone of the kit, in the installed plugin
+(`<config dir>/plugins/marketplaces/lloping-llama/templates/`), or on GitHub. It holds only
+generic rules. It denies:
 
-- `deny`: `gh auth`, `gh secret`, `gh alias`, `gh repo edit/delete`,
-  `gh release create/delete/delete-asset/upload`; risky `gh api` calls (patterns with `merge`,
-  `delete`, `DELETE`, `protection`, `rulesets`, `collaborators`, `secrets`, `hooks`,
-  `environments`, `--input`, and `=@` file paths in home folders, `/etc`, `/root`, `~`, `$…` or
-  relative paths starting with `.`; `=@/tmp/…` and plain relative paths stay open); force-pushes
-  (`--force` and its abbreviations, `-f` alone or bundled, `+refspec`, `--mirror`), also behind
-  `git -C <dir>`; git options that make git run a program (`-c`, `--config`, `--exec-path`,
-  `--upload-pack`, `--receive-pack`, `--template`, `--separate-git-dir`, `sshCommand`) and
-  writes to the global, system or another file's git config; reading your secret files (SSH and
-  GPG keys, gh, glab, AWS, Kubernetes and Docker credentials, `.netrc`, `.git-credentials`, and
-  `.env` and `.env.*` files anywhere, `.env.example` included). A `Read` deny also blocks edits
-  of the same path.
-- `ask`: edits to your agent config, in `~/.claude/` (settings, `CLAUDE.md`, agents, hooks,
-  skills, commands, rules, output styles) and in projects (`CLAUDE.md`, `CLAUDE.local.md`,
-  `AGENTS.md`, `.mcp.json`, `.claude/` settings, agents, hooks, skills, commands, rules); git clone
-  options and subcommands that run programs (`-c`, `-u`, `--upload-pack`, `--config`,
-  `--template`, `--reference`, `--recurse-submodules`, `--separate-git-dir`, `--bundle-uri`,
-  `ext::` URLs, `rebase --exec`, `bisect run`, `difftool`, `mergetool`, `filter-branch`,
-  `submodule foreach`). Memory and plan files, and ordinary project files, don't ask.
+- `gh auth`, `gh secret`, `gh alias`, `gh gist`, `gh ssh-key`, `gh gpg-key`,
+  `gh repo deploy-key`, `gh repo edit/delete`, `gh release create/delete/delete-asset/upload`;
+- `gh api` calls with `merge`, `delete`, `protection`, `ruleset` (any case of the first
+  letter), `DELETE`, `collaborators`, `secrets`, `hooks`, `environments`, `force`,
+  `visibility`, `archived`, `/keys`, `_keys`, `--input`, `query=@` (GraphQL from a file),
+  `$(` or a backtick, or `=@` file paths in home folders, `/etc`, `/root`, `/proc`, `~`,
+  `$…`, relative paths starting with `.`, or `.env` files (`=@/tmp/…` and plain relative paths
+  stay open); `gh` body files (`--body-file`, `-F`) from the same folders;
+- force-pushes (`--force` and its abbreviations, `-f` alone or bundled, `+refspec`, also
+  quoted, `--mirror` and its abbreviations), also behind `git -C <dir>`;
+- git options that make git run a program (`-c`, `--config`, `--exec-path`, `--upload-pack`,
+  `--receive-pack`, `--template`, `--separate-git-dir`, `sshCommand`), git config writes to
+  the global, system or another file, git config keys that run programs (`core.hooksPath`,
+  `core.fsmonitor`, aliases, pagers, editors, `diff.external`, `textconv`, filters, credential
+  helpers, `askPass`, `gpg.program`), and `GIT_SSH_COMMAND` and `GIT_CONFIG_*` variables;
+- reading your secret files: SSH and GPG keys; gh, glab, AWS, Kubernetes and Docker
+  credentials; `.netrc`, `.git-credentials`, Claude Code's `~/.claude/.credentials.json`; and
+  `.env` and `.env.*` files anywhere, `.env.example` included. Claude Code applies a `Read`
+  deny to the Edit and Write tools on the same path too (not to NotebookEdit).
+
+It asks and allows:
+
+- `ask`: edits to agent and git config anywhere on disk: `CLAUDE.md`, `CLAUDE.local.md`,
+  `AGENTS.md`, `.mcp.json`, `~/.claude.json`, the settings, agents, hooks, skills, commands, rules
+  and output styles in any `.claude/` folder (`~/.claude/` included), and `.git/hooks/` and
+  `.git/config`; git clone options and subcommands that run programs (`-c`, `-u` and their
+  bundles, `--upload-pack`, `--config`, `--template`, `--reference`, `--recurse-submodules`,
+  `--separate-git-dir`, `--bundle-uri`, `ext::` URLs, `rebase --exec`/`-x`, `bisect run`,
+  `difftool`, `mergetool`, `filter-branch`, `submodule foreach`). Memory and plan files, and
+  ordinary project files, don't ask.
 - `allow`: read-only `gh` commands (`issue view/list`, `pr view/list/diff/checks`,
   `run list/view`, `release list/view`, `repo view`).
 
 Merge the three lists into your own `permissions` (deny wins over ask, ask over allow), and set
 the permission mode yourself. Adjust these before you copy:
 
-- If you use another config directory (`CLAUDE_CONFIG_DIR`), replace `~/.claude/` in the `ask`
-  rules with it.
+- If you use another config directory (`CLAUDE_CONFIG_DIR`), add its credentials file to the
+  `Read` denies.
 - Add the paths of your own secret files (e.g. a notification token) to the `Read` denies, and
   your agent setup's folders (e.g. a clone of your overlay) to the `Edit` asks.
-- Bash rules match the command text Claude writes, not the program: `sh -c 'git push -f'` or
-  `/usr/bin/gh auth token` get past them. They catch the usual forms; the
-  [sandbox](https://code.claude.com/docs/en/sandboxing) and the kit's hooks are the boundary.
+
+Know the trade-offs and limits:
+
+- The deny words match anywhere in a command, also in commit messages, `--jq` filters and inline
+  bodies: `git commit -m 'deny git push -f'`, `gh api …/pulls/1 --jq .merged` and
+  `gh api …/replies -f body='no longer deletes it'` are denied. Pass messages and bodies as files
+  (`git commit -F <file>`, `--body-file /tmp/…`, `-F body=@/tmp/…`) and read pull request state
+  with `gh pr view --json`.
+- Bash rules match the command text Claude writes, not the program: `sh -c 'git push -f'`,
+  `/usr/bin/gh auth token` or a script get past them, and Claude Code may strip leading variable
+  assignments before matching. `Read` and `Edit` rules cover Claude's file tools and the file
+  commands Claude Code recognizes in Bash (e.g. `cat`, `head`), not programs that open files
+  themselves. The rules catch the usual forms; the
+  [sandbox](https://code.claude.com/docs/en/sandboxing) (its filesystem denies) and the kit's
+  hooks are the boundary.
 
 CI checks the file (`tests/test_settings_example.py`): valid JSON, every rule has the documented
 shape of a Claude Code permission rule, the denies stop sample risky commands and secret paths,
-and no ask or deny rule stops a corpus of ordinary agent commands (`git clone -q`, `--depth 1`,
-pipes, `git push -u origin HEAD`, `gh api` reads and replies). Extend the corpus when you add a
-rule.
+the asks catch agent-config edits, and no ask or deny rule stops a corpus of ordinary agent
+commands (`git clone -q`, `--depth 1`, pipes, `git push -u origin HEAD`, `gh api` reads and replies
+with body files). The known trade-offs above are pinned as tests too. Extend the corpus when you
+add a rule.
 
 ## Reporting and output style
 
