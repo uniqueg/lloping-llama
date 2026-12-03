@@ -12,7 +12,7 @@ from __future__ import annotations
 import contextlib
 import datetime
 import fnmatch
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -282,6 +282,8 @@ class Engine:
         names: Sequence[str] = (),
         clone: Path | None = None,
         changed: Sequence[str] | None = None,
+        items: Collection[str] | None = None,
+        public_repos_only: bool = False,
     ) -> Run:
         """Check the repositories.
 
@@ -291,6 +293,10 @@ class Engine:
                 checks read it instead of the API.
             changed: Only check items whose ``paths`` match one of these
                 files (the soft gate on PRs); ``None`` for all items.
+            items: Only check the spec items with these IDs; ``None`` for
+                all. The built-in items (classify, archived) aren't filtered.
+            public_repos_only: Check nothing of a repository that isn't
+                public (it is only listed in ``private_repos``).
 
         Returns:
             The run.
@@ -306,6 +312,8 @@ class Engine:
             ctx = self._context(entry, clone)
             if not self._is_public(ctx):
                 run.private_repos.add(entry.name)
+                if public_repos_only:
+                    continue
             if unknown:
                 run.results.append(
                     Result(
@@ -324,6 +332,8 @@ class Engine:
             if entry.status == "archived" and changed is None:
                 run.results.append(self._archived(ctx))
             for item in self.spec.items:
+                if items is not None and item.id not in items:
+                    continue
                 result = self._result(ctx, item, clone, changed)
                 if result is not None:
                     run.results.append(result)

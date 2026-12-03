@@ -20,7 +20,7 @@ from repo_policy.gh import Fetcher, Gh, GhError, http_get_json
 from repo_policy.plan import ResultsError, check_format, render_plan
 from repo_policy.report import render_github, render_markdown
 from repo_policy.spec import TIERS, SpecError, load
-from repo_policy.status_diff import diff, render, spec_at
+from repo_policy.status_diff import count_gaps, diff, render, spec_at
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -76,6 +76,18 @@ def _parser() -> argparse.ArgumentParser:
     status = sub.add_parser("status-diff", help="what a spec change requires, against a git ref")
     status.add_argument("--spec", type=Path, required=True, help="spec file in a git working tree")
     status.add_argument("--base", required=True, help="the base ref, e.g. origin/main")
+    status.add_argument(
+        "--gaps",
+        action="store_true",
+        help="also count the newly required items that are gaps now (public items only; "
+        "reads the repositories)",
+    )
+    status.add_argument(
+        "--tier",
+        choices=TIERS[TIERS.index("public") :],  # not files: there is no clone
+        default=None,
+        help="highest tier to read for --gaps (default public)",
+    )
     status.add_argument("--format", choices=("md", "json"), default="md")
     status.add_argument("--out", type=Path, help="output file (default: standard output)")
     return parser
@@ -167,24 +179,30 @@ def _plan(args: argparse.Namespace) -> int:
     return 0
 
 
-def _status_diff(args: argparse.Namespace, gh: Gh, today: datetime.date) -> int:
+def _status_diff(args: argparse.Namespace, gh: Gh, today: datetime.date, fetch: Fetcher) -> int:
     """Run ``status-diff``.
 
     Args:
         args: The parsed arguments.
         gh: The API client.
         today: The date of the run.
+        fetch: The reader of public HTTPS APIs.
 
     Returns:
         The exit status.
     """
+    if args.tier is not None and not args.gaps:
+        print("error: --tier needs --gaps", file=sys.stderr)
+        return 2
     new = load(str(args.spec), gh, today)
     old = spec_at(args.spec, args.base, today)
     changes = diff(old, new)
+    if args.gaps:
+        changes = count_gaps(changes, new, gh, today, tier=args.tier or "public", fetch=fetch)
     if args.format == "json":
         text = json.dumps(changes, indent=2) + "\n"
     else:
-        text = render(changes, args.base)
+        text = render(changes, args.base, counted=args.gaps)
     _write(text, args.out)
     return 0
 
@@ -214,7 +232,7 @@ def main(
             return _check(args, client, today, fetch)
         if args.command == "plan":
             return _plan(args)
-        return _status_diff(args, client, today)
+        return _status_diff(args, client, today, fetch)
     except SpecError as error:
         for problem in error.problems:
             print(f"error: {problem}", file=sys.stderr)
