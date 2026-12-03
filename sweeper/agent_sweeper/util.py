@@ -110,7 +110,7 @@ def du(path: str | Path) -> int:
     return usage(path)[0]
 
 
-def usage(path: str | Path) -> tuple[int, float]:
+def usage(path: str | Path, now: float | None = None) -> tuple[int, float]:
     """Return the disk usage and the newest mtime of a tree.
 
     Symlinks are not followed (their own mtime counts); unreadable parts
@@ -118,6 +118,8 @@ def usage(path: str | Path) -> tuple[int, float]:
 
     Args:
         path: File or directory.
+        now: If given, mtimes later than this (files unpacked from an
+            archive) are left out, so they cannot hide real recent writes.
 
     Returns:
         ``(bytes allocated, newest mtime)``; ``(0, 0.0)`` if the path is
@@ -133,7 +135,8 @@ def usage(path: str | Path) -> tuple[int, float]:
         except OSError:
             continue
         total += st.st_blocks * 512
-        newest = max(newest, st.st_mtime)
+        if now is None or st.st_mtime <= now:
+            newest = max(newest, st.st_mtime)
         if not os.path.isdir(current) or os.path.islink(current):
             continue
         try:
@@ -147,7 +150,8 @@ def usage(path: str | Path) -> tuple[int, float]:
                         except OSError:
                             continue
                         total += item_st.st_blocks * 512
-                        newest = max(newest, item_st.st_mtime)
+                        if now is None or item_st.st_mtime <= now:
+                            newest = max(newest, item_st.st_mtime)
         except OSError:
             pass
     return total, newest

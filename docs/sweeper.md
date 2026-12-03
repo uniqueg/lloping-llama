@@ -198,7 +198,10 @@ than the last change: writes anywhere inside the clone's build outputs (a packag
 ledger entry count too, so an agent that only runs tests, or waits for CI, a review or a
 permission prompt, keeps its venv. Only writes count: running a program from a venv without
 writing anything does not, so the window is long enough for an agent that waits overnight.
-Timestamps in the future inside build outputs (files unpacked from an archive) don't count. Kept if git
+Timestamps later than the sweep inside build outputs (files unpacked from an archive) don't
+count.
+
+Kept if git
 tracks files inside, if `git ls-files` fails, or if the name is ambiguous (`build`, `dist`, `site`,
 `target`, `coverage`, `test-results`, ...) and git does not ignore the dir, as it may hold new
 source files (it then also makes the tree dirty). A build output dir with a `.git` entry anywhere

@@ -78,6 +78,24 @@ def test_usage_newest(tmp_path: Path) -> None:
     assert util.usage(tmp_path / "missing") == (0, 0.0)
 
 
+def test_usage_ignores_future(tmp_path: Path) -> None:
+    """A future mtime does not hide a real recent write in the same tree.
+
+    Args:
+        tmp_path: Pytest fixture.
+    """
+    (tmp_path / "d").mkdir()
+    (tmp_path / "d" / "unpacked").write_text("x")
+    (tmp_path / "d" / "recent").write_text("x")
+    os.utime(tmp_path / "d" / "unpacked", (9000.0, 9000.0))
+    os.utime(tmp_path / "d" / "recent", (5000.0, 5000.0))
+    os.utime(tmp_path / "d", (1000.0, 1000.0))
+    assert util.usage(tmp_path / "d")[1] == 9000.0
+    assert util.usage(tmp_path / "d", now=6000.0)[1] == 5000.0
+    os.utime(tmp_path / "d", (9500.0, 9500.0))
+    assert util.usage(tmp_path / "d", now=6000.0)[1] == 5000.0
+
+
 def test_du_vanishing_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Files that vanish during the walk count as zero.
 

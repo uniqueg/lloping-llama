@@ -1096,7 +1096,7 @@ def clone_facts(
         git.secrets = unsaved_secrets(path, secret_like, runner)
     outputs = []
     for out_path, mtime in raw_outputs:
-        out_size, newest_inside = usage(out_path)
+        out_size, newest_inside = usage(out_path, now)
         outputs.append(
             BuildOutput(out_path, out_size, mtime, keep.get(out_path, ""), newest_inside)
         )
