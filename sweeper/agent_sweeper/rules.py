@@ -38,12 +38,16 @@ class BuildOutput:
         mtime: Modification time of the directory itself.
         keep: Why it must be kept ("" if it may go), e.g. git tracks files
             inside it or does not ignore an ambiguously named dir.
+        newest: Newest modification time anywhere inside it (the dir
+            itself included); writes there (installs, test and type check
+            caches) show that the clone is in use.
     """
 
     path: str
     size: int
     mtime: float
     keep: str = ""
+    newest: float = 0.0
 
 
 @dataclass
@@ -353,6 +357,28 @@ def rescue_extra(clone: CloneFacts) -> dict[str, Any]:
     return {"pushed": git.pushed if git else [], "unpushed": git.unpushed if git else None}
 
 
+def build_activity(clone: CloneFacts) -> float:
+    """Return the last activity that keeps a clone's build outputs.
+
+    Unlike :attr:`CloneFacts.last_change`, writes inside build outputs
+    (installs into a venv, test, lint and type check caches,
+    ``node_modules``) and ledger updates count too: an agent that only runs
+    tests, or waits for CI or a review, is still using its venv.
+
+    Args:
+        clone: Clone facts.
+
+    Returns:
+        The newest of the clone's last change, every build output's own and
+        newest inner mtime, and its ledger entry's last update.
+    """
+    times = [clone.last_change]
+    times += [max(out.mtime, out.newest) for out in clone.build_outputs]
+    if clone.ledger is not None:
+        times.append(clone.ledger.updated)
+    return max(times)
+
+
 def plan_clone(clone: CloneFacts, world: World) -> list[Action]:
     """Plan the actions for one clone directory.
 
@@ -430,11 +456,11 @@ def plan_clone(clone: CloneFacts, world: World) -> list[Action]:
             actions.append(Action("skip", clone.name, clone.path, f"clone kept: {reason}"))
     state = clone.ledger.state if clone.ledger is not None else None
     pressure = world.disk_pct > config.DISK_SOFT
+    idle = world.now - build_activity(clone)
     for out in clone.build_outputs:
         if out.keep:
             actions.append(Action("skip", clone.name, out.path, out.keep))
             continue
-        idle = world.now - max(clone.last_change, out.mtime)
         if state in config.FINISHED_STATES:
             why = f"ledger state {state}"
         elif pressure:

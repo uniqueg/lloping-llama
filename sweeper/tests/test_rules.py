@@ -305,8 +305,9 @@ class TestPlanClone:
 
     def test_nogit_build_outputs(self) -> None:
         """Directories without git lose only idle build outputs."""
-        out = BuildOutput("/r/c/node_modules", 50, NOW - 3 * H)
-        facts = clone(kind="nogit", git=None, build_outputs=[out])
+        idle = config.BUILD_IDLE + H
+        out = BuildOutput("/r/c/node_modules", 50, NOW - idle)
+        facts = clone(kind="nogit", git=None, idle=idle, build_outputs=[out])
         actions = rules.plan_clone(facts, world())
         assert kinds(actions) == ["delete-build-output"]
         assert actions[0].reason == "no git repository: kept"
@@ -347,22 +348,66 @@ class TestPlanClone:
         assert delete[0].extra["main_repo"] == "/r/m"
 
     def test_build_output_rules(self) -> None:
-        """Build outputs go when idle, are kept when fresh or tracked."""
+        """Build outputs go when the clone is idle, are kept when tracked."""
+        idle = config.BUILD_IDLE + H
         outs = [
-            BuildOutput("/r/c/old", 1, NOW - 3 * H),
-            BuildOutput("/r/c/new", 1, NOW - 10),
-            BuildOutput("/r/c/dist", 1, NOW - 3 * H, keep="build output holds tracked files"),
+            BuildOutput("/r/c/old", 1, NOW - idle),
+            BuildOutput("/r/c/dist", 1, NOW - idle, keep="build output holds tracked files"),
         ]
-        facts = clone(idle=3 * H, build_outputs=outs)
+        facts = clone(idle=idle, build_outputs=outs)
         actions = rules.plan_clone(facts, world())
-        deleted = [a.target for a in actions if a.kind == "delete-build-output"]
-        assert deleted == ["/r/c/old"]
+        deleted = [a for a in actions if a.kind == "delete-build-output"]
+        assert [a.target for a in deleted] == ["/r/c/old"]
+        assert deleted[0].reason == f"idle {rules._age(idle)}"
         assert any(a.reason == "build output holds tracked files" for a in actions)
 
     def test_build_outputs_recent_clone(self) -> None:
         """A recent clone keeps its build outputs."""
         out = BuildOutput("/r/c/node_modules", 1, NOW - 3 * H)
         facts = clone(idle=10 * 60, build_outputs=[out])
+        assert kinds(rules.plan_clone(facts, world())) == []
+
+    def test_active_clone_keeps_venv(self) -> None:
+        """A clone changed within the window keeps its venv (issue #56).
+
+        Regression test: an agent's clone, unchanged for 2.6 hours outside
+        its build outputs while the agent waited, lost its ``.venv``.
+        """
+        outs = [
+            BuildOutput("/r/c/.venv", 1, NOW - 3 * H),
+            BuildOutput("/r/c/.mypy_cache", 1, NOW - 3 * H),
+        ]
+        facts = clone(idle=2.6 * H, git=safe_git(dirty=True), build_outputs=outs)
+        assert config.BUILD_IDLE > 2.6 * H
+        assert kinds(rules.plan_clone(facts, world())) == []
+
+    def test_activity_inside_build_output(self) -> None:
+        """A write inside any build output keeps all of the clone's outputs."""
+        idle = config.BUILD_IDLE + H
+        outs = [
+            BuildOutput("/r/c/.venv", 1, NOW - idle, newest=NOW - H),
+            BuildOutput("/r/c/node_modules", 1, NOW - idle, newest=NOW - idle),
+        ]
+        facts = clone(idle=idle, git=safe_git(dirty=True), build_outputs=outs)
+        assert kinds(rules.plan_clone(facts, world())) == []
+
+    def test_ledger_update_counts_as_activity(self) -> None:
+        """A recent ledger update keeps the build outputs."""
+        idle = config.BUILD_IDLE + H
+        out = BuildOutput("/r/c/.venv", 1, NOW - idle)
+        led = entry(updated=NOW - H)
+        facts = clone(idle=idle, git=safe_git(dirty=True), build_outputs=[out], ledger=led)
+        assert kinds(rules.plan_clone(facts, world())) == []
+
+    @pytest.mark.parametrize("state", ["running", "ready", "handed-over"])
+    def test_active_clone_unfinished_state(self, state: str) -> None:
+        """States in which an agent may still work keep active build outputs.
+
+        Args:
+            state: Ledger state.
+        """
+        out = BuildOutput("/r/c/.venv", 1, NOW - 10)
+        facts = clone(idle=10, build_outputs=[out], ledger=entry(state=state))
         assert kinds(rules.plan_clone(facts, world())) == []
 
     @pytest.mark.parametrize("state", sorted(config.FINISHED_STATES))

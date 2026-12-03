@@ -39,6 +39,9 @@ Nothing is installed with pip. `gh`, `docker`, `kind`, `k3d` and `kubectl` are u
 - **Clones in use are never touched**: a process has its working directory, root, executable or an
   open file under the clone, a running container mounts it, or its ledger entry is `running` and
   the clone changed in the last 2 hours.
+- **Build outputs of active clones are kept**: venvs, caches and `node_modules` go only after
+  24 hours without activity in the clone, their own contents included (see
+  [Rules](#rules), under Build outputs), unless the disk is over 85 %.
 - **Only recorded resources are removed.** Unlabelled, unrecorded containers, clusters and
   namespaces are never touched, ports are only released in the ledger, and no process is killed.
 - **Re-checked before every destructive step**: target inside the root, a fresh in-use scan, an
@@ -188,8 +191,13 @@ build output.
 **Build outputs.** `target/ node_modules/ .venv*/ .tox .nox .mypy_cache .pytest_cache .ruff_cache
 dist/ build/ site/ .next/ coverage/ htmlcov/ .nyc_output/ playwright-report/ test-results/
 ms-playwright/ .uv-cache/ .npm-cache/ .pnpm-store/ .turbo/ .cache/ .tools/ .uvc/ .pc-cache/` at any
-depth. Deleted when the clone is idle and they are untouched for 2 hours, at once for the ledger
-states `ready`, `handed-over` and `merged`, and regardless of age above 85 % disk use. Kept if git
+depth. Deleted only when the clone has had no activity for 24 hours (`BUILD_IDLE`), at once for
+the ledger state `merged`, and regardless of activity above 85 % disk use. Activity here is wider
+than the last change: writes anywhere inside the clone's build outputs (a package installed into
+`.venv`, a test, lint or type check run that updates its cache, `node_modules`) and updates of the
+ledger entry count too, so an agent that only runs tests, or waits for CI, a review or a
+permission prompt, keeps its venv. Only writes count: running a program from a venv without
+writing anything does not, so the window is long enough for an agent that waits overnight. Kept if git
 tracks files inside, if `git ls-files` fails, or if the name is ambiguous (`build`, `dist`, `site`,
 `target`, `coverage`, `test-results`, ...) and git does not ignore the dir, as it may hold new
 source files (it then also makes the tree dirty). A build output dir with a `.git` entry anywhere

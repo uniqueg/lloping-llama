@@ -58,6 +58,26 @@ def test_du(tmp_path: Path) -> None:
     assert util.du(tmp_path / "d" / "e" / "f") >= 10000
 
 
+def test_usage_newest(tmp_path: Path) -> None:
+    """Usage reports the newest mtime anywhere in the tree, not symlink targets.
+
+    Args:
+        tmp_path: Pytest fixture.
+    """
+    deep = tmp_path / "d" / "e"
+    deep.mkdir(parents=True)
+    (deep / "f").write_bytes(b"x" * 10000)
+    (tmp_path / "d" / "link").symlink_to("/usr")
+    for item in (tmp_path / "d", deep):
+        os.utime(item, (1000.0, 1000.0))
+    os.utime(tmp_path / "d" / "link", (1000.0, 1000.0), follow_symlinks=False)
+    os.utime(deep / "f", (5000.0, 5000.0))
+    size, newest = util.usage(tmp_path / "d")
+    assert size == util.du(tmp_path / "d")
+    assert newest == 5000.0
+    assert util.usage(tmp_path / "missing") == (0, 0.0)
+
+
 def test_du_vanishing_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Files that vanish during the walk count as zero.
 

@@ -107,7 +107,24 @@ def du(path: str | Path) -> int:
     Returns:
         Bytes allocated (``st_blocks * 512``); unreadable parts count as 0.
     """
+    return usage(path)[0]
+
+
+def usage(path: str | Path) -> tuple[int, float]:
+    """Return the disk usage and the newest mtime of a tree.
+
+    Symlinks are not followed (their own mtime counts); unreadable parts
+    count as 0 bytes and are left out of the newest mtime.
+
+    Args:
+        path: File or directory.
+
+    Returns:
+        ``(bytes allocated, newest mtime)``; ``(0, 0.0)`` if the path is
+        missing.
+    """
     total = 0
+    newest = 0.0
     stack = [str(path)]
     while stack:
         current = stack.pop()
@@ -116,6 +133,7 @@ def du(path: str | Path) -> int:
         except OSError:
             continue
         total += st.st_blocks * 512
+        newest = max(newest, st.st_mtime)
         if not os.path.isdir(current) or os.path.islink(current):
             continue
         try:
@@ -125,12 +143,14 @@ def du(path: str | Path) -> int:
                         stack.append(item.path)
                     else:
                         try:
-                            total += item.stat(follow_symlinks=False).st_blocks * 512
+                            item_st = item.stat(follow_symlinks=False)
                         except OSError:
-                            pass
+                            continue
+                        total += item_st.st_blocks * 512
+                        newest = max(newest, item_st.st_mtime)
         except OSError:
             pass
-    return total
+    return total, newest
 
 
 def disk_percent(path: str | Path) -> float:

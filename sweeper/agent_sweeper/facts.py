@@ -33,7 +33,7 @@ from agent_sweeper.rules import (
     RescueInfo,
     World,
 )
-from agent_sweeper.util import Result, disk_percent, du, run
+from agent_sweeper.util import Result, disk_percent, du, run, usage
 
 #: Signature of the injectable /proc scanner: returns (path, pid) pairs.
 ProcScan = Callable[[], Iterable[tuple[str, int]]]
@@ -1094,10 +1094,12 @@ def clone_facts(
         git = git_facts(path, gitdir, runner, gh, now, fetch, online)
         git.fingerprint = fingerprint(path, runner)
         git.secrets = unsaved_secrets(path, secret_like, runner)
-    outputs = [
-        BuildOutput(out_path, du(out_path), mtime, keep.get(out_path, ""))
-        for out_path, mtime in raw_outputs
-    ]
+    outputs = []
+    for out_path, mtime in raw_outputs:
+        out_size, newest_inside = usage(out_path)
+        outputs.append(
+            BuildOutput(out_path, out_size, mtime, keep.get(out_path, ""), newest_inside)
+        )
     size += sum(o.size for o in outputs)
     current = git.fingerprint if git else ""
     mine = [
