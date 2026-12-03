@@ -350,3 +350,22 @@ def test_private_repositories_are_hidden(gh: Gh, runner: FakeRunner) -> None:
     assert data["expiring"] == []
     assert run.private_repos == {"beta", "internal-y", "secret-x"}
     assert "secret-x" not in json.dumps(data)
+
+
+def test_run_items_and_public_repos_only(gh: Gh, runner: FakeRunner) -> None:
+    """Item filters and public_repos_only limit what a run checks."""
+    items = [
+        item_data(id="a", check={"type": "file", "path": "A"}),
+        item_data(id="b", check={"type": "file", "path": "B"}),
+    ]
+    spec = make_spec(
+        spec_data(
+            items=items, repos={"alpha": {"status": "testbed"}, "secret": {"status": "testbed"}}
+        )
+    )
+    runner.json(f"repos/{ORG}/alpha", {"private": False, "default_branch": "main"})
+    runner.json(f"repos/{ORG}/secret", {"private": True, "default_branch": "main"})
+    run = Engine(spec, gh, TODAY).run(["alpha", "secret"], items={"b"}, public_repos_only=True)
+    assert [(r.repo, r.item) for r in run.results] == [("alpha", "b")]
+    assert run.private_repos == {"secret"}
+    assert not [call for call in runner.calls if "secret/contents" in call[-1]]

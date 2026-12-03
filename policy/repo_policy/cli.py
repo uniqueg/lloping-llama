@@ -84,7 +84,7 @@ def _parser() -> argparse.ArgumentParser:
     )
     status.add_argument(
         "--tier",
-        choices=TIERS[TIERS.index("public") :],
+        choices=TIERS[TIERS.index("public") :],  # not files: there is no clone
         default=None,
         help="highest tier to read for --gaps (default public)",
     )

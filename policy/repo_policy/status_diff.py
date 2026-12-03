@@ -146,14 +146,15 @@ def count_gaps(
         The changes, each with ``gaps`` (gaps and expired exceptions),
         ``not_checked`` and ``hidden`` (counts of newly required items).
     """
+    engine = Engine(spec, gh, today, tier=tier, fetch=fetch)
     counted = []
     for change in changes:
         required = set(change["required"])
         results: list[dict[str, Any]] = []
-        # Only what public-only output shows: public new items of public repositories
+        # Check only what public-only output shows (public new items of public
+        # repositories), to save requests; to_json(public_only=True) still decides
         public = {item.id for item in spec.items if item.visibility == "public"} & required
         if public:
-            engine = Engine(spec, gh, today, tier=tier, fetch=fetch)
             run = engine.run([change["repo"]], items=public, public_repos_only=True)
             results = run.to_json(public_only=True)["results"]
         counted.append(
