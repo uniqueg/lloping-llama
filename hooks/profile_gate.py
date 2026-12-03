@@ -206,6 +206,13 @@ BODY_RUNNERS = frozenset({"source", ".", "eval"})
 # Shell keywords that open and close compound commands, whose parts may not run
 BLOCK_OPENERS = frozenset({"if", "while", "until", "for", "select", "case"})
 BLOCK_CLOSERS = frozenset({"fi", "done", "esac"})
+# Git options whose separate value is a path, where the shell expands a leading ~
+GIT_PATH_OPTIONS = frozenset({"-C", "--git-dir", "--work-tree"})
+# Most commands a command line's ``for`` loops may unroll into
+MAX_LOOP_COMMANDS = 256
+# Characters that make a ``for`` list word expand further (globs, variables)
+LOOP_WORD_SPECIALS = frozenset("$`*?[")
+IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 # Values that turn a boolean git setting off
 FALSE_VALUES = frozenset({"false", "no", "off", "0"})
 # Line ends that continue a command on the next line
@@ -841,7 +848,7 @@ def strip_wrappers(words: list[str], ctx: Context) -> list[str]:
         word = words[i]
         if ASSIGNMENT.match(word):
             name, _, value = word.partition("=")
-            ctx.env[name] = value
+            ctx.env[name] = expand_tilde(value)
             i += 1
             continue
         if word in KEYWORDS:
@@ -1083,7 +1090,11 @@ def git_actions(words: Sequence[str], ctx: Context, depth: int) -> list[Action]:
         name = opt.partition("=")[0]
         takes_value = opt in GIT_VALUE_OPTIONS and i + 1 < len(words)
         if name in GIT_CONTEXT_OPTIONS:
-            git_opts.extend(words[i : i + 2] if takes_value else [opt])
+            if takes_value:
+                value = expand_tilde(words[i + 1]) if opt in GIT_PATH_OPTIONS else words[i + 1]
+                git_opts.extend([opt, value])
+            else:
+                git_opts.append(opt)
         i += 2 if takes_value else 1
     if i >= len(words):
         return []
@@ -2097,6 +2108,112 @@ def body_is_code(line: str) -> bool:
     return False
 
 
+def expand_tilde(word: str) -> str:
+    """Expand a leading ``~`` (``~``, ``~/path``, ``~user``) as the shell does.
+
+    The shell expands it at the start of a word and of an assignment value,
+    not after ``=`` in an option (``--git-dir=~/x``). The gate can't tell
+    quoted from unquoted words, so a quoted ``~`` expands too; git then
+    resolves a repository that the real command wouldn't find, and fails.
+
+    Args:
+        word: A word or an assignment value.
+
+    Returns:
+        The word with a leading ``~`` expanded; other words as they are.
+    """
+    return os.path.expanduser(word) if word.startswith("~") else word
+
+
+def loop_values(words: Sequence[str]) -> tuple[str, list[str]] | None:
+    """Read the header of a ``for NAME in WORD...`` loop over a literal list.
+
+    Args:
+        words: The words of a simple command, keywords such as ``do`` included.
+
+    Returns:
+        The loop variable and its values (with a leading ``~`` expanded), or
+        None if the command is no such loop header or a value isn't literal
+        (a variable, a substitution, a glob, a brace expansion) or the list
+        is empty.
+    """
+    words = list(itertools.dropwhile(lambda w: w in KEYWORDS, words))
+    if len(words) < 4 or words[0] != "for" or words[2] != "in":
+        return None
+    values = words[3:]
+    if not IDENTIFIER.fullmatch(words[1]) or any(
+        LOOP_WORD_SPECIALS & set(v) or BRACE_EXPANSION.search(v) for v in values
+    ):
+        return None
+    return words[1], [expand_tilde(v) for v in values]
+
+
+def loop_end(commands: Sequence[tuple[list[str], bool]], start: int) -> int | None:
+    """Find the ``done`` that closes the loop whose header is at ``start``.
+
+    Args:
+        commands: Output of ``command_list``.
+        start: The index of the loop header.
+
+    Returns:
+        The index of the closing ``done``, or None if the body doesn't start
+        with ``do`` or the loop isn't closed.
+    """
+    body = commands[start + 1 : start + 2]
+    if not body or body[0][0][0] != "do":
+        return None
+    depth = 0
+    for index in range(start, len(commands)):
+        words = list(itertools.dropwhile(lambda w: w in KEYWORDS, commands[index][0]))
+        if words and words[0] in BLOCK_OPENERS:
+            depth += 1
+        elif words and words[0] in BLOCK_CLOSERS:
+            depth -= 1
+            if depth == 0:
+                return index
+    return None
+
+
+def unroll_loops(commands: Sequence[tuple[list[str], bool]]) -> list[tuple[list[str], bool]]:
+    """Unroll ``for`` loops over literal lists into one copy of the body per value.
+
+    Each copy starts with an assignment of the value to the loop variable,
+    which surely runs, so that the body's ``$NAME`` resolves; after the loop,
+    the variable counts as unknown (``unset``), because a ``break`` may end
+    the loop early. Loops whose list isn't literal, and loops that would
+    unroll into more than ``MAX_LOOP_COMMANDS`` commands, stay as they are,
+    so that their variable stays unknown.
+
+    Args:
+        commands: Output of ``command_list``.
+
+    Returns:
+        The commands with such loops unrolled.
+    """
+    out: list[tuple[list[str], bool]] = []
+    index = 0
+    while index < len(commands):
+        words, sure = commands[index]
+        header = loop_values(words)
+        end = loop_end(commands, index) if header else None
+        if header is None or end is None:
+            out.append((words, sure))
+            index += 1
+            continue
+        name, values = header
+        body = unroll_loops(commands[index + 1 : end])
+        unrolled: list[tuple[list[str], bool]] = []
+        for value in values:
+            unrolled += [([f"{name}={value}"], True), *body]
+        if len(unrolled) > MAX_LOOP_COMMANDS:
+            out.append((words, sure))
+            index += 1
+            continue
+        out += [*unrolled, (["unset", name], False)]
+        index = end + 1
+    return out
+
+
 def expand(word: str, shell: Shell) -> str:
     """Expand ``$NAME`` and ``${NAME}`` from the shell state or the environment.
 
@@ -2185,7 +2302,7 @@ def actions_in(
         if body_is_code(doc.line):
             actions += actions_in(doc.body, cwd, depth + 1, shell)
     stack: list[Path | None] = []
-    for words, sure in command_list(tokens):
+    for words, sure in unroll_loops(command_list(tokens)):
         if words == ["("]:
             stack.append(cwd)
             continue
@@ -2205,7 +2322,9 @@ def actions_in(
         words = [expand(word, shell) for word in words]
         name = os.path.basename(words[0]).removesuffix(".exe")
         if name in ("export", "declare", "typeset", "local", "readonly"):
-            assigned = dict(w.partition("=")[::2] for w in words[1:] if "=" in w)
+            assigned = {
+                n: expand_tilde(v) for n, _, v in (w.partition("=") for w in words[1:] if "=" in w)
+            }
             flags = "".join(w[1:] for w in words[1:] if w.startswith("-"))
             if name == "export" or "x" in flags:
                 names = (w.partition("=")[0] for w in words[1:] if not w.startswith("-"))

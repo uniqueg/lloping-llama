@@ -1073,7 +1073,7 @@ def test_variables_resolve(make_repo: Callable[..., Path], profiles_list: Path) 
 @pytest.mark.parametrize(
     "command",
     [
-        "r=you/tool; for r in upstream-org/tool; do gh pr merge 1 --repo $r; done",
+        "r=you/tool; for r in upstream-org/tool; do :; done; gh pr merge 1 --repo $r",
         "r=you/tool; read -r r; gh pr merge 1 --repo $r",
         "r=you/tool; unset r; gh pr merge 1 --repo $r",
         "r=$(echo you/tool); gh pr merge 1 --repo $r",
@@ -1108,3 +1108,126 @@ def test_variables_from_the_environment(
     result = run("GATE_TEST_REPO=$(x); gh pr merge 1 --repo $GATE_TEST_REPO", local, profiles_list)
     assert result is not None
     assert result[0] == "ask"
+
+
+# Tilde expansion and loops over literal lists (#62)
+
+
+def test_tilde_in_git_context_options(
+    make_repo: Callable[..., Path], profiles_list: Path, tmp_path: Path
+) -> None:
+    """``~`` in -C, --git-dir and --work-tree values expands to the home directory."""
+    make_repo("home/mine", origin="git@github.com:you/tool.git")
+    make_repo("home/up", origin="git@github.com:upstream-org/tool.git")
+    for command in [
+        "git -C ~/mine push -u origin HEAD",
+        "git -C ~ -C mine push",
+        "git --git-dir ~/mine/.git --work-tree ~/mine push",
+    ]:
+        assert run(command, tmp_path, profiles_list) is None, command
+    result = run("git -C ~/up push origin x", tmp_path, profiles_list)
+    assert result is not None
+    assert result[0] == "deny"
+    # The shell doesn't expand ~ after = in an option, so git gets it as it is
+    result = run("git --git-dir=~/mine/.git push", tmp_path, profiles_list)
+    assert result is not None
+    assert result[0] == "ask"
+
+
+def test_tilde_in_assignments(
+    make_repo: Callable[..., Path], profiles_list: Path, tmp_path: Path
+) -> None:
+    """A tilde-prefixed assignment value expands, as the shell does."""
+    make_repo("home/mine", origin="git@github.com:you/tool.git")
+    make_repo("home/up", origin="git@github.com:upstream-org/tool.git")
+    for command in [
+        "d=~/mine; git -C $d push",
+        "export d=~/mine; git -C $d push",
+        "d=~; git -C $d/mine push",
+        "GIT_DIR=~/mine/.git git push",
+    ]:
+        assert run(command, tmp_path, profiles_list) is None, command
+    result = run("d=~/up; git -C $d push origin x", tmp_path, profiles_list)
+    assert result is not None
+    assert result[0] == "deny"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "for o in you example-org; do gh pr merge 1 --repo $o/tool; done",
+        "for r in you/tool example-org/x\ndo\n  gh pr merge 1 --repo $r\ndone",
+        "for o in you example-org; do for r in a b; do gh pr merge 1 --repo $o/$r; done; done",
+        "for d in ~/mine; do git -C $d push; done",
+        "for d in mine; do cd ~/$d && git push; cd ..; done",
+        "for r in you/tool; do gh pr merge 1 --repo $r; done; git status",
+    ],
+)
+def test_loops_over_known_repos_pass(
+    make_repo: Callable[..., Path], profiles_list: Path, tmp_path: Path, command: str
+) -> None:
+    """A loop over a literal list checks each value; owner-sole repositories pass."""
+    make_repo("home/mine", origin="git@github.com:you/tool.git")
+    assert run(command, tmp_path, profiles_list) is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "for r in you/tool upstream-org/tool; do gh pr merge 1 --repo $r; done",
+        "for r in tool; do gh pr merge 1 --repo upstream-org/$r; done",
+        "for d in mine up; do git -C ~/$d push origin x; done",
+    ],
+)
+def test_loops_deny_if_one_value_denies(
+    make_repo: Callable[..., Path], profiles_list: Path, tmp_path: Path, command: str
+) -> None:
+    """The strictest verdict over all loop values counts."""
+    make_repo("home/mine", origin="git@github.com:you/tool.git")
+    make_repo("home/up", origin="git@github.com:upstream-org/tool.git")
+    result = run(command, tmp_path, profiles_list)
+    assert result is not None
+    assert result[0] == "deny"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "for r in you/tool unknown-org/x; do gh pr merge 1 --repo $r; done",
+        "for r in tool; do gh pr merge 1 --repo example-org/example-sdk; done",
+        "for r in $(cat list); do gh pr merge 1 --repo $r; done",
+        "for r in `cat list`; do gh pr merge 1 --repo $r; done",
+        "for r in $LIST; do gh pr merge 1 --repo $r; done",
+        "for r in you/*; do gh pr merge 1 --repo $r; done",
+        "for r in you/{a,b}; do gh pr merge 1 --repo $r; done",
+        "for r; do gh pr merge 1 --repo $r; done",
+        "for r in; do gh pr merge 1 --repo $r; done",
+        "for r in you/tool; do gh pr merge 1 --repo $r",
+        "for r in you/tool <(x); do gh pr merge 1 --repo $r; done",
+        "for 1r in you/tool; do gh pr merge 1 --repo $1r; done",
+        "select r in you/tool; do gh pr merge 1 --repo $r; done",
+    ],
+)
+def test_loops_ask_if_a_value_stays_unknown(
+    tmp_path: Path, profiles_list: Path, command: str
+) -> None:
+    """Unknown repositories, non-literal lists and the variable after the loop ask."""
+    result = run(command, tmp_path, profiles_list)
+    assert result is not None, command
+    assert result[0] == "ask", command
+
+
+def test_loops_with_too_many_values_ask(tmp_path: Path, profiles_list: Path) -> None:
+    """A loop that would unroll into too many commands isn't unrolled, so it asks."""
+    values = " ".join(f"you/r{i}" for i in range(pg.MAX_LOOP_COMMANDS))
+    result = run(f"for r in {values}; do gh pr merge 1 --repo $r; done", tmp_path, profiles_list)
+    assert result is not None
+    assert result[0] == "ask"
+
+
+def test_glab_loops(tmp_path: Path, profiles_list: Path) -> None:
+    """Loops resolve glab's --repo/-R values too (an unexpanded value would ask)."""
+    command = "for p in project; do glab mr merge 1 -R gitlab.example.com/team/$p; done"
+    result = run(command, tmp_path, profiles_list)
+    assert result is not None
+    assert result[0] == "deny"
