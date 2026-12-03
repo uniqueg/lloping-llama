@@ -50,6 +50,9 @@ repositories:           # first match wins; `*` matches any characters except `/
     responsibilities: [CI and release workflows, dependency updates]
   - match: upstream-org/*
     profile: contributor
+  - match: gitlab.example.org/group/sub/project   # outside github.com: host/path
+    profile: owner-shared
+    co_owners: [erin]   # handles on that host
   - match: example-org/*
     profile: owner-sole
 ```
@@ -59,7 +62,9 @@ Fields per repository entry:
 ```text
 Field             Required for                 Meaning
 ----------------  ---------------------------  ---------------------------------------------
-match             all                          owner/repo, or a glob such as example-org/*
+match             all                          owner/repo, or a glob such as example-org/*;
+                                               outside github.com host/path (e.g. GitLab,
+                                               subgroups included)
 profile           all                          one of the six profiles
 maintainer        owner-blessed-maintainer     the blessed maintainer's GitHub login
 co_owners         owner-shared                 the other owners' GitHub logins
@@ -77,5 +82,6 @@ glob (`repos: {example-org/example-site: {profile: ...}}`); there an exact name 
 `repositories` is checked first.
 
 The template in `templates/overlay/profiles.yaml` has the full definitions and examples. The
-[profile gate](profile-gate.md) hook applies the profiles to `gh` and `git` actions (pushes and
-merges); agents still look the profile up before every other GitHub action.
+[profile gate](profile-gate.md) hook applies the profiles to `gh`, `glab` and `git` actions (pushes
+and merges); agents still look the profile up before every other GitHub or GitLab action. A
+repository on a host that no entry names gets the `contributor` profile there.

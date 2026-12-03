@@ -3,14 +3,19 @@
 # requires-python = ">=3.10"
 # dependencies = ["pyyaml>=6"]
 # ///
-"""Profile gate: apply repository profiles to ``gh`` and ``git`` commands.
+"""Profile gate: apply repository profiles to ``gh``, ``glab`` and ``git`` commands.
 
 A Claude Code ``PreToolUse`` hook for the Bash tool. It finds the actions in a
-command that change a GitHub repository (pushes, ref changes through the API,
-merges), works out which repository each action targets, looks the repository
-up in the overlay's ``profiles.yaml`` and answers ``deny`` or ``ask`` where the
-repository's profile doesn't allow the action. It never answers ``allow``: an
-action the profile allows is left to the other permission rules.
+command that change a GitHub or GitLab repository (pushes, ref changes through
+the API, merges), works out which repository each action targets, looks the
+repository up in the overlay's ``profiles.yaml`` and answers ``deny`` or
+``ask`` where the repository's profile doesn't allow the action. It never
+answers ``allow``: an action the profile allows is left to the other
+permission rules.
+
+Repositories outside github.com are named ``host/path`` (GitLab paths may
+have subgroups). A host that no entry names and that isn't an SSH alias of
+github.com gets the ``contributor`` profile.
 
 The path of ``profiles.yaml`` comes from the environment variable
 ``LLOPING_LLAMA_PROFILES``; without it, the hook does nothing.
@@ -22,6 +27,8 @@ which repository a gated action targets.
 
 from __future__ import annotations
 
+import contextlib
+import functools
 import itertools
 import json
 import os
@@ -31,6 +38,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.parse
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -51,6 +59,8 @@ PROFILES = (
 MAX_DEPTH = 5
 MAX_SESSIONS = 50
 GIT_TIMEOUT = 5.0
+# Resolving an SSH host alias (ssh -G reads the configuration, no connection)
+SSH_TIMEOUT = 5.0
 # Listing a PR's files for guarded paths (merge_asks) calls the GitHub API
 GH_TIMEOUT = 20.0
 # Time for all file lists of one hook run, below the hook's timeout (60 s)
@@ -202,6 +212,11 @@ FALSE_VALUES = frozenset({"false", "no", "off", "0"})
 CONTINUATIONS = ("|", "&&", "||", "|&", "\\")
 # A brace expansion ({a,b}, {1..3}), which may turn into a forced refspec
 BRACE_EXPANSION = re.compile(r"\{[^{}]*(?:,|\.\.)[^{}]*\}")
+GITHUB_HOSTS = frozenset({"github.com", "www.github.com"})
+# Hosts that an SSH alias of GitHub resolves to
+GITHUB_SSH_HOSTS = frozenset({"github.com", "ssh.github.com"})
+# A host name that may be passed to ssh -G
+SSH_HOST = re.compile(r"[A-Za-z0-9_.][A-Za-z0-9_.-]*")
 VARIABLE = re.compile(r"\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))")
 
 GH_PR_MERGE_VALUE_OPTIONS = frozenset(
@@ -268,6 +283,137 @@ URL_PATTERNS = (
     re.compile(r"^(?:[^@/]+@)?(?P<host>[^:/]+):(?P<path>[^/].*)$"),
 )
 
+# Variables that set glab's GitLab host, in glab's order
+GITLAB_HOST_ENVS = ("GITLAB_HOST", "GITLAB_URI", "GITLAB_URL", "GL_HOST")
+DEFAULT_GITLAB_HOST = "gitlab.com"
+GLAB_REPO_FLAGS = ("-R", "--repo")
+GLAB_REPO_OPTIONS = frozenset(GLAB_REPO_FLAGS)
+GLAB_MR_MERGE_VALUE_OPTIONS = GLAB_REPO_OPTIONS | {"-m", "--message", "--sha", "--squash-message"}
+GLAB_MR_CREATE_VALUE_OPTIONS = GLAB_REPO_OPTIONS | {
+    "-a",
+    "--assignee",
+    "--attach",
+    "-d",
+    "--description",
+    "--description-file",
+    "-H",
+    "--head",
+    "-l",
+    "--label",
+    "-m",
+    "--milestone",
+    "-i",
+    "--related-issue",
+    "--reviewer",
+    "-s",
+    "--source-branch",
+    "-b",
+    "--target-branch",
+    "--template",
+    "-t",
+    "--title",
+}
+GLAB_MR_FOR_VALUE_OPTIONS = GLAB_REPO_OPTIONS | {"-b", "--target-branch", "-l", "--label"}
+GLAB_RELEASE_CREATE_VALUE_OPTIONS = GLAB_REPO_OPTIONS | {
+    "-a",
+    "--assets-links",
+    "-m",
+    "--milestone",
+    "-n",
+    "--name",
+    "-N",
+    "--notes",
+    "-F",
+    "--notes-file",
+    "-r",
+    "--ref",
+    "-D",
+    "--released-at",
+    "-T",
+    "--tag-message",
+}
+# glab commands that push or create refs on the project they act on
+GLAB_PUSH_COMMANDS: dict[tuple[str, ...], frozenset[str]] = {
+    ("mr", "rebase"): GLAB_REPO_OPTIONS,
+    ("mr", "for"): GLAB_MR_FOR_VALUE_OPTIONS,
+    ("release", "create"): GLAB_RELEASE_CREATE_VALUE_OPTIONS,
+    ("stack", "sync"): GLAB_REPO_OPTIONS,
+}
+GLAB_API_VALUE_OPTIONS = frozenset(
+    {
+        "-F",
+        "--field",
+        "--form",
+        "-H",
+        "--header",
+        "--hostname",
+        "--input",
+        "-X",
+        "--method",
+        "--output",
+        "--placeholder",
+        "-f",
+        "--raw-field",
+    }
+)
+# Placeholders that glab fills from the repository of the working directory
+GLAB_PLACEHOLDERS = frozenset({"id", "fullpath", "namespace", "repo", "group", "user", "username"})
+# GitLab REST routes below projects/<id>/ that merge or change refs
+GITLAB_API_RULES: tuple[tuple[re.Pattern[str], frozenset[str], Kind], ...] = (
+    (re.compile(r"^merge_requests/\d+/merge$"), frozenset({"PUT"}), "merge"),
+    (
+        re.compile(r"^merge_requests/\d+/merge_when_pipeline_succeeds$"),
+        frozenset({"POST", "PUT"}),
+        "merge",
+    ),
+    (re.compile(r"^merge_trains/merge_requests/\d+$"), frozenset({"POST"}), "merge"),
+    (re.compile(r"^merge_requests/\d+/rebase$"), frozenset({"PUT"}), "push"),
+    (re.compile(r"^repository/branches(/.*)?$"), frozenset({"POST", "DELETE"}), "push"),
+    (re.compile(r"^repository/merged_branches$"), frozenset({"DELETE"}), "push"),
+    (re.compile(r"^repository/tags(/.*)?$"), frozenset({"POST", "DELETE"}), "push"),
+    (re.compile(r"^repository/files/.+$"), frozenset({"POST", "PUT", "DELETE"}), "push"),
+    (
+        re.compile(r"^repository/commits(/[^/]+/(cherry_pick|revert))?$"),
+        frozenset({"POST"}),
+        "push",
+    ),
+    (re.compile(r"^repository/submodules/.+$"), frozenset({"PUT"}), "push"),
+    # Commits the changelog to a branch
+    (re.compile(r"^repository/changelog$"), frozenset({"POST"}), "push"),
+    # Creates the release's tag if it doesn't exist
+    (re.compile(r"^releases$"), frozenset({"POST"}), "push"),
+)
+# Options whose values only carry text (titles, bodies): an unexpanded value
+# there can't change what the gate checks
+GLAB_TEXT_OPTIONS = frozenset(
+    {
+        "-a",
+        "--assignee",
+        "-d",
+        "--description",
+        "-l",
+        "--label",
+        "-m",
+        "--message",
+        "--milestone",
+        "-n",
+        "--name",
+        "-N",
+        "--notes",
+        "--tag-message",
+        "--reviewer",
+        "-t",
+        "--title",
+        "--squash-message",
+        "-f",
+        "--raw-field",
+        "-F",
+        "--field",
+        "--placeholder",
+        "--output",
+    }
+)
+
 
 class GateError(Exception):
     """A gated action whose target or profile cannot be determined."""
@@ -280,7 +426,8 @@ class Action:
     Attributes:
         kind: ``push`` (pushes and other ref changes) or ``merge``.
         repos: The repositories the action may target (``owner/repo``, or
-            ``host/owner/repo`` outside github.com); the strictest one counts.
+            ``host/path`` outside github.com, e.g. ``host/group/sub/repo``);
+            the strictest one counts.
         what: A short description for messages, e.g. ``git push``.
         force: Whether the push may overwrite remote history (``--force``,
             ``-f``, ``--force-with-lease``, ``--mirror``, ``+refspec``).
@@ -321,12 +468,15 @@ class Shell:
             or ``url.*`` keys, so that git's answers may be outdated.
         alias_config: Whether an earlier ``git config`` wrote ``alias.*``
             keys, which can't be looked up before the command runs.
+        exported: Variables exported earlier in the command line, which the
+            commands after it see in their environment.
     """
 
     variables: dict[str, str] = field(default_factory=dict)
     remotes: dict[str, list[str]] = field(default_factory=dict)
     remote_config: bool = False
     alias_config: bool = False
+    exported: set[str] = field(default_factory=set)
 
 
 @dataclass
@@ -355,6 +505,8 @@ class RepoEntry:
         data: The whole entry, for the profile's fields.
         allowed: The entry's ``allowed_actions``.
         merge_asks: The entry's guarded paths, if any.
+        unknown_host: Whether the entry stands in for a host that no entry
+            names (``contributor``), rather than coming from the file.
     """
 
     pattern: str
@@ -362,6 +514,7 @@ class RepoEntry:
     data: Mapping[str, Any]
     allowed: frozenset[str] = frozenset()
     merge_asks: MergeAsks | None = None
+    unknown_host: bool = False
 
 
 @dataclass(frozen=True)
@@ -393,14 +546,29 @@ class Profiles:
         Returns:
             The matching entry, or None if the repository is unknown. A
             repository outside github.com that has no entry of its own is
-            looked up as ``owner/repo``, so that SSH host aliases of GitHub
-            get its profile.
+            unknown if another entry names its host; it is looked up as
+            ``owner/repo`` if its host is an SSH alias of github.com, so that
+            such aliases get the GitHub profile; on any other host it gets
+            the ``contributor`` profile.
         """
         entry = self._lookup(repo)
-        if entry is None and repo.count("/") == 2:
-            # A host other than github.com, e.g. an SSH alias for it
-            entry = self._lookup(repo.split("/", 1)[1])
-        return entry
+        if entry is not None or repo.count("/") < 2:
+            return entry
+        host, rest = repo.split("/", 1)
+        if any(glob_match(known, host) for known in self.hosts()):
+            return None
+        if rest.count("/") == 1 and ssh_hostname(host) in GITHUB_SSH_HOSTS:
+            return self._lookup(rest)
+        return RepoEntry(host, "contributor", {}, unknown_host=True)
+
+    def hosts(self) -> set[str]:
+        """List the hosts that host-qualified entries name.
+
+        Returns:
+            The first part of every pattern with three or more parts.
+        """
+        patterns = (e.pattern for e in (*self.listed, *self.mapped))
+        return {p.split("/", 1)[0] for p in patterns if p.count("/") >= 2}
 
     def _lookup(self, repo: str) -> RepoEntry | None:
         """Find the entry for a repository name as given.
@@ -443,20 +611,69 @@ def normalise_repo(host: str, path: str) -> str | None:
 
     Args:
         host: The host, e.g. ``github.com``.
-        path: ``owner/repo``, possibly with ``.git`` or a trailing ``/``.
+        path: ``owner/repo`` (outside github.com also ``group/sub/repo``),
+            possibly with ``.git`` or a trailing ``/``.
 
     Returns:
-        ``owner/repo`` (``host/owner/repo`` outside github.com), lower case, or
-        None if the path is not ``owner/repo``.
+        ``owner/repo`` (``host/path`` outside github.com), lower case, or None
+        if the path names no repository.
     """
     path = path.strip("/")
     path = path.removesuffix(".git")
     parts = path.split("/")
-    if len(parts) != 2 or not all(parts):
-        return None
     host = host.lower()
+    github = host in GITHUB_HOSTS
+    if len(parts) < 2 or (github and len(parts) != 2) or not all(parts):
+        return None
     name = "/".join(parts).lower()
-    return name if host in ("github.com", "www.github.com") else f"{host}/{name}"
+    return name if github else f"{host}/{name}"
+
+
+@functools.lru_cache(maxsize=64)
+def ssh_hostname(host: str) -> str | None:
+    """Resolve an SSH host alias with ``ssh -G``, which only reads the configuration.
+
+    Args:
+        host: The host or alias of a remote URL.
+
+    Returns:
+        The host name the alias stands for, lower case, or None if ssh fails or
+        the host is no plain name.
+    """
+    if not SSH_HOST.fullmatch(host):
+        return None
+    try:
+        result = subprocess.run(
+            ["ssh", "-G", "--", host],
+            capture_output=True,
+            text=True,
+            timeout=SSH_TIMEOUT,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if result.returncode != 0:
+        return None
+    for line in result.stdout.splitlines():
+        key, _, value = line.partition(" ")
+        if key == "hostname":
+            return value.strip().lower()
+    return None
+
+
+def host_of(value: str) -> str | None:
+    """Get the host from a host setting such as ``GITLAB_HOST``.
+
+    Args:
+        value: A host or a URL, possibly with a port and a path.
+
+    Returns:
+        The host, lower case, or None if the value is empty.
+    """
+    if "://" in value:
+        value = value.split("://", 1)[1]
+    host = value.split("/", 1)[0].rpartition("@")[2].split(":", 1)[0].lower()
+    return host or None
 
 
 def repo_from_url(url: str) -> str | None:
@@ -971,44 +1188,34 @@ def gh_default_repos(ctx: Context) -> tuple[str, ...]:
     return tuple(dict.fromkeys(repos))
 
 
-def split_options(
-    args: Sequence[str], value_options: Iterable[str]
-) -> tuple[dict[str, list[str]], list[str]]:
-    """Split command arguments into options and positionals.
+def command_head(words: Sequence[str]) -> tuple[list[str], list[str]]:
+    """Split a gh or glab command into its command words and its arguments.
+
+    The first two words that aren't options name the command (``api`` takes
+    no subcommand); options before them (``-R x``, ``--yes=true``) go behind
+    it, as cobra passes them on to the subcommand.
 
     Args:
-        args: The arguments.
-        value_options: Options that take a value.
+        words: The words from ``gh`` or ``glab`` on.
 
     Returns:
-        The values of each option (an empty string for flags) and the
-        positional arguments.
+        The command words (e.g. ``["pr", "merge"]``) and the other arguments.
     """
-    value_options = frozenset(value_options)
-    options: dict[str, list[str]] = {}
-    positionals: list[str] = []
-    i = 0
-    while i < len(args):
-        arg = args[i]
-        if arg == "--":
-            positionals.extend(args[i + 1 :])
-            break
-        if arg.startswith("--") and "=" in arg:
-            name, _, value = arg.partition("=")
-        elif arg in value_options:
-            name, value = arg, args[i + 1] if i + 1 < len(args) else ""
-            i += 1
-        elif len(arg) > 2 and arg[:2] in value_options and not arg.startswith("--"):
-            name, value = arg[:2], arg[2:]
+    head: list[str] = []
+    moved: list[str] = []
+    i = 1
+    while i < len(words) and len(head) < 2 and head != ["api"]:
+        arg = words[i]
+        if arg in ("-R", "--repo"):
+            moved += words[i : i + 2]
+            i += 2
         elif arg.startswith("-") and arg != "-":
-            name, value = arg, ""
-        else:
-            positionals.append(arg)
+            moved.append(arg)
             i += 1
-            continue
-        options.setdefault(name, []).append(value)
-        i += 1
-    return options, positionals
+        else:
+            head.append(arg)
+            i += 1
+    return head, list(words[i:]) + moved
 
 
 def gh_actions(words: Sequence[str], ctx: Context) -> list[Action]:
@@ -1024,23 +1231,7 @@ def gh_actions(words: Sequence[str], ctx: Context) -> list[Action]:
     Raises:
         GateError: If a gated action's target can't be determined.
     """
-    # The first two words that aren't --repo/-R (which may come before the
-    # subcommand) name the command; the repository options go behind it
-    head: list[str] = []
-    moved: list[str] = []
-    i = 1
-    while i < len(words) and len(head) < 2:
-        arg = words[i]
-        if arg in ("-R", "--repo"):
-            moved += words[i : i + 2]
-            i += 2
-        elif arg.startswith(("--repo=", "-R")):
-            moved.append(arg)
-            i += 1
-        else:
-            head.append(arg)
-            i += 1
-    rest = list(words[i:]) + moved
+    head, rest = command_head(words)
     if head == ["pr", "merge"]:
         return gh_pr_merge(rest, ctx)
     if head == ["pr", "edit"]:
@@ -1058,10 +1249,13 @@ class PullMerge(Action):
         pr: The PR number, or None if the command doesn't name one (a branch,
             the current branch, a branch merge through the API).
         auto: Whether the merge is an auto-merge, which happens later.
+        gitlab: Whether it merges a GitLab merge request, whose files the
+            gate can't list.
     """
 
     pr: str | None = None
     auto: bool = False
+    gitlab: bool = False
 
 
 @dataclass(frozen=True)
@@ -1112,7 +1306,7 @@ def gh_pr_edit(args: Sequence[str], ctx: Context) -> list[Action]:
     Raises:
         GateError: If the repository of a base change can't be determined.
     """
-    options, positionals = split_options(args, GH_PR_EDIT_VALUE_OPTIONS)
+    options, positionals = split_cobra(args, GH_PR_EDIT_VALUE_OPTIONS)
     if not ({"-B", "--base"} & set(options)):
         return []
     repo_values = options.get("-R", []) + options.get("--repo", [])
@@ -1141,7 +1335,7 @@ def gh_pr_merge(args: Sequence[str], ctx: Context) -> list[Action]:
     Raises:
         GateError: If the repository can't be determined.
     """
-    options, positionals = split_options(args, GH_PR_MERGE_VALUE_OPTIONS)
+    options, positionals = split_cobra(args, GH_PR_MERGE_VALUE_OPTIONS)
     if "--disable-auto" in options:
         return []
     repo_values = options.get("-R", []) + options.get("--repo", [])
@@ -1177,7 +1371,7 @@ def gh_api(args: Sequence[str], ctx: Context) -> list[Action]:
     Raises:
         GateError: If a gated call's repository can't be determined.
     """
-    options, positionals = split_options(args, GH_API_VALUE_OPTIONS)
+    options, positionals = split_cobra(args, GH_API_VALUE_OPTIONS)
     if not positionals:
         return []
     fields = [v for o in GH_API_FIELD_OPTIONS for v in options.get(o, [])]
@@ -1242,22 +1436,447 @@ def graphql_actions(fields: Sequence[str], ctx: Context) -> list[Action]:
         GateError: If the call holds a gated mutation or its query can't be
             read.
     """
+    for text in graphql_queries(fields, ctx):
+        for mutation in GRAPHQL_MUTATIONS:
+            if re.search(rf"\b{mutation}\b", text):
+                raise GateError(f"the GraphQL mutation {mutation} targets a repository by node ID")
+    return []
+
+
+def graphql_queries(fields: Sequence[str], ctx: Context) -> list[str]:
+    """Read the GraphQL queries of a gh or glab API call.
+
+    Args:
+        fields: The field values (``key=value``); ``query=@file`` is read
+            from the file.
+        ctx: The command's context.
+
+    Returns:
+        The query texts.
+
+    Raises:
+        GateError: If a query comes from stdin, its file can't be read, or it
+            holds a command substitution or is a variable the gate can't
+            expand (GraphQL variables such as ``$id`` are fine).
+    """
+    texts: list[str] = []
     for value in fields:
         key, _, text = value.partition("=")
         if key != "query":
             continue
         if text == "@-":
             raise GateError("cannot read a GraphQL query from stdin")
+        # An empty value is what the tokenizer leaves of query=`...`
+        if (
+            not text.strip()
+            or "$(" in text
+            or "`" in text
+            or re.fullmatch(r"\s*\$\{?\w+\}?\s*", text)
+        ):
+            raise GateError("cannot read the GraphQL query: it isn't expanded")
         if text.startswith("@"):
             try:
                 base = ctx.cwd or Path.cwd()
                 text = (base / text[1:]).read_text(encoding="utf-8")[:1_000_000]
             except (OSError, UnicodeDecodeError):
                 raise GateError(f"cannot read the GraphQL query {text[1:]!r}") from None
-        for mutation in GRAPHQL_MUTATIONS:
-            if re.search(rf"\b{mutation}\b", text):
-                raise GateError(f"the GraphQL mutation {mutation} targets a repository by node ID")
+        texts.append(text)
+    return texts
+
+
+def split_cobra(
+    args: Sequence[str], value_options: Iterable[str]
+) -> tuple[dict[str, list[str]], list[str]]:
+    """Split gh or glab arguments into options and positionals, as cobra reads them.
+
+    A cluster of short flags (``-fy``) counts as each flag; a short option
+    that takes a value takes the rest of the cluster (``-yRgroup/repo``,
+    ``-R=group/repo``) or the next argument.
+
+    Args:
+        args: The arguments.
+        value_options: Options that take a value.
+
+    Returns:
+        The values of each option (an empty string for flags) and the
+        positional arguments.
+    """
+    value_options = frozenset(value_options)
+    options: dict[str, list[str]] = {}
+    positionals: list[str] = []
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        if arg == "--":
+            positionals.extend(args[i + 1 :])
+            break
+        if arg.startswith("--"):
+            name, eq, value = arg.partition("=")
+            if not eq and name in value_options:
+                value = args[i + 1] if i + 1 < len(args) else ""
+                i += 1
+            options.setdefault(name, []).append(value)
+        elif arg.startswith("-") and arg != "-":
+            for j, char in enumerate(arg[1:], start=1):
+                name = "-" + char
+                if name in value_options:
+                    # -Rvalue and, as pflag reads it, -R=value
+                    value = arg[j + 1 :].removeprefix("=")
+                    if not value:
+                        value = args[i + 1] if i + 1 < len(args) else ""
+                        i += 1
+                    options.setdefault(name, []).append(value)
+                    break
+                options.setdefault(name, []).append("")
+        else:
+            positionals.append(arg)
+        i += 1
+    return options, positionals
+
+
+def flag_value(values: Sequence[str]) -> bool | None:
+    """Read a boolean flag as cobra does: the last value counts.
+
+    Args:
+        values: The flag's values (an empty string for the bare flag).
+
+    Returns:
+        None if the flag isn't given, False for a false value (``false``,
+        ``0``, ``f``), True otherwise, also for a value cobra would reject.
+    """
+    if not values:
+        return None
+    return values[-1].lower() not in ("false", "0", "f")
+
+
+def option_values(options: Mapping[str, list[str]], *names: str) -> list[str]:
+    """Collect the values of an option given under several names.
+
+    Args:
+        options: Output of ``split_cobra``.
+        *names: The option's names, e.g. ``-R`` and ``--repo``.
+
+    Returns:
+        The values, by name in the given order.
+    """
+    return [value for name in names for value in options.get(name, [])]
+
+
+def gitlab_hosts(ctx: Context, default: bool = True) -> tuple[str, ...]:
+    """Find the GitLab hosts that glab may use for a project path without a host.
+
+    Args:
+        ctx: The command's context.
+        default: Whether glab's default host may apply: for ``--repo``, glab
+            takes the host from its configuration (which the gate doesn't
+            read) or ``gitlab.com``; ``glab api`` takes the working
+            directory's host instead.
+
+    Returns:
+        The host from ``GITLAB_HOST`` (or ``GITLAB_URI``, ``GITLAB_URL``,
+        ``GL_HOST``) as glab sees it; else the hosts of the working
+        directory's remotes outside github.com, and ``gitlab.com`` where the
+        default applies or no remote names a host.
+
+    Raises:
+        GateError: If a host variable holds a value the gate can't expand.
+    """
+    shell = ctx.shell
+    for name in GITLAB_HOST_ENVS:
+        if name in ctx.env:
+            value = ctx.env[name]
+        elif name in shell.variables and (
+            name in shell.exported or name in os.environ or "$" in shell.variables[name]
+        ):
+            # An unknown value may also be a prefix the tokenizer split off
+            # (GITLAB_HOST=$(pick) glab ...)
+            value = shell.variables[name]
+        else:
+            # A plain assignment without export isn't in glab's environment
+            value = os.environ.get(name, "")
+        if "$" in value or "`" in value:
+            raise GateError(f"cannot tell the GitLab host: {name} isn't expanded")
+        host = host_of(value)
+        if host:
+            return (host,)
+    hosts = [r.split("/", 1)[0] for r in working_dir_repos(ctx) if r.count("/") >= 2]
+    # An SSH alias of github.com is no GitLab host
+    hosts = [h for h in hosts if ssh_hostname(h) not in GITHUB_SSH_HOSTS]
+    if default or not hosts:
+        hosts.append(DEFAULT_GITLAB_HOST)
+    return tuple(dict.fromkeys(hosts))
+
+
+def working_dir_repos(ctx: Context) -> list[str]:
+    """List the repositories of the working directory's remotes.
+
+    Args:
+        ctx: The command's context.
+
+    Returns:
+        The normalised repositories of all remotes, in git's order; remotes
+        with local paths or unreadable URLs are left out.
+    """
+    repos: list[str] = []
+    for name in (run_git(["remote"], ctx) or "").split():
+        repo = repo_from_url(run_git(["remote", "get-url", name], ctx) or "")
+        if repo:
+            repos.append(repo)
+    return repos
+
+
+def glab_repo(value: str, ctx: Context) -> tuple[str, ...]:
+    """Get the repositories a glab ``--repo`` value may name.
+
+    Args:
+        value: ``OWNER/REPO``, ``GROUP/NAMESPACE/REPO``, a URL (also of a
+            merge request) or a git URL.
+        ctx: The command's context.
+
+    Returns:
+        The normalised candidates. A path without a host gets each host of
+        ``gitlab_hosts``; a path whose first part looks like a host (has a
+        dot) is also read as ``host/path``.
+
+    Raises:
+        GateError: If the value names no repository.
+    """
+    candidates: list[str | None] = []
+    if re.match(r"^[^/]*:", value):
+        # A URL or a git URL, possibly of a merge request
+        candidates.append(repo_from_url(value.split("/-/", 1)[0]))
+    else:
+        candidates += [normalise_repo(host, value) for host in gitlab_hosts(ctx)]
+        first, _, rest = value.strip("/").partition("/")
+        if "." in first:
+            candidates.append(normalise_repo(first, rest))
+    repos = tuple(dict.fromkeys(r for r in candidates if r))
+    if not repos:
+        raise GateError(f"cannot read the repository {value!r}")
+    return repos
+
+
+def glab_default_repos(ctx: Context) -> tuple[str, ...]:
+    """Find the repositories that glab may pick from the working directory.
+
+    Every remote counts, so that the strictest profile applies.
+
+    Args:
+        ctx: The command's context.
+
+    Returns:
+        The candidate repositories.
+
+    Raises:
+        GateError: If there are none.
+    """
+    repos = working_dir_repos(ctx)
+    if not repos:
+        raise GateError("cannot tell which repository glab targets")
+    return tuple(dict.fromkeys(repos))
+
+
+def glab_target(options: Mapping[str, list[str]], selector: str, ctx: Context) -> tuple[str, ...]:
+    """Find the project a glab ``mr`` command acts on.
+
+    Args:
+        options: The command's options.
+        selector: The first positional argument (an MR number, branch or URL),
+            or an empty string.
+        ctx: The command's context.
+
+    Returns:
+        The repositories of ``--repo`` and of a merge request URL (both
+        count), else those of the working directory.
+
+    Raises:
+        GateError: If the project can't be determined.
+    """
+    values = option_values(options, *GLAB_REPO_FLAGS)
+    repos = glab_repo(values[-1], ctx) if values else ()
+    if re.match(r"^https?://", selector):
+        repos = (*repos, *glab_repo(selector, ctx))
+    return tuple(dict.fromkeys(repos)) or glab_default_repos(ctx)
+
+
+def check_expanded(options: Mapping[str, list[str]], positionals: Sequence[str]) -> None:
+    """Make sure no word that decides what glab does is left unexpanded.
+
+    An unexpanded word (an unknown variable, a command substitution) may turn
+    into a flag such as ``--push``, a method, an endpoint or a project.
+    Values of text options (titles, descriptions, fields) can't.
+
+    Args:
+        options: The command's options.
+        positionals: The command's positional arguments.
+
+    Raises:
+        GateError: If such a word holds ``$`` or a backquote.
+    """
+    words = [*positionals, *options]
+    words += [
+        v for name, values in options.items() if name not in GLAB_TEXT_OPTIONS for v in values
+    ]
+    for word in words:
+        if "$" in word or "`" in word:
+            raise GateError(f"cannot tell what glab does: {word!r} isn't expanded")
+
+
+def glab_actions(words: Sequence[str], ctx: Context) -> list[Action]:
+    """Find gated actions in a glab command.
+
+    Args:
+        words: The words from ``glab`` on.
+        ctx: The command's context.
+
+    Returns:
+        The gated actions.
+
+    Raises:
+        GateError: If a gated action's target can't be determined.
+    """
+    head, rest = command_head(words)
+    if head in (["mr", "merge"], ["mr", "accept"]):
+        options, positionals = split_cobra(rest, GLAB_MR_MERGE_VALUE_OPTIONS)
+        check_expanded(options, positionals)
+        selector = positionals[0] if positionals else ""
+        repos = glab_target(options, selector, ctx)
+        number = re.fullmatch(r"!?(\d+)|https?://.*/-/merge_requests/(\d+)/?(?:[?#].*)?", selector)
+        pr = (number[1] or number[2]) if number else None
+        # glab merges once the pipeline passes unless --auto-merge=false
+        auto = flag_value(options.get("--auto-merge", [])) is not False
+        return [PullMerge("merge", repos, "glab mr merge", pr=pr, auto=auto, gitlab=True)]
+    if head == ["mr", "create"]:
+        return glab_mr_create(rest, ctx)
+    key = tuple(head)
+    if key in GLAB_PUSH_COMMANDS:
+        options, positionals = split_cobra(rest, GLAB_PUSH_COMMANDS[key])
+        check_expanded(options, positionals)
+        # An MR URL names the project; a release's tag or an MR number doesn't
+        selector = positionals[0] if positionals and key[0] == "mr" else ""
+        return [Action("push", glab_target(options, selector, ctx), f"glab {' '.join(key)}")]
+    if head[:1] == ["api"]:
+        return glab_api(head[1:] + rest, ctx)
     return []
+
+
+def glab_mr_create(args: Sequence[str], ctx: Context) -> list[Action]:
+    """Turn ``glab mr create`` arguments into actions.
+
+    The command pushes the source branch with ``--push``, or with ``--fill``
+    unless ``--push=false`` is given; ``--create-source-branch`` creates it
+    through the API; ``--auto-merge`` merges the MR once its checks pass.
+
+    Args:
+        args: Arguments after ``create``.
+        ctx: The command's context.
+
+    Returns:
+        A push to the head project (``--head``, else ``--repo`` and the
+        working directory's remotes) and a merge of the target project, as
+        far as the options call for them.
+
+    Raises:
+        GateError: If a gated action's project can't be determined.
+    """
+    options, positionals = split_cobra(args, GLAB_MR_CREATE_VALUE_OPTIONS)
+    check_expanded(options, positionals)
+    push = flag_value(options.get("--push", []))
+    fill = flag_value(option_values(options, "-f", "--fill"))
+    branch = flag_value(options.get("--create-source-branch", []))
+    pushes = bool(push or (fill and push is None))
+    actions: list[Action] = []
+    if pushes or branch:
+        heads = option_values(options, "-H", "--head")
+        repos = option_values(options, *GLAB_REPO_FLAGS)
+        if heads:
+            targets = glab_repo(heads[-1], ctx)
+        else:
+            targets = glab_repo(repos[-1], ctx) if repos else ()
+            try:
+                targets = (*targets, *glab_default_repos(ctx))
+            except GateError:
+                if not targets:
+                    raise
+        what = "glab mr create --push" if pushes else "glab mr create --create-source-branch"
+        actions.append(Action("push", tuple(dict.fromkeys(targets)), what))
+    if flag_value(options.get("--auto-merge", [])):
+        merged = glab_target(options, "", ctx)
+        actions.append(
+            PullMerge("merge", merged, "glab mr create --auto-merge", auto=True, gitlab=True)
+        )
+    return actions
+
+
+def glab_api(args: Sequence[str], ctx: Context) -> list[Action]:
+    """Turn ``glab api`` arguments into actions.
+
+    Args:
+        args: Arguments after ``api``.
+        ctx: The command's context.
+
+    Returns:
+        The gated actions: ref changes and merges below ``projects/<id>/``.
+
+    Raises:
+        GateError: If a gated call's project can't be determined, or the call
+            is a GraphQL mutation (whose target the gate can't tell).
+    """
+    options, positionals = split_cobra(args, GLAB_API_VALUE_OPTIONS)
+    check_expanded(options, positionals)
+    if not positionals:
+        return []
+    fields = option_values(options, "-f", "--raw-field", "-F", "--field")
+    methods = option_values(options, "-X", "--method")
+    if methods:
+        method = methods[-1].upper()
+    elif fields or "--form" in options or "--input" in options:
+        method = "POST"
+    else:
+        method = "GET"
+    endpoint = positionals[0]
+    hostnames = options.get("--hostname", [])
+    url = re.match(r"^https?://([^/]+)/(.*)$", endpoint, re.IGNORECASE)
+    if url:
+        hostnames = [url[1]]
+        endpoint = url[2]
+    # Normalise as the server does: no query or fragment, no empty path parts,
+    # no format suffix; also below a relative URL root (https://host/gitlab/api/v4/...)
+    endpoint = re.sub(r"/+", "/", re.split(r"[?#]", endpoint, maxsplit=1)[0]).strip("/")
+    endpoint = re.sub(r"^(?:[^/]+/)*?api/v4/", "", endpoint).strip("/").removesuffix(".json")
+    if re.search(r"(?:^|/)graphql$", endpoint):
+        # Broader than for gh: any GitLab mutation asks, since mutations name
+        # their project by ID or path and GitLab has many that change refs or
+        # merge. --input files are read as plain text, so a JSON body counts
+        inputs = [f"query=@{i}" for i in options.get("--input", [])]
+        for text in graphql_queries(fields + inputs, ctx):
+            # A JSON body may spell the query with escapes (\u006dutation)
+            with contextlib.suppress(ValueError):
+                text += json.dumps(json.loads(text), ensure_ascii=False)
+            if re.search(r"\bmutation\b", text):
+                raise GateError("a GitLab GraphQL mutation names its target by ID or path")
+        return []
+    m = re.match(r"^projects/([^/]+)/(.+)$", endpoint)
+    if m is None:
+        return []
+    kinds = [k for p, ms, k in GITLAB_API_RULES if method in ms and p.match(m[2])]
+    if not kinds:
+        return []
+    what = f"glab api {method} {endpoint}"
+    project = urllib.parse.unquote(m[1])
+    repos: tuple[str, ...] = ()
+    if ":" in project:
+        if not set(re.findall(r":(\w+)", project)) <= GLAB_PLACEHOLDERS:
+            raise GateError(f"cannot tell which repository {what} targets (custom placeholder)")
+        repos = glab_default_repos(ctx)
+    elif not project.isdigit():
+        hosts = [h for h in map(host_of, hostnames[-1:]) if h]
+        hosts = hosts or list(gitlab_hosts(ctx, default=False))
+        repos = tuple(dict.fromkeys(r for h in hosts if (r := normalise_repo(h, project))))
+    if kinds[0] == "merge":
+        mr = re.search(r"merge_requests/(\d+)", m[2])
+        return [PullMerge("merge", repos, what, pr=mr[1] if mr else None, gitlab=True)]
+    return [Action("push", repos, what)]
 
 
 @dataclass(frozen=True)
@@ -1551,7 +2170,7 @@ def actions_in(
     try:
         tokens = tokenize(text)
     except ValueError:
-        if re.search(r"\b(git|gh)\b", text) and re.search(r"\b(push|merge|api)\b", text):
+        if re.search(r"\b(git|gh|glab)\b", text) and re.search(r"\b(push|merge|api|mr)\b", text):
             raise GateError("cannot parse the command") from None
         return []
     actions: list[Action] = []
@@ -1587,6 +2206,10 @@ def actions_in(
         name = os.path.basename(words[0]).removesuffix(".exe")
         if name in ("export", "declare", "typeset", "local", "readonly"):
             assigned = dict(w.partition("=")[::2] for w in words[1:] if "=" in w)
+            flags = "".join(w[1:] for w in words[1:] if w.startswith("-"))
+            if name == "export" or "x" in flags:
+                names = (w.partition("=")[0] for w in words[1:] if not w.startswith("-"))
+                shell.exported.update(names)
             if sure:
                 remember(assigned, shell)
             else:
@@ -1609,6 +2232,8 @@ def actions_in(
             actions += git_actions(words, ctx, depth)
         elif name == "gh":
             actions += gh_actions(words, ctx)
+        elif name == "glab":
+            actions += glab_actions(words, ctx)
     return actions
 
 
@@ -1903,6 +2528,10 @@ def guarded_merge(
     tail = f"PRs that touch guarded paths wait for {who}"
     if not isinstance(action, PullMerge) or action.pr is None:
         return Decision("ask", f"{where}: cannot tell which PR it merges; {tail}")
+    if action.gitlab:
+        return Decision(
+            "ask", f"{where}: cannot list the files of GitLab merge request !{action.pr}; {tail}"
+        )
     if any(other.kind == "push" for other in others):
         return Decision(
             "ask",
@@ -2127,6 +2756,17 @@ def evaluate(command: str, cwd: Path | None, session: str, config: Path) -> Deci
                     )
                 continue
             decision = decide(action, repo, entry, profiles, actions)
+            if decision and entry.unknown_host:
+                hint = (
+                    " (for glab, name the host: a full URL in --repo, or GITLAB_HOST)"
+                    if action.what.startswith("glab")
+                    else ""
+                )
+                decision = Decision(
+                    decision.verdict,
+                    f"{decision.reason}; {entry.pattern} is an unknown host: record the "
+                    f"repository in {profiles.path}{hint}",
+                )
             if decision:
                 decisions.append(Decision(decision.verdict, PREFIX + decision.reason))
     if not decisions:
@@ -2154,7 +2794,7 @@ def main(stdin: str, environ: Mapping[str, str]) -> str:
         if payload.get("tool_name") != "Bash":
             return ""
         command = payload.get("tool_input", {}).get("command", "")
-        if not isinstance(command, str) or not re.search(r"\b(git|gh)\b", command):
+        if not isinstance(command, str) or not re.search(r"\b(git|gh|glab)\b", command):
             return ""
         cwd = Path(payload.get("cwd") or os.getcwd())
         session = str(payload.get("session_id") or "")

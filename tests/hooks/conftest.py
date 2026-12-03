@@ -12,6 +12,13 @@ from pathlib import Path
 
 import pytest
 
+import profile_gate as pg
+
+# The real resolver, before the fixture below replaces it
+REAL_SSH_HOSTNAME = pg.ssh_hostname
+# SSH host aliases the tests treat as GitHub (the fixture's stand-in for ssh -G)
+GITHUB_ALIASES = frozenset({"github-work", "github.com-work"})
+
 PROFILES_LIST = """\
 version: 1
 unknown: ask
@@ -87,7 +94,7 @@ def git(cwd: Path, *args: str) -> str:
 
 @pytest.fixture(autouse=True)
 def isolated_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Isolate git and the state directory from the user's configuration.
+    """Isolate git, glab, ssh and the state directory from the user's configuration.
 
     Args:
         tmp_path: The test's directory.
@@ -99,8 +106,28 @@ def isolated_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(home / ".gitconfig"))
     monkeypatch.setenv("LLOPING_LLAMA_STATE_DIR", str(tmp_path / "state"))
-    for name in ("GH_REPO", "CLAUDE_PLUGIN_DATA", "XDG_STATE_HOME", "GIT_DIR"):
+    for name in (
+        "GH_REPO",
+        "CLAUDE_PLUGIN_DATA",
+        "XDG_STATE_HOME",
+        "GIT_DIR",
+        *pg.GITLAB_HOST_ENVS,
+    ):
         monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(pg, "ssh_hostname", fake_ssh_hostname)
+    REAL_SSH_HOSTNAME.cache_clear()
+
+
+def fake_ssh_hostname(host: str) -> str | None:
+    """Resolve SSH host aliases without reading the user's SSH configuration.
+
+    Args:
+        host: The host or alias.
+
+    Returns:
+        ``github.com`` for the aliases in ``GITHUB_ALIASES``, else the host.
+    """
+    return "github.com" if host in GITHUB_ALIASES else host
 
 
 @pytest.fixture

@@ -12,6 +12,9 @@
 # characters except `/`). A repository without a match is unknown: the agent
 # asks you once, then records the answer here (`unknown: ask`; the
 # profile-gate hook then asks once per session, or denies with `unknown: deny`).
+# Repositories outside github.com (e.g. on GitLab) are named with their host,
+# `<host>/<path>`; the hook gives a host that no entry names the contributor
+# profile.
 #
 # The profile-gate hook (docs: "Profile gate") reads this file when
 # LLOPING_LLAMA_PROFILES points to it. It denies or asks before pushes and
@@ -89,6 +92,9 @@ repositories:
     extra_rights: []
   - match: upstream-org/*
     profile: contributor
+  - match: gitlab.example.org/group/project   # GitLab: host/path, subgroups allowed
+    profile: owner-shared
+    co_owners: [erin]                          # handles on that host
   - match: you/agent-kit
     profile: owner-sole
     merge_asks:           # PRs that change what agents may do wait for you

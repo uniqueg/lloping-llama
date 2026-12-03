@@ -1,10 +1,11 @@
 # Profile gate
 
 `profile-gate` is a `PreToolUse` hook for the Bash tool. It applies the repository profiles of your
-overlay's `profiles.yaml` (see [Profiles](profiles.md)) to `gh` and `git` commands: before a command
-runs, it finds the actions that change a GitHub repository, works out which repository each one
-targets and answers `deny` or `ask` where the profile doesn't allow the action, or where a merge
-touches [guarded paths](#guarded-paths).
+overlay's `profiles.yaml` (see [Profiles](profiles.md)) to `gh`, `glab` and `git` commands: before a
+command runs, it finds the actions that change a GitHub or GitLab repository, works out which
+repository each one targets and answers `deny` or `ask` where the profile doesn't allow the action,
+or where a merge touches [guarded paths](#guarded-paths). See [GitLab](#gitlab) for `glab` and
+GitLab remotes.
 
 It never answers `allow`. An action the profile allows is left to your other permission rules
 (settings, auto mode, your global rules), so the gate can only add restrictions.
@@ -55,14 +56,25 @@ Without the plugin, register the script yourself, next to the `env` entry above:
 Action  Commands
 ------  -------------------------------------------------------------------------------
 push    git push (and git aliases that run it); gh api calls that create, update or
-        delete refs (git/refs), rename branches, update a PR branch, or write contents
-merge   gh pr merge (also --auto); gh api PUT pulls/<n>/merge and POST merges
+        delete refs (git/refs), rename branches, update a PR branch, or write contents;
+        glab mr create with --push, --fill (unless --push=false) or
+        --create-source-branch; glab mr rebase; glab mr for; glab release create;
+        glab stack sync; glab api calls that create or delete branches or tags, write
+        files, commits or a changelog, create a release (and its tag), or rebase an MR
+merge   gh pr merge (also --auto); gh api PUT pulls/<n>/merge and POST merges;
+        glab mr merge (and its alias accept); glab mr create --auto-merge;
+        glab api PUT merge_requests/<n>/merge and POST merge_trains/merge_requests/<n>
 ```
 
-Everything else passes: other `git` and `gh` commands, reads through `gh api`, and commands without
-`git` or `gh`. GraphQL calls (`gh api graphql`) that run a merging or ref-changing mutation (e.g.
-`mergePullRequest`, `createRef`), in a `query` field or an `--input` file, always ask, because
-they name their target by node ID. So do gated calls to `repositories/<id>/...` routes.
+Everything else passes: other `git`, `gh` and `glab` commands, reads through `gh api` and
+`glab api` (a `glab api` call with a word the gate can't expand asks, see [GitLab](#gitlab)), and
+commands without `git`, `gh` or `glab`. GraphQL calls (`gh api graphql`) that run a merging or
+ref-changing mutation (e.g. `mergePullRequest`, `createRef`), in a `query` field or an `--input`
+file, always ask, because they name their target by node ID; so does a `query` the gate can't read
+(`query="$(cat f)"`, `query="$Q"`; GraphQL variables such as `$id` are fine). So do gated calls to
+`repositories/<id>/...` routes. Options before the subcommand (`gh pr -R x merge`,
+`glab mr --yes=true merge`) and `-R` at the end of a short-flag cluster (`gh pr merge -dR x`) are
+read as gh and glab read them.
 
 ## Verdicts
 
@@ -171,12 +183,94 @@ after `&&` or `||`, in a pipeline, a subshell, a conditional or a loop. A remote
 git reports, e.g. in a repository the command creates. A `git config` that writes `remote.*` or
 `url.*` keys before a push makes the push ask, and so does a git alias set earlier in the same
 command. Remotes whose URLs are local paths are nothing to gate. Names are matched
-case-insensitively as `owner/repo`; remotes outside github.com as `host/owner/repo`,
-and, if that has no entry, as `owner/repo`, so that SSH host aliases for GitHub (e.g.
-`github-work:owner/repo`) get the repository's profile.
+case-insensitively as `owner/repo`; remotes outside github.com as `host/path` (see
+[GitLab](#gitlab) for hosts without entries and SSH host aliases for GitHub, e.g.
+`github-work:owner/repo`).
 
 Where the gate can't tell the target of a gated action (an unknown remote, `cd -`, a directory that
 doesn't exist yet, unbalanced quotes), it asks.
+
+## GitLab
+
+The gate treats GitLab like GitHub: the same profiles, verdicts and force-push rule apply. GitLab
+repositories are named with their host, as `host/path` in `profiles.yaml`, e.g.
+`gitlab.example.org/group/project` or, with subgroups, `gitlab.example.org/group/sub/project`
+(`*` matches within one part, as for GitHub names).
+
+```text
+Command               Repository
+--------------------  ---------------------------------------------------------------------
+git push              the remote's push URLs, as for GitHub; GitLab paths may have subgroups
+glab mr merge,        --repo/-R (a URL, a git URL or a path) and the project of an MR URL
+glab mr rebase,       (both count), else every remote of the working directory (the
+glab mr for,          strictest one counts)
+glab release create,
+glab stack sync
+glab mr create        pushes: --head, else --repo and the working directory's remotes;
+                      --auto-merge: as glab mr merge
+glab api              projects/<id>/... in the endpoint (also after a URL and api/v4/, e.g.
+                      https://host/gitlab/api/v4/projects/...): a URL-encoded path
+                      (group%2Fproject) on the host of --hostname or the endpoint's URL;
+                      :id, :fullpath and the other built-in placeholders as glab mr merge
+                      without --repo
+```
+
+A project path without a host gets the host from `GITLAB_HOST` (or `GITLAB_URI`, `GITLAB_URL`,
+`GL_HOST`) as glab sees it: set for the command (`GITLAB_HOST=... glab ...`), exported earlier in
+the command line, or in the environment; a plain assignment that isn't exported doesn't count.
+Without it:
+
+- `-R group/project` counts on `gitlab.com`, glab's default, and on the hosts of the working
+  directory's remotes outside github.com (not SSH aliases of github.com), which stand in for the
+  default host of glab's configuration (`glab config set host`), which the gate doesn't read. The
+  strictest counts, so on a host other than `gitlab.com` pass a full URL
+  (`-R https://gitlab.example.org/group/project`) or set `GITLAB_HOST`; otherwise the unknown host
+  `gitlab.com` denies.
+- `glab api projects/group%2Fproject/...` counts on the hosts of the working directory's remotes
+  (glab's own choice), or `gitlab.com` if there are none.
+
+A three-part `-R` value whose first part has a dot also counts as `host/group/project`.
+
+Hosts:
+
+- A repository on a host that entries of `profiles.yaml` name, but without an entry of its own,
+  is an unknown repository (see [Unknown repositories](#unknown-repositories)).
+- A host that no entry names gets the `contributor` profile: pushes and merges are denied, with a
+  message to record the repository. This also holds for other servers that a remote names (e.g.
+  `ssh://server/srv/git/project.git`); only local paths pass.
+- An SSH host alias of github.com (e.g. `github-work:owner/repo` with `HostName github.com` in your
+  SSH configuration) is looked up as `owner/repo`. The gate asks `ssh -G <host>`, which reads the
+  configuration without connecting.
+
+Changed in 0.6.0: before, a remote on a host other than github.com without an entry of its own
+was always looked up as `owner/repo`, and its path had to have exactly two parts (longer paths
+passed as if local). Now hosts that no entry names get `contributor` rights, also GitHub Enterprise
+and other servers, and `unknown: ask`/`deny` applies only to repositories on hosts that entries
+name. SSH host aliases of github.com keep the GitHub profile only where `ssh` can resolve them;
+record other hosts' repositories in `profiles.yaml`. For gh too, `-R=owner/repo`, `-R` at the end
+of a short-flag cluster and options before the subcommand are now read as gh reads them, so such
+commands get the named repository's verdict instead of the working directory's.
+
+`glab mr merge` waits for the pipeline and merges when it passes unless `--auto-merge=false` is
+given. The verdict is the same either way; with guarded paths, every GitLab merge asks.
+
+Limits on GitLab: a merge of a repository with [guarded paths](#guarded-paths) always asks, because
+the gate can't list a merge request's files. GraphQL calls (`glab api graphql`, also to
+`api/graphql` or a full URL) that hold a `mutation` always ask; an `--input` body is read as text
+and, if it is JSON, decoded. A word that the gate can't expand (an unknown variable, a command
+substitution) asks in `glab mr merge`, `create`, `rebase`, `for`, `glab release create`,
+`glab stack sync` and every `glab api` call, reads included, because it may turn into a flag,
+method, endpoint or project; values of text options such as `--title` or `--description` don't
+count. Because the gate can't tell quoted from unquoted words, an unquoted variable in a text
+option that splits into more words (`-t $T` with `T='x --push'`) isn't seen. A project
+ID (`projects/123/...`), a custom placeholder (`--placeholder`) or a `--head` given as a project ID
+can't be resolved, so the call asks. `glab mr create` without `--head` counts the push against
+`--repo` and all remotes, so in a fork clone whose `upstream` remote is a `contributor` repository
+it is denied; push with `git push` to your fork and pass `--push=false`. `glab stack sync`
+counts as a push, but the gate can't tell whether it overwrites history. Not seen:
+`glab mr update --target-branch` (base changes), other `glab stack` and `glab release` commands,
+`glab repo` commands and glab aliases (`glab alias set`); rely on your permission settings and the
+project's protected branches for these.
 
 ## Force pushes
 
@@ -198,9 +292,9 @@ agents write: chains (`&&`, `||`, `;`, `|`, newlines), subshells, command and pr
 (also in double quotes), loops and conditionals (`do`, `then`, `{`, `!`, fish's `and`/`or`),
 `VAR=value` prefixes, wrappers such as `env`, `sudo`, `timeout` and `command`, `bash -c`, `eval`,
 redirections and git aliases. It does not see through scripts in files, functions, `xargs` input
-or gh aliases (`gh alias set`); variables assigned in a `{ ...; }` group or a function body count
-as set. A quoted argument made only of operator characters (e.g. `-o ";"`) splits the command
-there.
+or gh and glab aliases (`gh alias set`, `glab alias set`); variables assigned in a `{ ...; }` group
+or a function body count as set. A quoted argument made only of operator characters (e.g. `-o ";"`)
+splits the command there.
 
 Here-document bodies are data (a PR body, a Python script), so they are taken out before the
 command is read: their words neither make it unparsable nor count as commands. Two exceptions: when
@@ -215,5 +309,6 @@ past the quotes (`<<E"OF"`), or a missing delimiter line leaves the command as i
 ## Development
 
 The hook is `hooks/profile-gate` (a Bash wrapper that picks the interpreter) and
-`hooks/profile_gate.py`. Its tests (`tests/hooks/`) use local git repositories and never call `gh`.
+`hooks/profile_gate.py`. Its tests (`tests/hooks/`) use local git repositories and never call `gh`,
+`glab` or `ssh`.
 See [Contributing](contributing.md) for the checks.
