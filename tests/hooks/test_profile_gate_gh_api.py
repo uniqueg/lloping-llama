@@ -7,6 +7,7 @@ files it names and the local git configuration.
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -319,3 +320,68 @@ def test_json_escapes_outside_valid_json(tmp_path: Path, profiles_list: Path) ->
     result = run("gh api graphql --input q.json", tmp_path, profiles_list)
     assert result is not None
     assert "mergePullRequest" in result[1]
+
+
+# Third review round of #69
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "gh api graphql -F query=@/dev/stdin",
+        "gh api graphql --input /dev/stdin",
+        "glab api graphql --input /dev/stdin",
+        "gh api graphql -F query=@.",
+    ],
+)
+def test_graphql_query_from_special_file_asks(
+    tmp_path: Path, profiles_list: Path, command: str
+) -> None:
+    """A query from something other than a regular file (stdin, a directory) asks."""
+    result = run(command, tmp_path, profiles_list)
+    assert result is not None, command
+    assert result[0] == "ask", command
+
+
+def test_graphql_query_from_fifo_asks(tmp_path: Path, profiles_list: Path) -> None:
+    """A FIFO would block the hook: ask instead of reading it."""
+    os.mkfifo(tmp_path / "q.graphql")
+    result = run("gh api graphql -F query=@q.graphql", tmp_path, profiles_list)
+    assert result is not None
+    assert result[0] == "ask"
+
+
+@pytest.mark.parametrize("name", ["-", "fifo", "/dev/stdin"])
+def test_pr_base_change_through_special_input(tmp_path: Path, name: str) -> None:
+    """An --input body from stdin, a FIFO or a file named - counts as a base change."""
+    (tmp_path / "-").write_text("{}")
+    os.mkfifo(tmp_path / "fifo")
+    ctx = pg.Context(cwd=tmp_path)
+    args = ["-X", "PATCH", "repos/upstream-org/tool/pulls/1", "--input", name]
+    assert [type(a) for a in pg.gh_api(args, ctx)] == [pg.PullEdit]
+
+
+def test_graphql_base_change_asks(tmp_path: Path, profiles_list: Path) -> None:
+    """The mutation updatePullRequest asks when it changes the base, not for other edits."""
+    base = 'mutation { updatePullRequest(input: {baseRefName: "main"}) { x } }'
+    result = run(f"gh api graphql -f query='{base}'", tmp_path, profiles_list)
+    assert result is not None
+    assert "updatePullRequest" in result[1]
+    title = 'mutation { updatePullRequest(input: {title: "x"}) { x } }'
+    assert run(f"gh api graphql -f query='{title}'", tmp_path, profiles_list) is None
+
+
+def test_publishing_a_release_is_gated(tmp_path: Path, profiles_list: Path) -> None:
+    """Publishing a draft release creates its tag: gated like creating one."""
+    command = "gh api -X PATCH repos/upstream-org/tool/releases/123 -F draft=false"
+    result = run(command, tmp_path, profiles_list)
+    assert result is not None
+    assert result[0] == "deny"
+
+
+def test_graphql_query_not_utf8_asks(tmp_path: Path, profiles_list: Path) -> None:
+    """A query file that isn't UTF-8 text can't be checked: ask."""
+    (tmp_path / "q.graphql").write_bytes(b"\xff\xfe mutation")
+    result = run("gh api graphql -F query=@q.graphql", tmp_path, profiles_list)
+    assert result is not None
+    assert result[0] == "ask"

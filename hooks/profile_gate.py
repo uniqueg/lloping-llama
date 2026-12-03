@@ -316,6 +316,8 @@ API_RULES: tuple[tuple[re.Pattern[str], frozenset[str], Kind], ...] = (
     (re.compile(r"^merge-upstream$", re.I), frozenset({"POST"}), "push"),
     # Creates the release's tag if it doesn't exist
     (re.compile(r"^releases$", re.I), frozenset({"POST"}), "push"),
+    # Publishing a draft release creates its tag
+    (re.compile(r"^releases/\d+$", re.I), frozenset({"PATCH"}), "push"),
 )
 URL_PATTERNS = (
     # ssh://, git://, https://, with optional user and port
@@ -1547,10 +1549,40 @@ def input_sets_base(path: str, ctx: Context) -> bool:
         has one or can't be read.
     """
     try:
-        body = json.loads((ctx.cwd or Path.cwd()).joinpath(path).read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, ValueError):
+        body = json.loads(read_body(path, ctx))
+    except (GateError, ValueError):
         return True
     return not isinstance(body, dict) or "base" in body
+
+
+def read_body(path: str, ctx: Context) -> str:
+    """Read a query or body file that gh or glab will send.
+
+    Only a regular file is read: stdin (``-``, ``/dev/stdin``), devices and
+    FIFOs either were already read by the hook or would block it.
+
+    Args:
+        path: The path, relative to the command's working directory.
+        ctx: The command's context.
+
+    Returns:
+        The file's text.
+
+    Raises:
+        GateError: If the path is ``-``, isn't a regular file, is larger than
+            ``MAX_QUERY_BYTES`` or can't be read as UTF-8 text.
+    """
+    if path == "-":
+        raise GateError("cannot read a body from stdin")
+    file = (ctx.cwd or Path.cwd()) / path
+    try:
+        if not file.is_file():
+            raise GateError(f"cannot read {path!r}: it isn't a regular file")
+        if file.stat().st_size > MAX_QUERY_BYTES:
+            raise GateError(f"{path!r} is too large to check")
+        return file.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        raise GateError(f"cannot read {path!r}") from None
 
 
 def gh_rest_actions(endpoint: str, method: str, sets_base: bool, ctx: Context) -> list[Action]:
@@ -1617,6 +1649,9 @@ def graphql_actions(fields: Sequence[str], ctx: Context) -> list[Action]:
         for mutation in GRAPHQL_MUTATIONS:
             if re.search(rf"\b{mutation}\b", text):
                 raise GateError(f"the GraphQL mutation {mutation} targets a repository by node ID")
+        # A change of a PR's base changes the files a later merge lands
+        if re.search(r"\bupdatePullRequest\b", text) and re.search(r"\bbaseRefName\b", text):
+            raise GateError("the GraphQL mutation updatePullRequest changes a PR's base by node ID")
     return []
 
 
@@ -1676,13 +1711,10 @@ def graphql_queries(fields: Sequence[str], ctx: Context) -> list[str]:
         ):
             raise GateError("cannot read the GraphQL query: it isn't expanded")
         if text.startswith("@"):
-            path = (ctx.cwd or Path.cwd()) / text[1:]
             try:
-                if path.stat().st_size > MAX_QUERY_BYTES:
-                    raise GateError(f"the GraphQL query {text[1:]!r} is too large to check")
-                text = path.read_text(encoding="utf-8")
-            except (OSError, UnicodeDecodeError):
-                raise GateError(f"cannot read the GraphQL query {text[1:]!r}") from None
+                text = read_body(text[1:], ctx)
+            except GateError as error:
+                raise GateError(f"cannot read the GraphQL query: {error}") from None
         texts.append(text)
     return texts
 
