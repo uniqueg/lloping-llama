@@ -269,6 +269,22 @@ GH_API_VALUE_OPTIONS = frozenset(
     }
 )
 GH_API_FIELD_OPTIONS = frozenset({"-f", "--raw-field", "-F", "--field"})
+# Options whose values can't change the method, endpoint or target of a gh
+# api call: an unexpanded value there needs no ask (fields are checked apart)
+GH_API_TEXT_OPTIONS = GH_API_FIELD_OPTIONS | {
+    "-H",
+    "--header",
+    "--input",
+    "-q",
+    "--jq",
+    "-t",
+    "--template",
+    "--cache",
+    "-p",
+    "--preview",
+}
+# Larger GraphQL query files ask rather than being read
+MAX_QUERY_BYTES = 1_000_000
 # gh picks the default repository from these remotes, in this order
 GH_REMOTE_ORDER = ("upstream", "github", "origin")
 GRAPHQL_MUTATIONS: dict[str, Kind] = {
@@ -280,14 +296,28 @@ GRAPHQL_MUTATIONS: dict[str, Kind] = {
     "updateRefs": "push",
     "deleteRef": "push",
     "createCommitOnBranch": "push",
+    "updatePullRequestBranch": "push",
+    # Creates a branch with the revert commit (for the revert PR)
+    "revertPullRequest": "push",
+    # Adds the PR to the merge queue, which merges it
+    "enqueuePullRequest": "merge",
+    # Creates a branch linked to an issue
+    "createLinkedBranch": "push",
 }
+# REST routes below repos/<owner>/<repo>/, matched in any case
 API_RULES: tuple[tuple[re.Pattern[str], frozenset[str], Kind], ...] = (
-    (re.compile(r"^pulls/\d+/merge$"), frozenset({"PUT"}), "merge"),
-    (re.compile(r"^merges$"), frozenset({"POST"}), "merge"),
-    (re.compile(r"^git/refs(/.*)?$"), frozenset({"POST", "PATCH", "DELETE"}), "push"),
-    (re.compile(r"^contents/.+$"), frozenset({"PUT", "DELETE"}), "push"),
-    (re.compile(r"^branches/[^/]+/rename$"), frozenset({"POST"}), "push"),
-    (re.compile(r"^pulls/\d+/update-branch$"), frozenset({"PUT"}), "push"),
+    (re.compile(r"^pulls/\d+/merge$", re.I), frozenset({"PUT"}), "merge"),
+    (re.compile(r"^merges$", re.I), frozenset({"POST"}), "merge"),
+    (re.compile(r"^git/refs(/.*)?$", re.I), frozenset({"POST", "PATCH", "DELETE"}), "push"),
+    (re.compile(r"^contents/.+$", re.I), frozenset({"PUT", "DELETE"}), "push"),
+    (re.compile(r"^branches/[^/]+/rename$", re.I), frozenset({"POST"}), "push"),
+    (re.compile(r"^pulls/\d+/update-branch$", re.I), frozenset({"PUT"}), "push"),
+    # Syncs a fork's branch with its upstream
+    (re.compile(r"^merge-upstream$", re.I), frozenset({"POST"}), "push"),
+    # Creates the release's tag if it doesn't exist
+    (re.compile(r"^releases$", re.I), frozenset({"POST"}), "push"),
+    # Publishing a draft release creates its tag
+    (re.compile(r"^releases/\d+$", re.I), frozenset({"PATCH"}), "push"),
 )
 URL_PATTERNS = (
     # ssh://, git://, https://, with optional user and port
@@ -1396,6 +1426,55 @@ def gh_pr_merge(args: Sequence[str], ctx: Context) -> list[Action]:
     return [PullMerge("merge", repos, "gh pr merge", pr=pr, auto="--auto" in options)]
 
 
+def gh_endpoint(value: str, resolve: bool = True, decode: bool = False) -> str:
+    """Normalise a ``gh api`` endpoint as GitHub routes it.
+
+    Drops the scheme and host of a full URL, a query and a fragment, empty
+    and ``.`` path parts and the ``api/v3/`` prefix of GitHub Enterprise
+    Server.
+
+    Args:
+        value: The endpoint as given.
+        resolve: Whether to resolve ``..`` parts.
+        decode: Whether to decode percent escapes (``%65``, ``%2e``,
+            ``%2F``) first.
+
+    Returns:
+        The path without leading or trailing slashes, e.g.
+        ``repos/o/r/pulls/1/merge``, ``graphql`` or ``api/graphql``.
+    """
+    endpoint = re.sub(r"^https?://[^/]*", "", value, flags=re.IGNORECASE)
+    endpoint = re.split(r"[?#]", endpoint, maxsplit=1)[0]
+    if decode:
+        endpoint = urllib.parse.unquote(endpoint)
+    parts: list[str] = []
+    for part in endpoint.split("/"):
+        if part == ".." and resolve:
+            if parts:
+                parts.pop()
+        elif part not in ("", "."):
+            parts.append(part)
+    return re.sub(r"^api/v3/", "", "/".join(parts), flags=re.IGNORECASE)
+
+
+def gh_endpoints(value: str) -> list[str]:
+    """List the ways a server may read a ``gh api`` endpoint.
+
+    Whether GitHub resolves ``..`` parts and decodes percent escapes before
+    it routes a request isn't something the gate can know, so it checks every
+    reading and the strictest one counts: no spelling can make a gated call
+    look ungated.
+
+    Args:
+        value: The endpoint as given.
+
+    Returns:
+        The distinct normalised endpoints, the plain resolved one first.
+    """
+    readings = (gh_endpoint(value, r, d) for d in (False, True) for r in (True, False))
+    return list(dict.fromkeys(readings))
+
+
 def gh_api(args: Sequence[str], ctx: Context) -> list[Action]:
     """Turn ``gh api`` arguments into actions.
 
@@ -1407,36 +1486,128 @@ def gh_api(args: Sequence[str], ctx: Context) -> list[Action]:
         The gated actions: ref changes and merges.
 
     Raises:
-        GateError: If a gated call's repository can't be determined.
+        GateError: If a gated call's repository can't be determined, a word
+            that decides what the call does isn't expanded, or the call is a
+            GraphQL mutation that merges or changes refs or whose query can't
+            be read.
     """
     options, positionals = split_cobra(args, GH_API_VALUE_OPTIONS)
+    check_expanded(options, positionals, GH_API_TEXT_OPTIONS, "gh")
     if not positionals:
         return []
-    fields = [v for o in GH_API_FIELD_OPTIONS for v in options.get(o, [])]
-    methods = options.get("-X", []) + options.get("--method", [])
+    fields = option_values(options, "-f", "--raw-field", "-F", "--field")
+    methods = option_values(options, "-X", "--method")
     if methods:
         method = methods[-1].upper()
     elif fields or "--input" in options:
         method = "POST"
     else:
         method = "GET"
-    endpoint = re.sub(r"^https?://[^/]+/(api/v3/)?", "", positionals[0]).lstrip("/")
-    endpoint = endpoint.split("?", 1)[0]
-    if endpoint == "graphql":
-        inputs = options.get("--input", [])
-        return graphql_actions(fields + [f"query=@{i}" for i in inputs], ctx)
-    m = re.match(r"^repos/([^/]+)/([^/]+)/(.+)$", endpoint)
-    by_id = re.match(r"^repositories/\d+/(.+)$", endpoint)
+    endpoints = gh_endpoints(positionals[0])
+    inputs = options.get("--input", [])
+    # GitHub.com serves GraphQL at graphql, GitHub Enterprise Server at
+    # api/graphql, and gh sends the fields as the body at any spelling. The
+    # REST rules below still apply, e.g. to a file named graphql
+    if any(re.search(r"(?:^|/)graphql$", e, re.IGNORECASE) for e in endpoints):
+        check_graphql_url(positionals[0])
+        graphql_actions(fields + [f"query=@{i}" for i in inputs], ctx)
+    # A PATCH of a PR's base changes the files a later merge lands; a field
+    # whose key isn't expanded, or an --input body, may set the base
+    keys = [f.partition("=")[0] for f in fields]
+    sets_base = any(k == "base" or "$" in k or "`" in k for k in keys) or any(
+        input_sets_base(i, ctx) for i in inputs
+    )
+    actions = [a for e in endpoints for a in gh_rest_actions(e, method, sets_base, ctx)]
+    return list(dict.fromkeys(actions))
+
+
+def check_graphql_url(endpoint: str) -> None:
+    """Make sure a GraphQL URL carries no query string.
+
+    A query string may hold the GraphQL query itself (``graphql?query=...``),
+    which the gate doesn't read.
+
+    Args:
+        endpoint: The endpoint as given.
+
+    Raises:
+        GateError: If the endpoint has a query string.
+    """
+    if "?" in endpoint.partition("#")[0]:
+        raise GateError(f"cannot read the GraphQL query in the URL {endpoint!r}")
+
+
+def input_sets_base(path: str, ctx: Context) -> bool:
+    """Tell whether an ``--input`` body may set a PR's base.
+
+    Args:
+        path: The ``--input`` value (``-`` for stdin).
+        ctx: The command's context.
+
+    Returns:
+        False only for a JSON object without a ``base`` key; True if the body
+        has one or can't be read.
+    """
+    try:
+        body = json.loads(read_body(path, ctx))
+    except (GateError, ValueError):
+        return True
+    return not isinstance(body, dict) or "base" in body
+
+
+def read_body(path: str, ctx: Context) -> str:
+    """Read a query or body file that gh or glab will send.
+
+    Only a regular file is read: stdin (``-``, ``/dev/stdin``), devices and
+    FIFOs either were already read by the hook or would block it.
+
+    Args:
+        path: The path, relative to the command's working directory.
+        ctx: The command's context.
+
+    Returns:
+        The file's text.
+
+    Raises:
+        GateError: If the path is ``-``, isn't a regular file, is larger than
+            ``MAX_QUERY_BYTES`` or can't be read as UTF-8 text.
+    """
+    if path == "-":
+        raise GateError("cannot read a body from stdin")
+    file = (ctx.cwd or Path.cwd()) / path
+    try:
+        if not file.is_file():
+            raise GateError(f"cannot read {path!r}: it isn't a regular file")
+        if file.stat().st_size > MAX_QUERY_BYTES:
+            raise GateError(f"{path!r} is too large to check")
+        return file.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        raise GateError(f"cannot read {path!r}") from None
+
+
+def gh_rest_actions(endpoint: str, method: str, sets_base: bool, ctx: Context) -> list[Action]:
+    """Turn one reading of a ``gh api`` REST endpoint into actions.
+
+    Args:
+        endpoint: The normalised endpoint.
+        method: The HTTP method, upper case.
+        sets_base: Whether the call's fields or body may set a PR's base.
+        ctx: The command's context.
+
+    Returns:
+        The gated actions: ref changes and merges.
+
+    Raises:
+        GateError: If a gated call's repository can't be determined.
+    """
+    m = re.match(r"^repos/([^/]+)/([^/]+)/(.+)$", endpoint, re.IGNORECASE)
+    by_id = re.match(r"^repositories/\d+/(.+)$", endpoint, re.IGNORECASE)
     rest = m[3] if m else by_id[1] if by_id else None
     if rest is None:
         return []
     kinds = [k for p, ms, k in API_RULES if method in ms and p.match(rest)]
-    # A PATCH of a PR's base changes the files a later merge lands
-    base_change = (
-        method == "PATCH"
-        and re.match(r"^pulls/\d+$", rest) is not None
-        and any(f.partition("=")[0] == "base" for f in fields)
-    )
+    pr = re.match(r"^pulls/\d+$", rest, re.IGNORECASE)
+    base_change = method == "PATCH" and sets_base and pr is not None
     if not kinds and not base_change:
         return []
     kind = kinds[0] if kinds else "push"
@@ -1450,7 +1621,7 @@ def gh_api(args: Sequence[str], ctx: Context) -> list[Action]:
         repo = normalise_repo("github.com", f"{owner}/{name}")
         repos = (repo,) if repo else ()
     if kind == "merge":
-        pull = re.match(r"^pulls/(\d+)/merge$", rest)
+        pull = re.match(r"^pulls/(\d+)/merge$", rest, re.IGNORECASE)
         return [PullMerge(kind, repos, what, pr=pull[1] if pull else None)]
     if base_change:
         return [PullEdit(kind, repos, what)]
@@ -1474,11 +1645,34 @@ def graphql_actions(fields: Sequence[str], ctx: Context) -> list[Action]:
         GateError: If the call holds a gated mutation or its query can't be
             read.
     """
-    for text in graphql_queries(fields, ctx):
+    for text in map(with_json_decoded, graphql_queries(fields, ctx)):
         for mutation in GRAPHQL_MUTATIONS:
             if re.search(rf"\b{mutation}\b", text):
                 raise GateError(f"the GraphQL mutation {mutation} targets a repository by node ID")
+        # A change of a PR's base changes the files a later merge lands
+        if re.search(r"\bupdatePullRequest\b", text) and re.search(r"\bbaseRefName\b", text):
+            raise GateError("the GraphQL mutation updatePullRequest changes a PR's base by node ID")
     return []
+
+
+def with_json_decoded(text: str) -> str:
+    r"""Add the decoded form of a JSON body to a GraphQL query text.
+
+    A JSON body may spell a query with escapes (``\u006dutation``), which
+    hide names from a plain text search.
+
+    Args:
+        text: The query text, or a JSON body that holds the query.
+
+    Returns:
+        The text, followed by its decoded JSON if it is JSON, and by the text
+        with its ``\uXXXX`` escapes decoded (for bodies that aren't strict
+        JSON, e.g. with comments).
+    """
+    decoded = re.sub(r"\\u([0-9a-fA-F]{4})", lambda m: chr(int(m[1], 16)), text)
+    with contextlib.suppress(ValueError):
+        text += json.dumps(json.loads(text), ensure_ascii=False)
+    return text + decoded
 
 
 def graphql_queries(fields: Sequence[str], ctx: Context) -> list[str]:
@@ -1493,13 +1687,17 @@ def graphql_queries(fields: Sequence[str], ctx: Context) -> list[str]:
         The query texts.
 
     Raises:
-        GateError: If a query comes from stdin, its file can't be read, or it
-            holds a command substitution or is a variable the gate can't
-            expand (GraphQL variables such as ``$id`` are fine).
+        GateError: If a field's name isn't expanded (it may be ``query``), a
+            query comes from stdin, its file can't be read or is larger than
+            ``MAX_QUERY_BYTES``, or it holds a command substitution or is a
+            variable the gate can't expand (GraphQL variables such as ``$id``
+            are fine).
     """
     texts: list[str] = []
     for value in fields:
         key, _, text = value.partition("=")
+        if not key.strip() or "$" in key or "`" in key:
+            raise GateError(f"cannot read the GraphQL query: field {value!r} isn't expanded")
         if key != "query":
             continue
         if text == "@-":
@@ -1514,10 +1712,9 @@ def graphql_queries(fields: Sequence[str], ctx: Context) -> list[str]:
             raise GateError("cannot read the GraphQL query: it isn't expanded")
         if text.startswith("@"):
             try:
-                base = ctx.cwd or Path.cwd()
-                text = (base / text[1:]).read_text(encoding="utf-8")[:1_000_000]
-            except (OSError, UnicodeDecodeError):
-                raise GateError(f"cannot read the GraphQL query {text[1:]!r}") from None
+                text = read_body(text[1:], ctx)
+            except GateError as error:
+                raise GateError(f"cannot read the GraphQL query: {error}") from None
         texts.append(text)
     return texts
 
@@ -1737,8 +1934,13 @@ def glab_target(options: Mapping[str, list[str]], selector: str, ctx: Context) -
     return tuple(dict.fromkeys(repos)) or glab_default_repos(ctx)
 
 
-def check_expanded(options: Mapping[str, list[str]], positionals: Sequence[str]) -> None:
-    """Make sure no word that decides what glab does is left unexpanded.
+def check_expanded(
+    options: Mapping[str, list[str]],
+    positionals: Sequence[str],
+    text_options: frozenset[str] = GLAB_TEXT_OPTIONS,
+    tool: str = "glab",
+) -> None:
+    """Make sure no word that decides what gh or glab does is left unexpanded.
 
     An unexpanded word (an unknown variable, a command substitution) may turn
     into a flag such as ``--push``, a method, an endpoint or a project.
@@ -1747,17 +1949,17 @@ def check_expanded(options: Mapping[str, list[str]], positionals: Sequence[str])
     Args:
         options: The command's options.
         positionals: The command's positional arguments.
+        text_options: The options whose values only carry text.
+        tool: The command's name, for the message.
 
     Raises:
         GateError: If such a word holds ``$`` or a backquote.
     """
     words = [*positionals, *options]
-    words += [
-        v for name, values in options.items() if name not in GLAB_TEXT_OPTIONS for v in values
-    ]
+    words += [v for name, values in options.items() if name not in text_options for v in values]
     for word in words:
         if "$" in word or "`" in word:
-            raise GateError(f"cannot tell what glab does: {word!r} isn't expanded")
+            raise GateError(f"cannot tell what {tool} does: {word!r} isn't expanded")
 
 
 def glab_actions(words: Sequence[str], ctx: Context) -> list[Action]:
@@ -1886,14 +2088,12 @@ def glab_api(args: Sequence[str], ctx: Context) -> list[Action]:
         # Broader than for gh: any GitLab mutation asks, since mutations name
         # their project by ID or path and GitLab has many that change refs or
         # merge. --input files are read as plain text, so a JSON body counts
+        check_graphql_url(positionals[0])
         inputs = [f"query=@{i}" for i in options.get("--input", [])]
-        for text in graphql_queries(fields + inputs, ctx):
-            # A JSON body may spell the query with escapes (\u006dutation)
-            with contextlib.suppress(ValueError):
-                text += json.dumps(json.loads(text), ensure_ascii=False)
+        for text in map(with_json_decoded, graphql_queries(fields + inputs, ctx)):
             if re.search(r"\bmutation\b", text):
                 raise GateError("a GitLab GraphQL mutation names its target by ID or path")
-        return []
+        # The REST rules below still apply, e.g. to a file named graphql
     m = re.match(r"^projects/([^/]+)/(.+)$", endpoint)
     if m is None:
         return []

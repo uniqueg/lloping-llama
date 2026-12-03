@@ -655,6 +655,13 @@ def test_glab_graphql_path_variants(tmp_path: Path, profiles: Path, endpoint: st
     assert verdict(result) == "ask", endpoint
 
 
+def test_glab_file_named_graphql_is_gated(tmp_path: Path, profiles: Path) -> None:
+    """A write to a file named graphql still gets the project's verdict."""
+    endpoint = "projects/upstream%2Ftool/repository/files/graphql"
+    command = f"glab api --hostname git.example.org -X PUT {endpoint} -f content=x"
+    assert verdict(run(command, tmp_path, profiles)) == "deny"
+
+
 def test_glab_api_reads_with_unexpanded_words_ask(tmp_path: Path, profiles: Path) -> None:
     """An unexpanded endpoint may split into a method and a route: even reads ask."""
     result = run("glab api projects/$ID/pipelines", tmp_path, profiles)
