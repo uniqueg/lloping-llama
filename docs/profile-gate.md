@@ -178,7 +178,9 @@ the same command (not out of a subshell); after `popd` the directory counts as u
 `~` expands where the shell expands it: in the separate value of `-C`, `--git-dir` and
 `--work-tree` (`git -C ~/clone push`), in `cd`, at the start of an assignment value
 (`d=~/clone; git -C $d push`) and in a `for` list, but not after `=` in an option
-(`--git-dir=~/x` reaches git as it is). Variables assigned or exported earlier in the same command
+(`--git-dir=~/x` reaches git as it is). The gate can't tell quoted from unquoted words, so a quoted
+`"~/x"` expands too; git then fails on the real command, which looks for a directory named `~`.
+Variables assigned or exported earlier in the same command
 (`S=/tmp/x; git -C $S/work push`) are expanded, also from the hook's environment. A variable counts
 as unknown when it is set by `read`, `unset` or a command substitution, or where the assignment may
 not run in the command's own shell: after `&&` or `||`, in a pipeline, a subshell, a conditional
@@ -190,7 +192,8 @@ loop passes only if every value's repository passes, and asks or is denied as so
 repository asks (e.g. it has no profile) or is denied. This holds for `gh`, `glab` and `git`
 alike. The list must be literal: a list with a variable, a command substitution, a glob or a brace
 expansion, `for r; do` (the script's arguments), an empty list, a loop without `do` or `done`, and
-a loop that would unroll into more than 256 commands are not unrolled, so the variable stays
+a loop that would unroll into more than 256 commands (one per value plus the commands of the
+body for each value) are not unrolled, so the variable stays
 unknown and the gated command in the loop asks. After the loop, its variable counts as unknown,
 because a `break` may end the loop early. A remote added with
 `git remote add` (or changed with `set-url`) earlier in the same command counts next to the URLs

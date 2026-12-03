@@ -1231,3 +1231,26 @@ def test_glab_loops(tmp_path: Path, profiles_list: Path) -> None:
     result = run(command, tmp_path, profiles_list)
     assert result is not None
     assert result[0] == "deny"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "for r in you/tool; do if true; then :; fi; gh pr merge 1 --repo $r; done",
+        "for r in you/tool; do while read -r x; do :; done; gh pr merge 1 --repo $r; done",
+    ],
+)
+def test_loops_with_nested_blocks(tmp_path: Path, profiles_list: Path, command: str) -> None:
+    """An if or while block in a loop body doesn't end the loop early."""
+    assert run(command, tmp_path, profiles_list) is None
+
+
+def test_assignment_after_a_block_in_a_loop_is_unsure(
+    make_repo: Callable[..., Path], profiles_list: Path
+) -> None:
+    """An assignment in a loop body after a nested block may not run, so it is unknown."""
+    local = make_repo("wt", origin="../remote.git")
+    command = "for x in $L; do if a; then :; fi; r=you/tool; done; gh pr merge 1 --repo $r"
+    result = run(command, local, profiles_list)
+    assert result is not None
+    assert result[0] == "ask"

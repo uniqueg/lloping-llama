@@ -206,6 +206,8 @@ BODY_RUNNERS = frozenset({"source", ".", "eval"})
 # Shell keywords that open and close compound commands, whose parts may not run
 BLOCK_OPENERS = frozenset({"if", "while", "until", "for", "select", "case"})
 BLOCK_CLOSERS = frozenset({"fi", "done", "esac"})
+# Keywords that may stand before a block's opener (``do if ...``, ``then while ...``)
+LEADING_KEYWORDS = KEYWORDS - BLOCK_OPENERS
 # Git options whose separate value is a path, where the shell expands a leading ~
 GIT_PATH_OPTIONS = frozenset({"-C", "--git-dir", "--work-tree"})
 # Most commands a command line's ``for`` loops may unroll into
@@ -822,13 +824,27 @@ def command_list(tokens: Sequence[str]) -> list[tuple[list[str], bool]]:
         if not item:
             continue
         after = next((i for i in items[index + 1 :] if isinstance(i, str)), "\n")
-        if item[0] in BLOCK_OPENERS:
+        head = block_word(item)
+        if head in BLOCK_OPENERS:
             block += 1
         sure = depth <= 0 and block == 0 and before in (";", "\n") and after in (";", "\n")
-        if item[0] in BLOCK_CLOSERS:
+        if head in BLOCK_CLOSERS:
             block = max(block - 1, 0)
         out.append((item, sure))
     return out
+
+
+def block_word(words: Sequence[str]) -> str | None:
+    """Find the word that may open or close a block in a simple command.
+
+    Args:
+        words: The words of a simple command.
+
+    Returns:
+        The first word after keywords such as ``do`` or ``then`` (``if`` in
+        ``do if x``), or None if there is none.
+    """
+    return next((w for w in words if w not in LEADING_KEYWORDS), None)
 
 
 def strip_wrappers(words: list[str], ctx: Context) -> list[str]:
@@ -2132,12 +2148,11 @@ def loop_values(words: Sequence[str]) -> tuple[str, list[str]] | None:
         words: The words of a simple command, keywords such as ``do`` included.
 
     Returns:
-        The loop variable and its values (with a leading ``~`` expanded), or
-        None if the command is no such loop header or a value isn't literal
-        (a variable, a substitution, a glob, a brace expansion) or the list
-        is empty.
+        The loop variable and its values, or None if the command is no such
+        loop header, a value isn't literal (a variable, a substitution, a
+        glob, a brace expansion) or the list is empty.
     """
-    words = list(itertools.dropwhile(lambda w: w in KEYWORDS, words))
+    words = list(itertools.dropwhile(lambda w: w in LEADING_KEYWORDS, words))
     if len(words) < 4 or words[0] != "for" or words[2] != "in":
         return None
     values = words[3:]
@@ -2145,7 +2160,8 @@ def loop_values(words: Sequence[str]) -> tuple[str, list[str]] | None:
         LOOP_WORD_SPECIALS & set(v) or BRACE_EXPANSION.search(v) for v in values
     ):
         return None
-    return words[1], [expand_tilde(v) for v in values]
+    # A leading ~ in a value expands with the per-value assignment (strip_wrappers)
+    return words[1], values
 
 
 def loop_end(commands: Sequence[tuple[list[str], bool]], start: int) -> int | None:
@@ -2164,10 +2180,10 @@ def loop_end(commands: Sequence[tuple[list[str], bool]], start: int) -> int | No
         return None
     depth = 0
     for index in range(start, len(commands)):
-        words = list(itertools.dropwhile(lambda w: w in KEYWORDS, commands[index][0]))
-        if words and words[0] in BLOCK_OPENERS:
+        head = block_word(commands[index][0])
+        if head in BLOCK_OPENERS:
             depth += 1
-        elif words and words[0] in BLOCK_CLOSERS:
+        elif head in BLOCK_CLOSERS:
             depth -= 1
             if depth == 0:
                 return index
@@ -2202,14 +2218,13 @@ def unroll_loops(commands: Sequence[tuple[list[str], bool]]) -> list[tuple[list[
             continue
         name, values = header
         body = unroll_loops(commands[index + 1 : end])
-        unrolled: list[tuple[list[str], bool]] = []
-        for value in values:
-            unrolled += [([f"{name}={value}"], True), *body]
-        if len(unrolled) > MAX_LOOP_COMMANDS:
+        if len(values) * (len(body) + 1) > MAX_LOOP_COMMANDS:
             out.append((words, sure))
             index += 1
             continue
-        out += [*unrolled, (["unset", name], False)]
+        for value in values:
+            out += [([f"{name}={value}"], True), *body]
+        out.append((["unset", name], False))
         index = end + 1
     return out
 
