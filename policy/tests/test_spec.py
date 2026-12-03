@@ -319,5 +319,5 @@ def test_load_from_github_fails(runner: FakeRunner, gh: Gh) -> None:
 def test_impossible_unquoted_date_in_yaml() -> None:
     """An impossible unquoted YAML date is a spec error, not a crash."""
     text = SAMPLE_SPEC.read_text(encoding="utf-8").replace("since: 2026-06-01", "since: 2026-02-30")
-    with pytest.raises(SpecError, match="invalid value: day is out of range for month"):
+    with pytest.raises(SpecError, match="test: invalid value: day "):
         parse_text(text, SpecSource("test", path=SAMPLE_SPEC), TODAY)
