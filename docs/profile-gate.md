@@ -57,9 +57,9 @@ Action  Commands
 ------  -------------------------------------------------------------------------------
 push    git push (and git aliases that run it); gh api calls that create, update or
         delete refs (git/refs), rename branches, update a PR branch, sync a fork
-        (merge-upstream), or write contents; glab mr create with --push, --fill (unless --push=false) or
-        --create-source-branch; glab mr rebase; glab mr for; glab release create;
-        glab stack sync; glab api calls that create or delete branches or tags, write
+        (merge-upstream), or write contents; glab mr create with --push, --fill
+        (unless --push=false) or --create-source-branch; glab mr rebase; glab mr for;
+        glab release create; glab stack sync; glab api calls that create or delete branches or tags, write
         files, commits or a changelog, create a release (and its tag), or rebase an MR
 merge   gh pr merge (also --auto); gh api PUT pulls/<n>/merge and POST merges;
         glab mr merge (and its alias accept); glab mr create --auto-merge;
@@ -76,7 +76,9 @@ the word may turn into a flag, method or endpoint; values of fields (`-f`, `-F`)
 file (a JSON body is decoded, so escapes don't hide a name), always ask, because they name their
 target by node ID; so does a `query` the gate can't read (`query="$(cat f)"`, `query="$Q"`,
 `-F query=@-`, a file that doesn't exist, a field whose name isn't expanded such as `-f "$F"`;
-GraphQL variables such as `$id` are fine). So do gated calls to `repositories/<id>/...` routes.
+GraphQL variables such as `$id` are fine). A `PATCH pulls/<n>` with a field whose name isn't
+expanded counts as a change of the PR's base (see [Guarded paths](#guarded-paths)). So do gated
+calls to `repositories/<id>/...` routes ask.
 Options before the subcommand (`gh pr -R x merge`, `glab mr --yes=true merge`) and `-R` at the end
 of a short-flag cluster (`gh pr merge -dR x`) are read as gh and glab read them.
 
@@ -84,7 +86,9 @@ of a short-flag cluster (`gh pr merge -dR x`) are read as gh and glab read them.
 with repeated slashes, `.` and `..` parts, a query string or a fragment, as a full URL (any host,
 any case of the scheme) and with GitHub Enterprise Server's `api/v3/` prefix. GraphQL is recognised
 at every spelling: `graphql`, `/graphql/`, `api/graphql` (GitHub Enterprise Server) and full URLs;
-the REST checks still apply to an endpoint that ends in `graphql`, e.g. a file of that name.
+the REST checks still apply to an endpoint that ends in `graphql`, e.g. a file of that name. Such a
+call's fields and `--input` body are checked as a GraphQL query too, so a write to a file named
+`graphql` whose body names a gated mutation, or comes from stdin or a missing file, asks.
 
 Changed in 0.6.3: before, `gh api` endpoints with a trailing or repeated slash
 (`repos/o/r/pulls/1/merge/`), a fragment or `.`/`..` parts, and GraphQL sent to `/graphql`,

@@ -154,6 +154,15 @@ def test_unreadable_graphql_queries_ask(tmp_path: Path, profiles_list: Path, com
     assert result[0] == "ask", command
 
 
+def test_file_named_graphql_body_is_checked(tmp_path: Path, profiles_list: Path) -> None:
+    """A write to a file named graphql has its body checked as a query too."""
+    endpoint = "repos/you/kit/contents/graphql"
+    assert run(f"gh api -X PUT {endpoint} -f content=x", tmp_path, profiles_list) is None
+    result = run(f"gh api -X PUT {endpoint} --input missing.json", tmp_path, profiles_list)
+    assert result is not None
+    assert result[0] == "ask"
+
+
 def test_graphql_json_escapes(tmp_path: Path, profiles_list: Path) -> None:
     """A JSON body that spells the mutation with escapes asks."""
     (tmp_path / "q.json").write_text('{"query": "mutation { \\u006dergePullRequest }"}')

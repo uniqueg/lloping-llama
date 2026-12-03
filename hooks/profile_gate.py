@@ -295,7 +295,9 @@ GRAPHQL_MUTATIONS: dict[str, Kind] = {
     "deleteRef": "push",
     "createCommitOnBranch": "push",
     "updatePullRequestBranch": "push",
+    # Creates a branch with the revert commit (for the revert PR)
     "revertPullRequest": "push",
+    # Adds the PR to the merge queue, which merges it
     "enqueuePullRequest": "merge",
 }
 API_RULES: tuple[tuple[re.Pattern[str], frozenset[str], Kind], ...] = (
@@ -1531,14 +1533,28 @@ def graphql_actions(fields: Sequence[str], ctx: Context) -> list[Action]:
         key = value.partition("=")[0]
         if not key.strip() or "$" in key or "`" in key:
             raise GateError(f"cannot read the GraphQL query: field {value!r} isn't expanded")
-    for text in graphql_queries(fields, ctx):
-        # A JSON body may spell the query with escapes (mergePullRequest)
-        with contextlib.suppress(ValueError):
-            text += json.dumps(json.loads(text), ensure_ascii=False)
+    for text in map(with_json_decoded, graphql_queries(fields, ctx)):
         for mutation in GRAPHQL_MUTATIONS:
             if re.search(rf"\b{mutation}\b", text):
                 raise GateError(f"the GraphQL mutation {mutation} targets a repository by node ID")
     return []
+
+
+def with_json_decoded(text: str) -> str:
+    r"""Add the decoded form of a JSON body to a GraphQL query text.
+
+    A JSON body may spell a query with escapes (``\u006dutation``), which
+    hide names from a plain text search.
+
+    Args:
+        text: The query text, or a JSON body that holds the query.
+
+    Returns:
+        The text, followed by its decoded JSON if it is JSON.
+    """
+    with contextlib.suppress(ValueError):
+        text += json.dumps(json.loads(text), ensure_ascii=False)
+    return text
 
 
 def graphql_queries(fields: Sequence[str], ctx: Context) -> list[str]:
@@ -1952,10 +1968,7 @@ def glab_api(args: Sequence[str], ctx: Context) -> list[Action]:
         # their project by ID or path and GitLab has many that change refs or
         # merge. --input files are read as plain text, so a JSON body counts
         inputs = [f"query=@{i}" for i in options.get("--input", [])]
-        for text in graphql_queries(fields + inputs, ctx):
-            # A JSON body may spell the query with escapes (\u006dutation)
-            with contextlib.suppress(ValueError):
-                text += json.dumps(json.loads(text), ensure_ascii=False)
+        for text in map(with_json_decoded, graphql_queries(fields + inputs, ctx)):
             if re.search(r"\bmutation\b", text):
                 raise GateError("a GitLab GraphQL mutation names its target by ID or path")
         # The REST rules below still apply, e.g. to a file named graphql
