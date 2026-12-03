@@ -368,6 +368,10 @@ def test_unconditional_cd_is_followed(
         "{ cd ../mine\n} & git push",
         "{ cd ../mine; } |& cat; git push",
         "if true; then cd ../mine; fi | cat; git push",
+        "{ cd ../mine; echo $(date)#tag; } | cat; git push",
+        "{ cd ../mine; echo $((1+1))#x; } | cat; git push",
+        "{ cd ../mine; echo $(date)#tag; } &\ngit push",
+        '{ cd ../mine; "#" ; } | cat; git push',
     ],
 )
 def test_cd_in_a_piped_group_stays_in_it(
@@ -388,13 +392,13 @@ def test_cd_in_a_piped_group_stays_in_it(
         "cd ../up #; cd ../mine\ngit push",
         "cd ../up; # x; cd ../mine\ngit push",
         "cd ../up; true # x && cd ../mine\ngit push",
-        "cd ../up; (true)#; cd ../mine\ngit push",
         "cd ../up; (true) #; cd ../mine\ngit push",
         "cd ../up; ( cd ../mine # )\ngit status )\ngit push",
         "cd ../up; ( true # ( ; cd ../mine\n) ; git push",
         "cd ../up; if false; then # x; fi\ncd ../mine; fi; git push",
         "cd ../up; { true # ; }\ncd ../mine; } | cat; git push",
         "cd ../up; while false; do # x; done\ncd ../mine; done; git push",
+        "cd ../up; \x00 x; cd ../mine\ngit push",
     ],
 )
 def test_comments_set_no_directory(
@@ -440,6 +444,10 @@ def test_quoted_hashes_and_closed_comments_keep_the_directory(
         "echo '#'; git push",
         "fish -c 'switch x; case y; git push; end'",
         "fish -c 'switch x; case y z; git push; end'",
+        "gh pr merge 5 # --repo you/tool",
+        "git push # -C ../mine",
+        "cd ../mine; gh pr merge 5 ${x:- #} --repo upstream-org/tool",
+        "cd ../mine; gh pr merge 5 x\\\n#y --repo upstream-org/tool",
     ],
 )
 def test_comments_hide_no_gated_command(
@@ -464,6 +472,11 @@ def test_comments_hide_no_gated_command(
         "( case x in x) (cd ../up);; esac; cd ../mine ); git push",
         "( if true; then case x in x) :;; esac; fi; cd ../mine ); git push",
         "( do_it; case x in x) :;; esac; cd ../mine ); git push",
+        "( case x\nin x) :;; esac; cd ../mine ); git push",
+        "( case x\n\nin\nx) :;; esac; cd ../mine ); git push",
+        '{ "case" x in; }; ( cd ../mine ); git push',
+        "{ \\case x in; }; ( cd ../mine ); git push",
+        '{ "case" x in x; }; ( cd ../mine ); git push',
     ],
 )
 def test_case_patterns_keep_the_subshell(
