@@ -381,6 +381,102 @@ def test_cd_in_a_piped_group_stays_in_it(
     assert result[0] == "deny", command
 
 
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cd ../up # ; cd ../mine\ngit push",
+        "cd ../up #; cd ../mine\ngit push",
+        "cd ../up; # x; cd ../mine\ngit push",
+        "cd ../up; true # x && cd ../mine\ngit push",
+        "cd ../up; (true)#; cd ../mine\ngit push",
+        "cd ../up; (true) #; cd ../mine\ngit push",
+        "cd ../up; ( cd ../mine # )\ngit status )\ngit push",
+        "cd ../up; ( true # ( ; cd ../mine\n) ; git push",
+        "cd ../up; if false; then # x; fi\ncd ../mine; fi; git push",
+        "cd ../up; { true # ; }\ncd ../mine; } | cat; git push",
+        "cd ../up; while false; do # x; done\ncd ../mine; done; git push",
+    ],
+)
+def test_comments_set_no_directory(
+    make_repo: Callable[..., Path], profiles_list: Path, command: str
+) -> None:
+    """A cd and block words in a comment never resolve a later push to their directory."""
+    mine = make_repo("mine", origin="git@github.com:you/tool.git")
+    make_repo("up", origin="git@github.com:upstream-org/tool.git")
+    result = run(command, mine, profiles_list)
+    assert result is not None, command
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git commit -m '#1'; cd ../mine; git push",
+        'git commit -m "#1"; cd ../mine; git push',
+        "echo x#y a#b; cd ../mine; git push",
+        "echo $'#' \\# \"a#b\"; cd ../mine; git push",
+        "echo ${x#y}; cd ../mine; git push",
+        "cd ../mine # note (see docs)\ngit push",
+        "# x; git status\ncd ../mine; git push",
+        "cd ../mine # ; git status\ngit push",
+        "cd ../mine # a \x00 b\ngit push",
+    ],
+)
+def test_quoted_hashes_and_closed_comments_keep_the_directory(
+    make_repo: Callable[..., Path], profiles_list: Path, command: str
+) -> None:
+    """Quoted or mid-word # isn't a comment; a comment ends at the end of its line."""
+    make_repo("mine", origin="git@github.com:you/tool.git")
+    up = make_repo("up", origin="git@github.com:upstream-org/tool.git")
+    assert run(command, up, profiles_list) is None, command
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git commit -m '#1'; git push",
+        "git status # ; git push",
+        "true # (\ngit push",
+        "true # )\ngit push",
+        "echo '#'; git push",
+        "fish -c 'switch x; case y; git push; end'",
+        "fish -c 'switch x; case y z; git push; end'",
+    ],
+)
+def test_comments_hide_no_gated_command(
+    make_repo: Callable[..., Path], profiles_list: Path, command: str
+) -> None:
+    """Gated commands after a quoted # or in a comment are still checked."""
+    make_repo("mine", origin="git@github.com:you/tool.git")
+    up = make_repo("up", origin="git@github.com:upstream-org/tool.git")
+    assert run(command, up, profiles_list) is not None, command
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "( case x in x) :;; esac; cd ../mine ); git push",
+        "( case x in (x) :;; esac; cd ../mine ); git push",
+        "( case x in x|y) :;; *) :;; esac; cd ../mine ); git push",
+        "( case x in x) :;& y) :;;& esac; cd ../mine ); git push",
+        "( case x in x) : ; esac; cd ../mine ); git push",
+        "( case x in\nx)\n:;;\nesac\ncd ../mine\n); git push",
+        "( case a in a) case b in b) :;; esac;; esac; cd ../mine ); git push",
+        "( case x in x) (cd ../up);; esac; cd ../mine ); git push",
+        "( if true; then case x in x) :;; esac; fi; cd ../mine ); git push",
+        "( do_it; case x in x) :;; esac; cd ../mine ); git push",
+    ],
+)
+def test_case_patterns_keep_the_subshell(
+    make_repo: Callable[..., Path], profiles_list: Path, command: str
+) -> None:
+    """A case pattern's ) doesn't close a subshell, so a cd in it doesn't leak out."""
+    make_repo("mine", origin="git@github.com:you/tool.git")
+    up = make_repo("up", origin="git@github.com:upstream-org/tool.git")
+    result = run(command, up, profiles_list)
+    assert result is not None, command
+    assert result[0] == "deny", command
+
+
 def test_cd_unknown_asks(
     make_repo: Callable[..., Path], profiles_list: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
