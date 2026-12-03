@@ -56,8 +56,8 @@ Without the plugin, register the script yourself, next to the `env` entry above:
 Action  Commands
 ------  -------------------------------------------------------------------------------
 push    git push (and git aliases that run it); gh api calls that create, update or
-        delete refs (git/refs), rename branches, update a PR branch, or write contents;
-        glab mr create with --push, --fill (unless --push=false) or
+        delete refs (git/refs), rename branches, update a PR branch, sync a fork
+        (merge-upstream), or write contents; glab mr create with --push, --fill (unless --push=false) or
         --create-source-branch; glab mr rebase; glab mr for; glab release create;
         glab stack sync; glab api calls that create or delete branches or tags, write
         files, commits or a changelog, create a release (and its tag), or rebase an MR
@@ -67,14 +67,31 @@ merge   gh pr merge (also --auto); gh api PUT pulls/<n>/merge and POST merges;
 ```
 
 Everything else passes: other `git`, `gh` and `glab` commands, reads through `gh api` and
-`glab api` (a `glab api` call with a word the gate can't expand asks, see [GitLab](#gitlab)), and
-commands without `git`, `gh` or `glab`. GraphQL calls (`gh api graphql`) that run a merging or
-ref-changing mutation (e.g. `mergePullRequest`, `createRef`), in a `query` field or an `--input`
-file, always ask, because they name their target by node ID; so does a `query` the gate can't read
-(`query="$(cat f)"`, `query="$Q"`; GraphQL variables such as `$id` are fine). So do gated calls to
-`repositories/<id>/...` routes. Options before the subcommand (`gh pr -R x merge`,
-`glab mr --yes=true merge`) and `-R` at the end of a short-flag cluster (`gh pr merge -dR x`) are
-read as gh and glab read them.
+`glab api`, and commands without `git`, `gh` or `glab`. A `gh api` or `glab api` call with a word
+the gate can't expand (an unknown variable, a command substitution) asks, reads included, because
+the word may turn into a flag, method or endpoint; values of fields (`-f`, `-F`), headers, `--jq`,
+`--template` and `--input` don't count (for `glab`, see [GitLab](#gitlab)). GraphQL calls
+(`gh api graphql`) that run a merging or ref-changing mutation (e.g. `mergePullRequest`,
+`enqueuePullRequest`, `createRef`, `updatePullRequestBranch`), in a `query` field or an `--input`
+file (a JSON body is decoded, so escapes don't hide a name), always ask, because they name their
+target by node ID; so does a `query` the gate can't read (`query="$(cat f)"`, `query="$Q"`,
+`-F query=@-`, a file that doesn't exist, a field whose name isn't expanded such as `-f "$F"`;
+GraphQL variables such as `$id` are fine). So do gated calls to `repositories/<id>/...` routes.
+Options before the subcommand (`gh pr -R x merge`, `glab mr --yes=true merge`) and `-R` at the end
+of a short-flag cluster (`gh pr merge -dR x`) are read as gh and glab read them.
+
+`gh api` endpoints are matched as GitHub routes them: with or without a leading or trailing slash,
+with repeated slashes, `.` and `..` parts, a query string or a fragment, as a full URL (any host,
+any case of the scheme) and with GitHub Enterprise Server's `api/v3/` prefix. GraphQL is recognised
+at every spelling: `graphql`, `/graphql/`, `api/graphql` (GitHub Enterprise Server) and full URLs;
+the REST checks still apply to an endpoint that ends in `graphql`, e.g. a file of that name.
+
+Changed in 0.6.3: before, `gh api` endpoints with a trailing or repeated slash
+(`repos/o/r/pulls/1/merge/`), a fragment or `.`/`..` parts, and GraphQL sent to `/graphql`,
+`api/graphql` or a GitHub Enterprise Server URL passed unchecked; so did `gh api` calls with a
+method, endpoint or GraphQL field name the gate couldn't expand, GraphQL bodies that spelled a
+mutation with JSON escapes, the mutations `enqueuePullRequest`, `updatePullRequestBranch` and
+`revertPullRequest`, `POST merge-upstream`, and `glab api` writes to a file named `graphql`.
 
 ## Verdicts
 
