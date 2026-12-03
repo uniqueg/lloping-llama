@@ -7,10 +7,13 @@ Event hooks of the plugin go into `hooks/hooks.json`, with their scripts next to
 slack_send_guard.py   PreToolUse on slack_send_message and slack_schedule_message: blocks
                       sends to channels and groups, to persons not marked `send: auto` in
                       the people file, and auto-sent messages without the auto-send note
+exit_plan_guard.py    PreToolUse on ExitPlanMode: holds the plan, once per turn, while the
+                      user's last message asks Claude a question or offers material
 ```
 
-The guard needs `LLOPING_LLAMA_OVERLAY` (or `LLOPING_LLAMA_PEOPLE`) in the environment; see the
-docs page "Messages".
+The Slack guard needs `LLOPING_LLAMA_OVERLAY` (or `LLOPING_LLAMA_PEOPLE`) in the environment; see the
+docs page "Messages". The ExitPlanMode guard needs nothing but `python3`; see
+`docs/reference.md#hooks` for its rules and measurement.
 
 ```text
 Hook          Files                               Docs
