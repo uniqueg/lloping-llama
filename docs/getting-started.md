@@ -35,6 +35,14 @@ claude plugin uninstall --keep-data lloping-llama@lloping-llama
 claude plugin install lloping-llama@lloping-llama
 ```
 
+## Add the base permissions
+
+Merge the `permissions` of `templates/settings.example.json` (in the installed plugin under
+`<config dir>/plugins/marketplaces/lloping-llama/`, or on GitHub) into `~/.claude/settings.json`
+before you allow broad commands or switch to the mode `auto`: it denies force-pushes, risky `gh`
+and `gh api` calls and reading secret files, and asks before edits to your agent config. See
+[Rules](rules.md#base-settings) for what it covers, its trade-offs and what to adjust.
+
 ## Add the status line
 
 Plugins can't set the status line, so add this to `~/.claude/settings.json` (merge it into the

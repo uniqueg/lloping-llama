@@ -58,7 +58,7 @@ sweeper/          Python package of agent-sweep and agent-ledger, with its tests
 policy/           repo-policy: checks repositories against an org's repository policy (read-only)
 rules/            global.md: generic global rules to import
 templates/        overlay/: the structure of your private overlay, with fill-in instructions;
-                  systemd/: the sweeper's user units
+                  systemd/: the sweeper's user units; settings.example.json: base permissions
 docs/             the documentation (MkDocs Material)
 ```
 
