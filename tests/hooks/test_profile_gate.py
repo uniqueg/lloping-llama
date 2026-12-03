@@ -1286,3 +1286,74 @@ def test_loop_budget_covers_the_whole_command(tmp_path: Path, profiles_list: Pat
         "ask",
         "profile-gate: the command's loops unroll into too many commands to check",
     )
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "builtin cd $d",
+        "command cd $d",
+        "X=1 cd $d",
+        "if cd $d; then :; fi",
+        "while cd $d; do break; done",
+    ],
+)
+def test_wrapped_directory_changes_in_loops_are_unsure(
+    make_repo: Callable[..., Path], profiles_list: Path, body: str
+) -> None:
+    """A cd behind a wrapper, prefix or condition in a loop body counts as a cd too."""
+    make_repo("home/mine", origin="git@github.com:you/tool.git")
+    up = make_repo("home/up", origin="git@github.com:upstream-org/tool.git")
+    command = f"for d in ~/up ~/mine; do {body}; [ -f R ] && break; done; git push origin x"
+    result = run(command, up.parent, profiles_list)
+    assert result is not None, command
+    assert result[0] == "ask", command
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "if test -f X; then and done; r=you/tool; fi; gh pr merge 1 --repo $r",
+        "while test -f X; do not esac; r=you/tool; done; gh pr merge 1 --repo $r",
+        "if test -f X; then or fi; r=you/tool; fi; gh pr merge 1 --repo $r",
+    ],
+)
+def test_fish_keywords_close_no_block(
+    make_repo: Callable[..., Path], profiles_list: Path, command: str
+) -> None:
+    """In bash, and/or/not are commands, so a closer after them is an argument."""
+    local = make_repo("wt", origin="../remote.git")
+    result = run(command, local, profiles_list)
+    assert result is not None, command
+    assert result[0] == "ask", command
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        'git -C "~/mine" push origin x',
+        'd="~/mine"; git -C $d push origin x',
+        "git -C ~/mine push origin x",
+    ],
+)
+def test_tilde_stays_literal_where_a_tilde_entry_exists(
+    make_repo: Callable[..., Path], profiles_list: Path, command: str
+) -> None:
+    """Where ``./~`` exists, a quoted ``~`` may name it, so the gate keeps the word literal."""
+    make_repo("home/mine", origin="git@github.com:you/tool.git")
+    up = make_repo("home/up", origin="git@github.com:upstream-org/tool.git")
+    (up / "~").mkdir()
+    make_repo("home/up/~/mine", origin="git@github.com:upstream-org/tool.git")
+    result = run(command, up, profiles_list)
+    assert result is not None, command
+    assert result[0] == "deny", command
+
+
+def test_tilde_after_another_c_option_stays_literal(
+    make_repo: Callable[..., Path], profiles_list: Path, tmp_path: Path
+) -> None:
+    """After an earlier -C, a literal ``~`` would be relative to it, so it isn't expanded."""
+    make_repo("home/mine", origin="git@github.com:you/tool.git")
+    result = run("git -C home -C ~/mine push", tmp_path, profiles_list)
+    assert result is not None
+    assert result[0] == "ask"

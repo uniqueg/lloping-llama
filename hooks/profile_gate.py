@@ -206,8 +206,10 @@ BODY_RUNNERS = frozenset({"source", ".", "eval"})
 # Shell keywords that open and close compound commands, whose parts may not run
 BLOCK_OPENERS = frozenset({"if", "while", "until", "for", "select", "case"})
 BLOCK_CLOSERS = frozenset({"fi", "done", "esac"})
-# Keywords that may stand before a block's opener (``do if ...``, ``then while ...``)
-LEADING_KEYWORDS = KEYWORDS - BLOCK_OPENERS
+# Reserved words of bash that may stand before a block's opener or closer
+# (``do if ...``, ``then while ...``); fish's and/or/not are commands in bash,
+# so a ``done`` after them is an argument
+LEADING_KEYWORDS = frozenset({"{", "!", "then", "do", "else", "elif"})
 # Git options whose separate value is a path, where the shell expands a leading ~
 GIT_PATH_OPTIONS = frozenset({"-C", "--git-dir", "--work-tree"})
 # Most commands that the ``for`` loops of a command line may add by unrolling
@@ -869,7 +871,7 @@ def strip_wrappers(words: list[str], ctx: Context) -> list[str]:
         word = words[i]
         if ASSIGNMENT.match(word):
             name, _, value = word.partition("=")
-            ctx.env[name] = expand_tilde(value)
+            ctx.env[name] = expand_tilde(value, ctx.cwd)
             i += 1
             continue
         if word in KEYWORDS:
@@ -1112,7 +1114,11 @@ def git_actions(words: Sequence[str], ctx: Context, depth: int) -> list[Action]:
         takes_value = opt in GIT_VALUE_OPTIONS and i + 1 < len(words)
         if name in GIT_CONTEXT_OPTIONS:
             if takes_value:
-                value = expand_tilde(words[i + 1]) if opt in GIT_PATH_OPTIONS else words[i + 1]
+                value = words[i + 1]
+                if opt in GIT_PATH_OPTIONS:
+                    # After an earlier -C, a literal ~ would be relative to another directory
+                    base = None if "-C" in git_opts else ctx.cwd
+                    value = expand_tilde(value, base)
                 git_opts.extend([opt, value])
             else:
                 git_opts.append(opt)
@@ -2129,21 +2135,28 @@ def body_is_code(line: str) -> bool:
     return False
 
 
-def expand_tilde(word: str) -> str:
+def expand_tilde(word: str, base: Path | None) -> str:
     """Expand a leading ``~`` (``~``, ``~/path``, ``~user``) as the shell does.
 
     The shell expands it at the start of a word and of an assignment value,
-    not after ``=`` in an option (``--git-dir=~/x``). The gate can't tell
-    quoted from unquoted words, so a quoted ``~`` expands too; git then
-    resolves a repository that the real command wouldn't find, and fails.
+    not after ``=`` in an option (``--git-dir=~/x``), and not when it is
+    quoted or comes from a variable. The gate can't tell those apart, so it
+    expands only where the literal reading can't name another directory:
+    the directory the word would be relative to is known, and holds no entry
+    named like the word's first part (e.g. ``~``). Elsewhere the word stays
+    as it is, which git then resolves literally, as before.
 
     Args:
         word: A word or an assignment value.
+        base: The directory a literal relative path would start from, or
+            None if unknown.
 
     Returns:
         The word with a leading ``~`` expanded; other words as they are.
     """
-    return os.path.expanduser(word) if word.startswith("~") else word
+    if not word.startswith("~") or base is None or (base / word.split("/")[0]).exists():
+        return word
+    return os.path.expanduser(word)
 
 
 def loop_values(words: Sequence[str]) -> tuple[str, list[str]] | None:
@@ -2231,7 +2244,9 @@ def unroll_loops(commands: Sequence[tuple[list[str], bool]]) -> list[tuple[list[
             out.append((words, sure))
             index += 1
             continue
-        reset = [(["popd"], False)] if any(block_word(w) in DIR_CHANGERS for w, _ in body) else []
+        # Any word counts, so that a cd behind a wrapper or condition does too
+        moves = any(os.path.basename(x) in DIR_CHANGERS for w, _ in body for x in w)
+        reset = [(["popd"], False)] if moves else []
         for value in values:
             out += [*reset, ([f"{name}={value}"], True), *body]
         out += [(["unset", name], False), *reset]
@@ -2353,7 +2368,8 @@ def actions_in(
         name = os.path.basename(words[0]).removesuffix(".exe")
         if name in ("export", "declare", "typeset", "local", "readonly"):
             assigned = {
-                n: expand_tilde(v) for n, _, v in (w.partition("=") for w in words[1:] if "=" in w)
+                n: expand_tilde(v, cwd)
+                for n, _, v in (w.partition("=") for w in words[1:] if "=" in w)
             }
             flags = "".join(w[1:] for w in words[1:] if w.startswith("-"))
             if name == "export" or "x" in flags:
