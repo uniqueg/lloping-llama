@@ -131,28 +131,36 @@ puts the plan up in the same turn, before the material has arrived. The guard re
 prompt from the session transcript and denies the first `ExitPlanMode` call of the turn when the
 prompt holds:
 
-- an offer: "I can/could send, share, give, paste, upload, forward ...", "I'm happy to share ...",
-  "... if you need it", "let me know if you want ...", "want me to ...?", "do you want/need the
-  ...?", "should/shall I ...?", or "here are the ..." as the last sentence with nothing attached
-  (no image or document in the prompt);
+- an offer: "I can/could send, share, paste, upload, forward ...", "I can give/get/show you ...",
+  "I'm happy to share ...", "... if you need it", "let me know if you want ...", "want me to
+  ...?", "do you want/need the ...?", or "here are the ..." as the last sentence with nothing
+  attached (no image or document in the prompt, no `@` file mention, URL or path in the
+  sentence). Descriptions don't count: "so that I can export ...", "a page where I can upload
+  ...", "as a user, I can share ...", "the error says I can post ...";
 - a question for Claude: a sentence ending in `?` that starts with "why", "do/does/did",
   "is/are/was/were", "have/has/had", a negated form ("didn't", "isn't", ...), "should/shall I" or
   "any thoughts/objections/...", or asks for Claude's view ("what do you think", "your take",
   "would you prefer"). Requests phrased as questions ("can you ...?", "could you ...?", "how
   should we ...?", "do you mind ...?") don't count, and neither do questions when the prompt sends
-  them into the plan ("cover that in the plan", "update the plan").
+  them into the plan ("cover that in the plan", "update the plan"), or quote words for the product
+  ("a dialog that asks: do you want to save?").
 
-Code, inline code, block quotes and double-quoted passages are ignored, so quoted text from
-someone else never counts. The denial tells Claude to answer or accept the offer in plain text
-and end its turn. A second `ExitPlanMode` call in the same turn goes ahead, so a false hold costs
-one tool call, not a turn. The guard fails open: an unreadable transcript, unexpected input or an
+Code, inline code, block quotes and double-quoted passages are ignored, so quoted text from someone
+else never counts. The denial tells Claude to answer or accept the offer in plain text and end its
+turn. A second `ExitPlanMode` call in the same turn goes ahead, so a false hold costs one tool call,
+not a turn: the denial also tells Claude to call `ExitPlanMode` again right away when the message
+holds nothing open for it. The guard fails open: an unreadable transcript, unexpected input or an
 error lets the call through, because a broken guard must not lock a session in plan mode.
 
-The plugin registers the hook in `hooks/hooks.json`; nothing to configure. Its rules were built
-from two labelled corpora of synthetic prompts in `tests/corpus/` (`exit_plan_guard.jsonl`, and
-`exit_plan_guard_heldout.jsonl`, written before the code; its first run led to one fix, sentences
-no longer split at decimal points).
-Measure them with:
+A slash command or skill you type starts a turn of its own and is checked by its arguments; a
+background task's notification starts a turn with nothing to check. So an offer from an earlier
+turn never holds a later plan.
+
+The plugin registers the hook in `hooks/hooks.json`; nothing to configure. Only the last 8 MB and
+5000 lines of the transcript are read: if the last prompt lies further back, the call goes ahead.
+Two labelled corpora of synthetic prompts in `tests/corpus/` measure the rules
+(`exit_plan_guard.jsonl`, used to build them, and `exit_plan_guard_heldout.jsonl`, written before
+the code as a check; one fix came from it, so it no longer is fully independent). Measure them with:
 
 ```bash
 python3 hooks/exit_plan_guard.py corpus tests/corpus/exit_plan_guard.jsonl \
