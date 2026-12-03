@@ -210,7 +210,14 @@ gh api         repos/<owner>/<repo>/... in the endpoint; {owner}/{repo} as for g
 ```
 
 `git -C <dir>`, `-c`, `--git-dir` and `--work-tree` are honoured, and so is `cd <dir>` earlier in
-the same command (not out of a subshell); after `popd` the directory counts as unknown. A leading
+the same command (not out of a subshell); after `popd` the directory counts as unknown. A `cd` or
+`pushd` counts only where it runs whenever the commands after it run: first in an `&&`/`||` chain
+(`cd ~/clone && git push`) or in a plain sequence (`cd ~/clone; git push`), also in a `{ }` group
+that stands there. Where it may not run, the directory counts as unknown from there on, so a later
+push asks: after `&&` or `||` (`test -d x && cd x; git push`), in a pipeline or in the background
+(`cd x | cat`, `cd x &`), and in an `if`, `while`, `until` or `case` block, a loop that isn't
+unrolled (see below) or a `{ }` group after `&&` or `||`, the block's condition included
+(`if cd x; then ...`). Use `git -C <dir>` there instead. A leading
 `~` expands where the shell expands it: in the separate value of `-C`, `--git-dir` and
 `--work-tree` (`git -C ~/clone push`), in `cd`, at the start of an assignment value
 (`d=~/clone; git -C $d push`) and in a `for` list, but not after `=` in an option
@@ -244,6 +251,12 @@ push ask, and so does a git alias set earlier in the same command. Remotes whose
 paths are nothing to gate. Names are matched case-insensitively as `owner/repo`; remotes outside
 github.com as `host/path` (see [GitLab](#gitlab) for hosts without entries and SSH host aliases for
 GitHub, e.g. `github-work:owner/repo`).
+
+Changed in 0.6.7: before, a `cd` or `pushd` that may not run (after `&&` or `||`, in a pipeline,
+a block or a `{ }` group after `&&` or `||`) counted as run, so in `false && cd ~/clone; git push`
+the push was checked against `~/clone`, although it runs in the previous directory. Also, a
+newline after `&&`, `||` or `|` ended the chain, so an assignment on the next line counted as sure
+(`false &&` and a newline, then `r=org/tool; gh pr merge 1 --repo $r`).
 
 Changed in 0.6.1: before, `~` in `-C`, `--git-dir`, `--work-tree` and in assignment values
 reached git unexpanded, so `git -C ~/clone push` asked ("cannot resolve the remote"), and every

@@ -75,9 +75,17 @@ PATH_WILDCARDS = {"**/": "(?:.*/)?", "**": ".*", "*": "[^/]*", "?": "[^/]"}
 Kind = Literal["push", "merge"]
 ACTIONS: tuple[str, ...] = get_args(Kind)
 Verdict = Literal["deny", "ask"]
+# A simple command's words, whether it surely runs in the command line's own
+# shell and whether it is steady (see ``command_list``)
+Command = tuple[list[str], bool, bool]
 
 # Tokens that end a simple command
 SEPARATORS = frozenset({"&&", "||", ";", ";;", "|", "|&", "&", "\n", "(", ")"})
+# Operators after which the next command may not run, or runs in a subshell;
+# a newline after one of them continues the command
+CHAINS = frozenset({"&&", "||", "|", "|&"})
+# Operators that run the command before them in a subshell
+PIPES = frozenset({"|", "|&", "&"})
 # $(...), <(...), >(...) without nested parentheses, and `...`
 SUBSTITUTION = re.compile(r"[$<>]\(([^()]*)\)|`([^`]*)`")
 OPERATOR_CHARS = frozenset("();<>|&\n")
@@ -810,10 +818,10 @@ def simple_commands(tokens: Sequence[str]) -> list[list[str]]:
         The words of each simple command; ``(`` and ``)`` are commands of
         their own, so that a ``cd`` in a subshell doesn't leak out of it.
     """
-    return [words for words, _ in command_list(tokens)]
+    return [words for words, _, _ in command_list(tokens)]
 
 
-def command_list(tokens: Sequence[str]) -> list[tuple[list[str], bool]]:
+def command_list(tokens: Sequence[str]) -> list[Command]:
     """Split tokens into simple commands and tell which surely run in this shell.
 
     A command runs surely when it stands in a plain sequence (``;`` or a
@@ -821,12 +829,19 @@ def command_list(tokens: Sequence[str]) -> list[tuple[list[str], bool]]:
     chains and compound commands (``if``, loops, ``case``). Only such
     commands may set variables that later commands rely on.
 
+    A command is steady when it runs whenever the command before it in its
+    sequence ran, in the same shell as the commands after it: it doesn't
+    follow ``&&``, ``||`` or ``|``, and isn't followed by ``|`` or ``&``. It
+    may still stand in a block or a subshell; ``actions_in`` tracks those.
+    Only a steady ``cd`` sets the directory of later commands.
+
     Args:
         tokens: Output of ``tokenize``.
 
     Returns:
-        The words of each simple command (as ``simple_commands``) and whether
-        it surely runs in the command line's own shell.
+        The words of each simple command (as ``simple_commands``), whether
+        it surely runs in the command line's own shell and whether it is
+        steady.
     """
     words: list[str] = []
     items: list[list[str] | str] = [words]
@@ -847,16 +862,20 @@ def command_list(tokens: Sequence[str]) -> list[tuple[list[str], bool]]:
             skip = True
         else:
             words.append(token)
-    out: list[tuple[list[str], bool]] = []
+    out: list[Command] = []
     depth = block = 0
     before = "\n"
     for index, item in enumerate(items):
         if isinstance(item, str):
-            before = item
+            # A newline after && or | continues the chain (empty commands
+            # between them are skipped below)
+            if not (item == "\n" and before in CHAINS):
+                before = item
             continue
         if item in (["("], [")"]):
             depth += 1 if item == ["("] else -1
-            out.append((item, False))
+            out.append((item, False, True))
+            before = item[0]
             continue
         if not item:
             continue
@@ -865,9 +884,11 @@ def command_list(tokens: Sequence[str]) -> list[tuple[list[str], bool]]:
         if head in BLOCK_OPENERS:
             block += 1
         sure = depth <= 0 and block == 0 and before in (";", "\n") and after in (";", "\n")
+        steady = before not in CHAINS and after not in PIPES
         if head in BLOCK_CLOSERS:
             block = max(block - 1, 0)
-        out.append((item, sure))
+        out.append((item, sure, steady))
+        before = ";"
     return out
 
 
@@ -2382,7 +2403,7 @@ def loop_values(words: Sequence[str]) -> tuple[str, list[str]] | None:
     return words[1], values
 
 
-def loop_end(commands: Sequence[tuple[list[str], bool]], start: int) -> int | None:
+def loop_end(commands: Sequence[Command], start: int) -> int | None:
     """Find the ``done`` that closes the loop whose header is at ``start``.
 
     Args:
@@ -2408,7 +2429,7 @@ def loop_end(commands: Sequence[tuple[list[str], bool]], start: int) -> int | No
     return None
 
 
-def unroll_loops(commands: Sequence[tuple[list[str], bool]]) -> list[tuple[list[str], bool]]:
+def unroll_loops(commands: Sequence[Command]) -> list[Command]:
     """Unroll ``for`` loops over literal lists into one copy of the body per value.
 
     Each copy starts with an assignment of the value to the loop variable,
@@ -2428,28 +2449,27 @@ def unroll_loops(commands: Sequence[tuple[list[str], bool]]) -> list[tuple[list[
     Returns:
         The commands with such loops unrolled.
     """
-    out: list[tuple[list[str], bool]] = []
+    out: list[Command] = []
     index = 0
     while index < len(commands):
-        words, sure = commands[index]
-        header = loop_values(words)
+        header = loop_values(commands[index][0])
         end = loop_end(commands, index) if header else None
         if header is None or end is None:
-            out.append((words, sure))
+            out.append(commands[index])
             index += 1
             continue
         name, values = header
         body = unroll_loops(commands[index + 1 : end])
         if len(values) * (len(body) + 1) > MAX_LOOP_COMMANDS:
-            out.append((words, sure))
+            out.append(commands[index])
             index += 1
             continue
         # Any word counts, so that a cd behind a wrapper or condition does too
-        moves = any(os.path.basename(x) in DIR_CHANGERS for w, _ in body for x in w)
-        reset = [(["popd"], False)] if moves else []
+        moves = any(os.path.basename(x) in DIR_CHANGERS for w, _, _ in body for x in w)
+        reset: list[Command] = [(["popd"], False, True)] if moves else []
         for value in values:
-            out += [*reset, ([f"{name}={value}"], True), *body]
-        out += [(["unset", name], False), *reset]
+            out += [*reset, ([f"{name}={value}"], True, True), *body]
+        out += [(["unset", name], False, True), *reset]
         index = end + 1
     return out
 
@@ -2547,13 +2567,16 @@ def actions_in(
     shell.unrolled += len(unrolled) - len(commands)
     if shell.unrolled > MAX_LOOP_COMMANDS:
         raise GateError("the command's loops unroll into too many commands to check")
-    for words, sure in unrolled:
+    # Per open block or { } group: whether its commands may not run
+    blocks: list[bool] = []
+    for words, sure, steady in unrolled:
         if words == ["("]:
             stack.append(cwd)
             continue
         if words == [")"]:
             cwd = stack.pop() if stack else cwd
             continue
+        uncertain = enter_blocks(words, steady, blocks)
         ctx = Context(cwd, shell=shell)
         words = strip_wrappers(words, ctx)
         if not words:
@@ -2584,7 +2607,8 @@ def actions_in(
         elif name in ("read", "unset"):
             forget(words[1:], shell)
         elif name in ("cd", "pushd"):
-            cwd = change_dir(cwd, words[1:])
+            # A change that may not run leaves the directory unknown
+            cwd = None if uncertain else change_dir(cwd, words[1:])
         elif name == "popd":
             cwd = None
         elif name == "eval":
@@ -2600,6 +2624,37 @@ def actions_in(
         elif name == "glab":
             actions += glab_actions(words, ctx)
     return actions
+
+
+def enter_blocks(words: Sequence[str], steady: bool, blocks: list[bool]) -> bool:
+    """Track the blocks and ``{ }`` groups a command opens or closes.
+
+    A block (``if``, loops, ``case``) may skip its commands, so they count as
+    conditional. A ``{ }`` group runs its commands whenever it runs, so it
+    is conditional only if its opening command isn't steady. The command's
+    own words count inside the blocks it opens (``if cd x``) and inside
+    those it closes (``done | cat``); unrolled ``for`` loops leave no block.
+
+    Args:
+        words: The words of a simple command.
+        steady: Whether the command is steady (see ``command_list``).
+        blocks: For each open block or group, whether its commands may not
+            run; updated in place.
+
+    Returns:
+        Whether the command may not run whenever the commands before it at
+        the top level ran, or may run in a subshell.
+    """
+    lead = list(itertools.takewhile(lambda w: w in LEADING_KEYWORDS, words))
+    blocks += [not steady] * lead.count("{")
+    head = block_word(words)
+    if head in BLOCK_OPENERS:
+        blocks.append(True)
+    uncertain = not steady or any(blocks)
+    closers = len(list(itertools.takewhile(lambda w: w == "}", words)))
+    closers += head in BLOCK_CLOSERS
+    del blocks[len(blocks) - min(closers, len(blocks)) :]
+    return uncertain
 
 
 def change_dir(cwd: Path | None, args: Sequence[str]) -> Path | None:

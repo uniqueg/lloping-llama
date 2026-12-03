@@ -282,6 +282,62 @@ def test_cd_is_followed(make_repo: Callable[..., Path], profiles_list: Path) -> 
     assert run(") git push", mine, profiles_list) is None
 
 
+@pytest.mark.parametrize(
+    "command",
+    [
+        "false && cd ../mine; git push",
+        "true || cd ../mine; git push",
+        "false || pushd ../mine; git push",
+        "false &&\ncd ../mine; git push",
+        "false && cd ../mine && git status; git push",
+        "cd ../mine | cat; git push",
+        "cd ../mine & git push",
+        "if false; then cd ../mine; fi; git push",
+        "if cd ../mine; then :; fi; git push",
+        "if false; then :; else cd ../mine; fi; git push",
+        "while false; do cd ../mine; done; git push",
+        "until true; do cd ../mine; done; git push",
+        "for d in $L; do cd ../mine; done; git push",
+        "case x in x) cd ../mine;; esac; git push",
+        "false && { true; cd ../mine; }; git push",
+        "false && { { cd ../mine; }; }; git push",
+        "{ false && cd ../mine; }; git push",
+    ],
+)
+def test_conditional_cd_makes_the_directory_unknown(
+    make_repo: Callable[..., Path], profiles_list: Path, command: str
+) -> None:
+    """A cd that may not run (after && or ||, in a pipe or block) makes the directory unknown."""
+    make_repo("mine", origin="git@github.com:you/tool.git")
+    up = make_repo("up", origin="git@github.com:upstream-org/tool.git")
+    result = run(command, up, profiles_list)
+    assert result is not None, command
+    assert result[0] == "ask", command
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cd ../mine && git push",
+        "cd ../mine; git push",
+        "cd ../mine\ngit push",
+        "{ cd ../mine; }; git push",
+        "{ cd ../mine; } && git push",
+        "! cd ../mine; git push",
+        "true && (cd ../up); cd ../mine; git push",
+        "sleep 1 & cd ../mine; git push",
+        "if true; then :; fi; cd ../mine; git push",
+    ],
+)
+def test_unconditional_cd_is_followed(
+    make_repo: Callable[..., Path], profiles_list: Path, command: str
+) -> None:
+    """A cd that runs whenever the commands after it run still sets their directory."""
+    make_repo("mine", origin="git@github.com:you/tool.git")
+    up = make_repo("up", origin="git@github.com:upstream-org/tool.git")
+    assert run(command, up, profiles_list) is None, command
+
+
 def test_cd_unknown_asks(
     make_repo: Callable[..., Path], profiles_list: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1084,6 +1140,8 @@ def test_variables_resolve(make_repo: Callable[..., Path], profiles_list: Path) 
         "if false; then r=you/tool; fi; gh pr merge 1 --repo $r",
         "if false\nthen\nr=you/tool\nfi\ngh pr merge 1 --repo $r",
         "false && export r=you/tool; gh pr merge 1 --repo $r",
+        "false &&\nr=you/tool; gh pr merge 1 --repo $r",
+        "false ||\n\nr=you/tool; gh pr merge 1 --repo $r",
     ],
 )
 def test_unknown_variables_ask(
