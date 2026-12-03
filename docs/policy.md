@@ -81,7 +81,7 @@ Options of `status-diff`:
   public items of public repositories only (as `check --public-only`), so the output can go to a
   public pull request: `gaps` (gaps and expired exceptions), `not_checked`, and `hidden` (newly
   required items that are private, or whose repository isn't public or has a visibility the run
-  couldn't read; their status isn't shown). The Markdown output adds the total and one
+  couldn't read; the engine doesn't check them). The Markdown output adds the total and one
   `gaps now` line per repository with new requirements; the JSON output adds the three counts to
   every change. It reads the repositories through the API, so it needs a `gh` login (or
   `GH_TOKEN`); without `--gaps`, `status-diff` only reads git.

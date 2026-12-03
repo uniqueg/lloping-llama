@@ -174,17 +174,37 @@ def test_count_gaps(gh: Gh, runner: FakeRunner) -> None:
         ("gone", 0, 0, 0),
         ("secret", 0, 0, 1),
     ]
-    # Only repositories with new requirements, and only those items, are read
     paths = [call[-1] for call in runner.calls]
-    assert f"repos/{ORG}/secret/contents/L?ref=main" in paths
-    assert not [
-        path for path in paths if "/beta" in path or "/gone" in path or "alpha/contents/L" in path
+    # Only the new items of public repositories with new requirements are checked
+    assert sorted(paths) == [
+        f"repos/{ORG}/alpha",
+        f"repos/{ORG}/alpha/contents/A?ref=main",
+        f"repos/{ORG}/alpha/contents/B?ref=main",
+        f"repos/{ORG}/secret",
     ]
     text = render(changes, "main", counted=True)
     assert "Gaps now in newly required items (public items only): 1\n" in text
     assert "  - gaps now: 1 (1 not checked, 1 not shown)" in text
     assert "  - gaps now: 0 (1 not shown)" in text
     assert text.count("gaps now:") == 2
+
+
+def test_count_gaps_with_other_exceptions(gh: Gh, runner: FakeRunner) -> None:
+    """Exceptions and confirmations of items that aren't new don't break the count."""
+    items = [
+        item_data(id="low", check={"type": "file", "path": "L"}),
+        item_data(id="prod", applies={"status": "production"}),
+    ]
+    exception = {"item": "low", "reason": "later", "expires": "2026-12-10"}
+    old = make_spec(
+        spec_data(items=items, repos={"alpha": {"status": "testbed", "exceptions": [exception]}})
+    )
+    new = make_spec(
+        spec_data(items=items, repos={"alpha": {"status": "production", "exceptions": [exception]}})
+    )
+    runner.json(f"repos/{ORG}/alpha", {"private": False, "default_branch": "main"})
+    [change] = count_gaps(diff(old, new), new, gh, TODAY)
+    assert (change["gaps"], change["not_checked"], change["hidden"]) == (1, 0, 0)
 
 
 def test_count_gaps_unreadable_repository(gh: Gh, runner: FakeRunner) -> None:

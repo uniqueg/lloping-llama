@@ -9,7 +9,6 @@ PR shows the cost of an elevation.
 
 from __future__ import annotations
 
-import dataclasses
 import datetime
 from pathlib import Path
 from typing import Any
@@ -129,10 +128,11 @@ def count_gaps(
 ) -> list[dict[str, Any]]:
     """Count how many of the newly required items are gaps now.
 
-    Checks only the newly required items of the repositories that have any,
-    with the current spec. Results that public-only output leaves out
-    (private items, repositories that aren't public or whose visibility
-    couldn't be read) are counted as hidden, without their status.
+    Checks only the newly required public items of the public repositories
+    that have any, with the current spec. Items that public-only output
+    leaves out (private items, and every item of a repository that isn't
+    public or whose visibility couldn't be read) aren't checked at all and
+    are counted as hidden.
 
     Args:
         changes: The result of :func:`diff`.
@@ -150,12 +150,11 @@ def count_gaps(
     for change in changes:
         required = set(change["required"])
         results: list[dict[str, Any]] = []
-        if required:
-            # One run per repository, so that it reads only that repository's new items
-            subset = dataclasses.replace(
-                spec, items=tuple(item for item in spec.items if item.id in required)
-            )
-            run = Engine(subset, gh, today, tier=tier, fetch=fetch).run([change["repo"]])
+        # Only what public-only output shows: public new items of public repositories
+        public = {item.id for item in spec.items if item.visibility == "public"} & required
+        if public:
+            engine = Engine(spec, gh, today, tier=tier, fetch=fetch)
+            run = engine.run([change["repo"]], items=public, public_repos_only=True)
             results = run.to_json(public_only=True)["results"]
         counted.append(
             change
