@@ -75,9 +75,17 @@ PATH_WILDCARDS = {"**/": "(?:.*/)?", "**": ".*", "*": "[^/]*", "?": "[^/]"}
 Kind = Literal["push", "merge"]
 ACTIONS: tuple[str, ...] = get_args(Kind)
 Verdict = Literal["deny", "ask"]
+# A simple command's words, whether it surely runs in the command line's own
+# shell and whether it is steady (see ``command_list``)
+Command = tuple[list[str], bool, bool]
 
 # Tokens that end a simple command
 SEPARATORS = frozenset({"&&", "||", ";", ";;", "|", "|&", "&", "\n", "(", ")"})
+# Operators after which the next command may not run, or runs in a subshell;
+# a newline after one of them continues the command
+CHAINS = frozenset({"&&", "||", "|", "|&"})
+# Operators that run the command before them in a subshell
+PIPES = frozenset({"|", "|&", "&"})
 # $(...), <(...), >(...) without nested parentheses, and `...`
 SUBSTITUTION = re.compile(r"[$<>]\(([^()]*)\)|`([^`]*)`")
 OPERATOR_CHARS = frozenset("();<>|&\n")
@@ -209,7 +217,13 @@ BLOCK_CLOSERS = frozenset({"fi", "done", "esac"})
 # Reserved words of bash that may stand before a block's opener or closer
 # (``do if ...``, ``then while ...``); fish's and/or/not are commands in bash,
 # so a ``done`` after them is an argument
-LEADING_KEYWORDS = frozenset({"{", "!", "then", "do", "else", "elif"})
+LEADING_KEYWORDS = frozenset({"{", "!", "then", "do", "else", "elif", "time"})
+# Words that may stand before a group's ``{`` or fish's ``begin``: the
+# leading keywords and fish's and/or/not (a group opener after them only
+# makes the group conditional, never less so)
+GROUP_PREFIXES = LEADING_KEYWORDS | {"begin", "and", "or", "not"}
+# Fish's conditional prefixes: the command after them may not run
+FISH_CONDITIONS = frozenset({"and", "or"})
 # Git options whose separate value is a path, where the shell expands a leading ~
 GIT_PATH_OPTIONS = frozenset({"-C", "--git-dir", "--work-tree"})
 # Most commands that the ``for`` loops of a command line may add by unrolling
@@ -810,10 +824,10 @@ def simple_commands(tokens: Sequence[str]) -> list[list[str]]:
         The words of each simple command; ``(`` and ``)`` are commands of
         their own, so that a ``cd`` in a subshell doesn't leak out of it.
     """
-    return [words for words, _ in command_list(tokens)]
+    return [words for words, _, _ in command_list(tokens)]
 
 
-def command_list(tokens: Sequence[str]) -> list[tuple[list[str], bool]]:
+def command_list(tokens: Sequence[str]) -> list[Command]:
     """Split tokens into simple commands and tell which surely run in this shell.
 
     A command runs surely when it stands in a plain sequence (``;`` or a
@@ -821,12 +835,22 @@ def command_list(tokens: Sequence[str]) -> list[tuple[list[str], bool]]:
     chains and compound commands (``if``, loops, ``case``). Only such
     commands may set variables that later commands rely on.
 
+    A command is steady when it runs whenever the command before it in its
+    sequence ran, in the same shell as the commands after it: it doesn't
+    follow ``&&``, ``||`` or ``|``, and isn't followed by ``|`` or ``&``;
+    fish's ``and``/``or`` commands, ``function`` headers and the command
+    after a header (the body, which only defines the function) aren't
+    steady either. It may still stand in a block or a subshell;
+    ``actions_in`` tracks those.
+    Only a steady ``cd`` sets the directory of later commands.
+
     Args:
         tokens: Output of ``tokenize``.
 
     Returns:
-        The words of each simple command (as ``simple_commands``) and whether
-        it surely runs in the command line's own shell.
+        The words of each simple command (as ``simple_commands``), whether
+        it surely runs in the command line's own shell and whether it is
+        steady.
     """
     words: list[str] = []
     items: list[list[str] | str] = [words]
@@ -847,27 +871,49 @@ def command_list(tokens: Sequence[str]) -> list[tuple[list[str], bool]]:
             skip = True
         else:
             words.append(token)
-    out: list[tuple[list[str], bool]] = []
+    out: list[Command] = []
     depth = block = 0
     before = "\n"
+    # After a function header (``f ( )``, ``function f``), the body only
+    # defines the function
+    header = False
     for index, item in enumerate(items):
         if isinstance(item, str):
-            before = item
+            # A newline after && or | continues the chain (empty commands
+            # between them are skipped below)
+            if not (item == "\n" and before in CHAINS):
+                before = item
             continue
         if item in (["("], [")"]):
             depth += 1 if item == ["("] else -1
-            out.append((item, False))
+            header = item == [")"] and bool(out) and out[-1][0] == ["("]
+            out.append((item, False, True))
+            before = item[0]
             continue
         if not item:
+            continue
+        if item[0].startswith("#"):
+            # A comment (the tokenizer keeps them as words): it neither
+            # breaks a chain nor runs anything
+            out.append((item, False, False))
             continue
         after = next((i for i in items[index + 1 :] if isinstance(i, str)), "\n")
         head = block_word(item)
         if head in BLOCK_OPENERS:
             block += 1
         sure = depth <= 0 and block == 0 and before in (";", "\n") and after in (";", "\n")
+        steady = (
+            before not in CHAINS
+            and after not in PIPES
+            and not header
+            and item[0] not in FISH_CONDITIONS
+            and item[0] != "function"
+        )
+        header = item[0] == "function" and "{" not in item
         if head in BLOCK_CLOSERS:
             block = max(block - 1, 0)
-        out.append((item, sure))
+        out.append((item, sure, steady))
+        before = ";"
     return out
 
 
@@ -881,7 +927,26 @@ def block_word(words: Sequence[str]) -> str | None:
         The first word after keywords such as ``do`` or ``then`` (``if`` in
         ``do if x``), or None if there is none.
     """
-    return next((w for w in words if w not in LEADING_KEYWORDS), None)
+    return next(iter(words[leading(words, LEADING_KEYWORDS) :]), None)
+
+
+def leading(words: Sequence[str], keywords: frozenset[str]) -> int:
+    """Count the keywords at the start of a simple command.
+
+    Args:
+        words: The words of a simple command.
+        keywords: The words that count, e.g. ``LEADING_KEYWORDS``.
+
+    Returns:
+        How many words from the start are keywords; ``-p`` after ``time``
+        counts too.
+    """
+    index = 0
+    while index < len(words) and (
+        words[index] in keywords or (words[index] == "-p" and words[index - 1 : index] == ["time"])
+    ):
+        index += 1
+    return index
 
 
 def strip_wrappers(words: list[str], ctx: Context) -> list[str]:
@@ -2370,7 +2435,7 @@ def loop_values(words: Sequence[str]) -> tuple[str, list[str]] | None:
         loop header, a value isn't literal (a variable, a substitution, a
         glob, a brace expansion) or the list is empty.
     """
-    words = list(itertools.dropwhile(lambda w: w in LEADING_KEYWORDS, words))
+    words = list(words[leading(words, LEADING_KEYWORDS) :])
     if len(words) < 4 or words[0] != "for" or words[2] != "in":
         return None
     values = words[3:]
@@ -2382,7 +2447,7 @@ def loop_values(words: Sequence[str]) -> tuple[str, list[str]] | None:
     return words[1], values
 
 
-def loop_end(commands: Sequence[tuple[list[str], bool]], start: int) -> int | None:
+def loop_end(commands: Sequence[Command], start: int) -> int | None:
     """Find the ``done`` that closes the loop whose header is at ``start``.
 
     Args:
@@ -2408,7 +2473,7 @@ def loop_end(commands: Sequence[tuple[list[str], bool]], start: int) -> int | No
     return None
 
 
-def unroll_loops(commands: Sequence[tuple[list[str], bool]]) -> list[tuple[list[str], bool]]:
+def unroll_loops(commands: Sequence[Command]) -> list[Command]:
     """Unroll ``for`` loops over literal lists into one copy of the body per value.
 
     Each copy starts with an assignment of the value to the loop variable,
@@ -2428,28 +2493,27 @@ def unroll_loops(commands: Sequence[tuple[list[str], bool]]) -> list[tuple[list[
     Returns:
         The commands with such loops unrolled.
     """
-    out: list[tuple[list[str], bool]] = []
+    out: list[Command] = []
     index = 0
     while index < len(commands):
-        words, sure = commands[index]
-        header = loop_values(words)
+        header = loop_values(commands[index][0])
         end = loop_end(commands, index) if header else None
         if header is None or end is None:
-            out.append((words, sure))
+            out.append(commands[index])
             index += 1
             continue
         name, values = header
         body = unroll_loops(commands[index + 1 : end])
         if len(values) * (len(body) + 1) > MAX_LOOP_COMMANDS:
-            out.append((words, sure))
+            out.append(commands[index])
             index += 1
             continue
         # Any word counts, so that a cd behind a wrapper or condition does too
-        moves = any(os.path.basename(x) in DIR_CHANGERS for w, _ in body for x in w)
-        reset = [(["popd"], False)] if moves else []
+        moves = any(os.path.basename(x) in DIR_CHANGERS for w, _, _ in body for x in w)
+        reset: list[Command] = [(["popd"], False, True)] if moves else []
         for value in values:
-            out += [*reset, ([f"{name}={value}"], True), *body]
-        out += [(["unset", name], False), *reset]
+            out += [*reset, ([f"{name}={value}"], True, True), *body]
+        out += [(["unset", name], False, True), *reset]
         index = end + 1
     return out
 
@@ -2547,13 +2611,17 @@ def actions_in(
     shell.unrolled += len(unrolled) - len(commands)
     if shell.unrolled > MAX_LOOP_COMMANDS:
         raise GateError("the command's loops unroll into too many commands to check")
-    for words, sure in unrolled:
+    # Per open block or { } group: whether its commands may not run, and the
+    # directory before it
+    blocks: list[tuple[bool, Path | None]] = []
+    for words, sure, steady in unrolled:
         if words == ["("]:
             stack.append(cwd)
             continue
         if words == [")"]:
             cwd = stack.pop() if stack else cwd
             continue
+        uncertain, cwd = enter_blocks(words, steady, blocks, cwd)
         ctx = Context(cwd, shell=shell)
         words = strip_wrappers(words, ctx)
         if not words:
@@ -2583,8 +2651,12 @@ def actions_in(
             forget(words[1:2], shell)
         elif name in ("read", "unset"):
             forget(words[1:], shell)
+        elif name == "function" and any(os.path.basename(w) in DIR_CHANGERS for w in words):
+            # A one-line ``function f { cd x; }``: calling f changes the directory
+            cwd = None
         elif name in ("cd", "pushd"):
-            cwd = change_dir(cwd, words[1:])
+            # A change that may not run leaves the directory unknown
+            cwd = None if uncertain else change_dir(cwd, words[1:])
         elif name == "popd":
             cwd = None
         elif name == "eval":
@@ -2600,6 +2672,58 @@ def actions_in(
         elif name == "glab":
             actions += glab_actions(words, ctx)
     return actions
+
+
+def enter_blocks(
+    words: Sequence[str], steady: bool, blocks: list[tuple[bool, Path | None]], cwd: Path | None
+) -> tuple[bool, Path | None]:
+    """Tell whether a command may not run, and track the blocks it opens or closes.
+
+    A block (``if``, loops, ``case``, a function body) may skip its
+    commands, so they count as conditional. A ``{ }`` group (fish:
+    ``begin``) runs its commands whenever it runs, so it is conditional only
+    if its opening command isn't steady. The command's own words count
+    inside the blocks it opens (``if cd x``) and inside those it closes
+    (``done | cat``); unrolled ``for`` loops leave no block. A block or group
+    that ends in a pipeline or in the background (``} | cat``, ``fi &``)
+    ran in a subshell, so the directory goes back to the one before it.
+    Fish's ``end`` closes nothing, so fish blocks stay conditional.
+
+    Args:
+        words: The words of a simple command.
+        steady: Whether the command is steady (see ``command_list``).
+        blocks: For each open block or group, whether its commands may not
+            run and the directory before it; updated in place.
+        cwd: The directory before the command.
+
+    Returns:
+        Whether the command may not run whenever the commands before it at
+        the top level ran (or may run in a subshell), and the directory
+        after the blocks it closes.
+    """
+    groups = words[: leading(words, LEADING_KEYWORDS)].count("{")
+    blocks += [(not steady, cwd)] * groups
+    # Fish's begin and a { after and/or/not are commands in bash, so a later
+    # } may close them instead of a real group: they count as conditional
+    # and forget the directory, so that such a } can't restore a wrong one
+    lead = words[: leading(words, GROUP_PREFIXES)]
+    blocks += [(True, None)] * (lead.count("{") + lead.count("begin") - groups)
+    if words[:1] == ["function"]:
+        blocks += [(True, cwd)] * words.count("{")
+    head = block_word(words)
+    if head in BLOCK_OPENERS:
+        blocks.append((True, cwd))
+    uncertain = not steady or any(cond for cond, _ in blocks)
+    closers = len(list(itertools.takewhile(lambda w: w == "}", words)))
+    closers = min(closers + (head in BLOCK_CLOSERS), len(blocks))
+    if closers:
+        closed = blocks[len(blocks) - closers :]
+        del blocks[len(blocks) - closers :]
+        if not steady:
+            # In a subshell: back to the directory before the outermost
+            # block it closes
+            cwd = closed[0][1]
+    return uncertain, cwd
 
 
 def change_dir(cwd: Path | None, args: Sequence[str]) -> Path | None:
