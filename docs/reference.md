@@ -118,6 +118,62 @@ The guard denies Slack sends that the people file doesn't allow and fails closed
 [Messages](messages.md#the-slack-send-guard-hook).
 
 ```text
+Hook                Event                    Needs            Does
+------------------  -----------------------  ---------------  ---------------------------------
+exit_plan_guard.py  PreToolUse               python3 (3.10+)  holds the plan, once per turn,
+                    (ExitPlanMode)                            while the user's last message
+                                                              asks a question or offers material
+```
+
+Plan mode asks Claude to end every turn with a question or a plan. When you offer material ("I can
+send you the papers") or ask Claude something, that rule can win: Claude says "yes, please" and
+puts the plan up in the same turn, before the material has arrived. The guard reads your last
+prompt from the session transcript and denies the first `ExitPlanMode` call of the turn when the
+prompt holds:
+
+- an offer: "I can/could send, share, paste, upload, forward ...", "I can give/get/show you ...",
+  "I'm happy to share ...", "... if you need it", "let me know if you want ...", "want me to
+  ...?", "do you want/need the ...?", or "here are the ..." as the last sentence with nothing
+  attached (no image or document in the prompt, no `@` file mention, URL or path in the
+  sentence). Descriptions don't count: "so that I can export ...", "a page where I can upload
+  ...", "as a user, I can share ...", "the error says I can post ...", and neither do reports of the
+  current state ("I can upload a PNG but the preview stays blank": sentences with "but", "not",
+  "now", "currently", ...);
+- a question for Claude: a sentence ending in `?` that starts with "why", "do/does/did",
+  "is/are/was/were", "have/has/had", a negated form ("didn't", "isn't", ...), "should/shall I" or
+  "any thoughts/objections/...", or asks for Claude's view ("what do you think", "your take",
+  "would you prefer"). Requests phrased as questions ("can you ...?", "could you ...?", "how
+  should we ...?", "do you mind ...?") don't count, and neither do questions when the prompt sends
+  them into the plan ("cover that in the plan", "update the plan"), or quote words for the product
+  ("a dialog that asks: do you want to save?"; your own "let me ask: ...?" still counts).
+
+Code, inline code, block quotes and double-quoted passages are ignored, so quoted text from someone
+else never counts. The denial tells Claude to answer or accept the offer in plain text and end its
+turn. A second `ExitPlanMode` call in the same turn goes ahead, so a false hold costs one tool call,
+not a turn: the denial also tells Claude to call `ExitPlanMode` again right away when the message
+holds nothing open for it. The guard fails open: an unreadable transcript, unexpected input or an
+error lets the call through, because a broken guard must not lock a session in plan mode.
+
+A slash command or skill you type starts a turn of its own and is checked by its arguments; a
+background task's notification starts a turn with nothing to check. So an offer from an earlier
+turn never holds a later plan. Prompts over 40,000 characters (pasted logs) are checked at
+their first and last 20,000 characters only.
+
+The plugin registers the hook in `hooks/hooks.json`; nothing to configure. Only the last 8 MB and
+5000 lines of the transcript are read: if the last prompt lies further back, the call goes ahead.
+Two labelled corpora of synthetic prompts in `tests/corpus/` measure the rules
+(`exit_plan_guard.jsonl`, used to build them, and `exit_plan_guard_heldout.jsonl`, written before
+the code as a check; one fix came from it, so it no longer is fully independent). Measure them with:
+
+```bash
+python3 hooks/exit_plan_guard.py corpus tests/corpus/exit_plan_guard.jsonl \
+  tests/corpus/exit_plan_guard_heldout.jsonl
+```
+
+It prints true and false holds and passes, precision, recall and the ids of misclassified
+prompts, and exits with 1 if there are any. Only English phrasing is recognised.
+
+```text
 Hook          Event               Needs                      Does
 ------------  ------------------  -------------------------  ----------------------------------------
 profile-gate  PreToolUse (Bash)   bash; python3 with PyYAML  denies or asks before pushes and merges

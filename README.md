@@ -46,6 +46,7 @@ agents/           adversarial-reviewer, quality-reviewer, contract-reviewer
 skills/           align-repo, architect, code-reviewer, implement-issue, message-drafts,
                   software-engineer
 hooks/            slack_send_guard.py (blocks Slack sends the people file doesn't allow),
+                  exit_plan_guard.py (holds ExitPlanMode while a question or offer is open),
                   profile-gate (applies the repository profiles to gh and git commands),
                   pre-push-checks.sh (semgrep and ast-grep before git push), deny-env-files.sh
                   (no file tools on .env files); a Notification hook runs bin/claude-notify

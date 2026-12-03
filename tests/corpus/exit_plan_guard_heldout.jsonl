@@ -1,0 +1,24 @@
+{"id": "ho-hold-01", "label": "hold", "prompt": "Before you write the plan: I can forward you the customer's original request.", "note": "offer"}
+{"id": "ho-hold-02", "label": "hold", "prompt": "Do you want the export from the old system as well?", "note": "offer as question"}
+{"id": "ho-hold-03", "label": "hold", "prompt": "Is that really the root cause, or just a symptom?", "note": "question"}
+{"id": "ho-hold-04", "label": "hold", "prompt": "Here are the meeting notes.", "note": "here are, nothing attached"}
+{"id": "ho-hold-05", "label": "hold", "prompt": "Why not use the existing queue?", "note": "why question"}
+{"id": "ho-hold-06", "label": "hold", "prompt": "I could share the draft spec from last year if you like.", "note": "offer"}
+{"id": "ho-hold-07", "label": "hold", "prompt": "Did the tests pass on your side?", "note": "question"}
+{"id": "ho-hold-08", "label": "hold", "prompt": "Should I ask the data team for a sample first?", "note": "should-I question"}
+{"id": "ho-hold-09", "label": "hold", "prompt": "Need the API keys' scopes? I can look them up.", "note": "offer"}
+{"id": "ho-hold-10", "label": "hold", "prompt": "What's your take on dropping Python 3.10?", "note": "opinion question"}
+{"id": "ho-hold-11", "label": "hold", "prompt": "Plan the release. Also, are the docs builds still flaky?", "note": "question after request"}
+{"id": "ho-hold-12", "label": "hold", "prompt": "I've got the architecture diagram somewhere, want it?", "note": "offer"}
+{"id": "ho-pass-01", "label": "pass", "prompt": "Plan the move of the docs to the new site.", "note": "request"}
+{"id": "ho-pass-02", "label": "pass", "prompt": "Can you make the plan shorter?", "note": "request"}
+{"id": "ho-pass-03", "label": "pass", "prompt": "Here's the list:\n- users\n- groups\n- roles\nPlan the import for these.", "note": "here is + content"}
+{"id": "ho-pass-04", "label": "pass", "prompt": "Agreed. Go ahead with the plan.", "note": "approval"}
+{"id": "ho-pass-05", "label": "pass", "prompt": "How do we keep backwards compatibility? Cover that in the plan.", "note": "question for the plan"}
+{"id": "ho-pass-06", "label": "pass", "prompt": "Plan a feature where admins can share reports with external partners.", "note": "share in feature text"}
+{"id": "ho-pass-07", "label": "pass", "prompt": "I attached the screenshots; plan the UI fixes.", "attachment": true, "note": "attachment"}
+{"id": "ho-pass-08", "label": "pass", "prompt": "Could you plan the database cleanup for next week?", "note": "request"}
+{"id": "ho-pass-09", "label": "pass", "prompt": "Use the logs in /var/log/app/ and plan a fix.", "note": "material path"}
+{"id": "ho-pass-10", "label": "pass", "prompt": "Drop step 3 and replan.", "note": "feedback"}
+{"id": "ho-pass-11", "label": "pass", "prompt": "What would change if we used SQLite instead? Update the plan.", "note": "plan variant"}
+{"id": "ho-pass-12", "label": "pass", "prompt": "Thanks, that answers it. Now plan the migration.", "note": "thanks + request"}

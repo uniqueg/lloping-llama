@@ -57,7 +57,7 @@ convention = "google"
 "tests/**" = ["S101", "S603", "S607"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["codeowners", "profile_gate", "slack_send_guard"]
+known-first-party = ["codeowners", "exit_plan_guard", "profile_gate", "slack_send_guard"]
 
 [tool.mypy]
 strict = true
