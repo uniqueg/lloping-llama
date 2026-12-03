@@ -84,7 +84,7 @@ def _parser() -> argparse.ArgumentParser:
     )
     status.add_argument(
         "--tier",
-        choices=("public", "admin"),
+        choices=TIERS[TIERS.index("public") :],
         default=None,
         help="highest tier to read for --gaps (default public)",
     )
@@ -202,7 +202,7 @@ def _status_diff(args: argparse.Namespace, gh: Gh, today: datetime.date, fetch: 
     if args.format == "json":
         text = json.dumps(changes, indent=2) + "\n"
     else:
-        text = render(changes, args.base)
+        text = render(changes, args.base, counted=args.gaps)
     _write(text, args.out)
     return 0
 

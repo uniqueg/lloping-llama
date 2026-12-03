@@ -183,18 +183,19 @@ def _gap_line(change: dict[str, Any]) -> str | None:
     if change["not_checked"]:
         extra.append(f"{change['not_checked']} not checked")
     if change["hidden"]:
-        extra.append(f"{change['hidden']} private not shown")
+        extra.append(f"{change['hidden']} not shown")
     suffix = f" ({', '.join(extra)})" if extra else ""
     return f"  - gaps now: {change['gaps']}{suffix}"
 
 
-def render(changes: list[dict[str, Any]], base: str) -> str:
+def render(changes: list[dict[str, Any]], base: str, counted: bool = False) -> str:
     """Render a spec diff as Markdown.
 
     Args:
-        changes: The result of :func:`diff`, or of :func:`count_gaps`
-            (then with the gap counts).
+        changes: The result of :func:`diff`, or of :func:`count_gaps`.
         base: The base ref, for the title.
+        counted: Whether ``changes`` come from :func:`count_gaps`; then the
+            total and each repository's gap counts are rendered too.
 
     Returns:
         The Markdown document.
@@ -202,7 +203,6 @@ def render(changes: list[dict[str, Any]], base: str) -> str:
     lines = [f"# Repository policy changes against `{base}`", ""]
     if not changes:
         return "\n".join([*lines, "No repository's requirements change."]) + "\n"
-    counted = "gaps" in changes[0]
     if counted:
         total = sum(change["gaps"] for change in changes)
         lines += [f"Gaps now in newly required items (public items only): {total}", ""]

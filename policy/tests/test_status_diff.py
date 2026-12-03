@@ -180,11 +180,20 @@ def test_count_gaps(gh: Gh, runner: FakeRunner) -> None:
     assert not [
         path for path in paths if "/beta" in path or "/gone" in path or "alpha/contents/L" in path
     ]
-    text = render(changes, "main")
+    text = render(changes, "main", counted=True)
     assert "Gaps now in newly required items (public items only): 1\n" in text
-    assert "  - gaps now: 1 (1 not checked, 1 private not shown)" in text
-    assert "  - gaps now: 0 (1 private not shown)" in text
+    assert "  - gaps now: 1 (1 not checked, 1 not shown)" in text
+    assert "  - gaps now: 0 (1 not shown)" in text
     assert text.count("gaps now:") == 2
+
+
+def test_count_gaps_unreadable_repository(gh: Gh, runner: FakeRunner) -> None:
+    """A repository whose visibility can't be read hides its items."""
+    old = make_spec(spec_data(repos={}))
+    new = make_spec(spec_data(repos={"alpha": {"status": "prototype"}}))
+    [change] = count_gaps(diff(old, new), new, gh, TODAY)
+    assert (change["gaps"], change["not_checked"], change["hidden"]) == (0, 0, 1)
+    assert f"repos/{ORG}/alpha" in [call[-1] for call in runner.calls]
 
 
 def test_count_gaps_without_requirements(gh: Gh, runner: FakeRunner) -> None:
@@ -195,7 +204,7 @@ def test_count_gaps_without_requirements(gh: Gh, runner: FakeRunner) -> None:
     [change] = count_gaps(diff(old, new), new, gh, TODAY)
     assert (change["gaps"], change["not_checked"], change["hidden"]) == (0, 0, 0)
     assert runner.calls == []
-    text = render([change], "main")
+    text = render([change], "main", counted=True)
     assert "Gaps now in newly required items (public items only): 0\n" in text
     assert "gaps now:" not in text
 
