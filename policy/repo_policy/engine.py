@@ -454,11 +454,16 @@ class Engine:
             return result
         try:
             result.details = dormant_activity(ctx, cutoff)
+        except NotChecked as error:
+            result.status = NOT_CHECKED
+            result.details = [str(error)]
+            return result
         except GhError as error:
             result.status = NOT_CHECKED
             result.details = [f"request failed: {error}"]
             return result
-        except (AttributeError, KeyError, TypeError) as error:
+        except (AttributeError, KeyError, TypeError, ValueError) as error:
+            # Odd data of one repository must not abort the whole run
             result.status = NOT_CHECKED
             result.details = [f"unexpected data: {type(error).__name__}: {error}"]
             return result

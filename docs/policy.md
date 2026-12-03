@@ -104,7 +104,7 @@ The JSON Schema is `policy/repo_policy/schema/repo-policy.schema.json`; the samp
 - `kinds`: what repositories build (`python`, `image`, …), orthogonal to the status.
 - `repos`: per repository `status`, `kinds`, optional `vars` (values for URL templates of
   `external` checks), `exceptions`, `confirmations` and `since` (the date the repository got its
-  status, not in the future; `lifecycle.dormant` uses it).
+  status, a real date not in the future; `lifecycle.dormant` uses it).
 - `items`: the requirements.
 
 ### Built-in items
@@ -117,14 +117,17 @@ Three items exist in every run without being in the spec:
 - `lifecycle.archived`: for a repository with status `archived`, GitHub's archived flag must be
   set. It is `not-checked` at tier `files` and left out with `--paths-from` (it covers no file).
 - `lifecycle.dormant`: for a repository with status `dormant`, a "revive?" finding when people
-  are active on it again: commits on the default branch and pull requests (any state) after the
-  repository's `since` date, or within the last 90 days when the spec has no `since`. Bots
-  (accounts of type `Bot` or whose login ends in `[bot]`, such as Dependabot) don't count, because
-  dormant repositories still get security updates. A finding is a gap with fix class
-  `maintainer`: give the repository a lifecycle level in the spec (revive it), or keep it dormant
-  and move `since` to the day of the decision. It isn't release-blocking, so the release gate
-  leaves it out; it is `not-checked` at tier `files` and left out with `--paths-from`. Each
-  dormant repository costs two requests (one page each, so counts stop at "100 or more").
+  are active on it again: commits on the default branch and pull requests (any state) from the day
+  after the repository's `since` date on (whole days, UTC; the `since` day itself doesn't count),
+  or within the last 90 days when the spec has no `since`. Bots (accounts of type `Bot` or whose
+  login ends in `[bot]`, such as Dependabot) don't count, because dormant repositories still get
+  security updates; neither do merge commits, because the commits they bring in are checked on
+  their own. A finding is a gap with fix class `maintainer`: give the repository a lifecycle level
+  in the spec (revive it), or keep it dormant and move `since` to the day of the decision. It
+  isn't release-blocking, so the release gate leaves it out; it is `not-checked` at tier `files`
+  and left out with `--paths-from`. The engine reads at most 5 pages of 100 commits and 100 pull
+  requests per dormant repository, so counts stop at "500 or more"; if bots fill all of them, the
+  item is `not-checked`, because people's activity could hide behind them.
 
   ```yaml
   repos:

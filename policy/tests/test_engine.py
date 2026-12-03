@@ -408,24 +408,56 @@ def test_dormant_activity(gh: Gh, runner: FakeRunner) -> None:
     assert (result.status, result.details) == ("ok", [])
 
 
-def test_dormant_not_checked_or_left_out(gh: Gh, runner: FakeRunner, tmp_path: Path) -> None:
-    """Failed reads and tier files aren't checked; the release gate and changed files skip it."""
+DORMANT_COMMITS = f"repos/{ORG}/alpha/commits?since=2026-09-02T00:00:00Z&per_page=100"
+
+
+@pytest.mark.parametrize(
+    ("commits", "detail"),
+    [
+        (None, f"request failed: {DORMANT_COMMITS}: gh: Server Error (HTTP 500)"),
+        ([{}], "unexpected data: KeyError: 'commit'"),
+    ],
+)
+def test_dormant_not_checked(
+    gh: Gh, runner: FakeRunner, commits: list[dict[str, Any]] | None, detail: str
+) -> None:
+    """Failed reads and odd data make the dormant item not checked, not a crash."""
     spec = make_spec(spec_data(repos={"alpha": {"status": "dormant"}}, items=[]))
-    runner.error(
-        f"repos/{ORG}/alpha/commits?since=2026-09-02T00:00:00Z&per_page=100",
-        "gh: Server Error (HTTP 500)",
-    )
+    if commits is None:
+        runner.error(DORMANT_COMMITS, "gh: Server Error (HTTP 500)")
+    else:
+        runner.json(DORMANT_COMMITS, commits)
+    [result] = Engine(spec, gh, TODAY).run(["alpha"]).results
+    assert (result.status, result.details) == ("not-checked", [detail])
+
+
+def test_dormant_bots_only_not_checked(gh: Gh, runner: FakeRunner) -> None:
+    """Bot activity up to the read cap is reported as not checked."""
+    spec = make_spec(spec_data(repos={"alpha": {"status": "dormant"}}, items=[]))
+    bot = {
+        "sha": "b" * 40,
+        "commit": {"author": {"name": "x"}, "committer": {"date": "2026-11-19T10:00:00Z"}},
+        "author": {"login": "dependabot[bot]", "type": "Bot"},
+    }
+    runner.json(DORMANT_COMMITS, [bot] * 100)
+    for number in range(2, 6):
+        runner.json(f"{DORMANT_COMMITS}&page={number}", [bot] * 100)
     [result] = Engine(spec, gh, TODAY).run(["alpha"]).results
     assert result.status == "not-checked"
-    assert result.details[0].startswith("request failed:")
-    runner.json(f"repos/{ORG}/alpha/commits?since=2026-09-02T00:00:00Z&per_page=100", [{}])
-    [result] = Engine(spec, gh, TODAY).run(["alpha"]).results
-    assert (result.status, result.details) == (
-        "not-checked",
-        ["unexpected data: KeyError: 'commit'"],
-    )
+    assert result.details[0].startswith("the 500 newest commits since 2026-09-02 are all by bots")
+
+
+def test_dormant_tier_files(gh: Gh, runner: FakeRunner) -> None:
+    """At tier files the dormant item isn't checked."""
+    spec = make_spec(spec_data(repos={"alpha": {"status": "dormant"}}, items=[]))
     [result] = Engine(spec, gh, TODAY, tier="files").run(["alpha"]).results
     assert (result.status, result.details) == ("not-checked", ["needs tier public"])
+    assert runner.calls == []
+
+
+def test_dormant_left_out(gh: Gh, runner: FakeRunner, tmp_path: Path) -> None:
+    """The release gate and changed files (the soft gate) leave the dormant item out."""
+    spec = make_spec(spec_data(repos={"alpha": {"status": "dormant"}}, items=[]))
     assert Engine(spec, gh, TODAY, gate="release").run(["alpha"]).results == []
     run = Engine(spec, gh, TODAY, tier="files").run(["alpha"], clone=tmp_path, changed=["x"])
     assert run.results == []

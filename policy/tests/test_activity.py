@@ -8,7 +8,8 @@ from typing import Any
 import pytest
 from conftest import ORG, FakeRunner, make_ctx
 
-from repo_policy.checks.activity import activity_cutoff, dormant_activity
+from repo_policy.checks.activity import MAX_PAGES, PAGE, activity_cutoff, dormant_activity
+from repo_policy.checks.base import NotChecked
 from repo_policy.gh import Gh, GhError
 from repo_policy.spec import RepoEntry
 
@@ -101,15 +102,102 @@ def test_human_activity_is_reported(gh: Gh, runner: FakeRunner) -> None:
     ]
 
 
-def test_full_pages(gh: Gh, runner: FakeRunner) -> None:
-    """A full first page is reported as 100 or more."""
+def _human_commits(count: int, start: int = 0) -> list[dict[str, Any]]:
+    """Return commits by a person.
+
+    Args:
+        count: How many.
+        start: The first number (SHAs are unique per number).
+
+    Returns:
+        The commit objects.
+    """
+    return [_commit(f"{n:040x}", "2026-11-19T10:00:00Z") for n in range(start, start + count)]
+
+
+def _bot_commits(count: int) -> list[dict[str, Any]]:
+    """Return commits by Dependabot.
+
+    Args:
+        count: How many.
+
+    Returns:
+        The commit objects.
+    """
+    return [
+        _commit(f"{n:040x}", "2026-11-19T10:00:00Z", login="dependabot[bot]", kind="Bot")
+        for n in range(count)
+    ]
+
+
+def _page(path: str, number: int) -> str:
+    """Return the path of a later page.
+
+    Args:
+        path: The path of the first page.
+        number: The page number.
+
+    Returns:
+        The path.
+    """
+    return path if number == 1 else f"{path}&page={number}"
+
+
+def test_pages_are_read_up_to_the_cap(gh: Gh, runner: FakeRunner) -> None:
+    """Full pages are read on; at the cap, counts read "or more"."""
     ctx, _ = make_ctx(gh, {"type": "file", "path": "x"})
-    runner.json(COMMITS, [_commit(f"{n:040x}", "2026-11-19T10:00:00Z") for n in range(100)])
-    runner.json(PULLS, [_pull(n, "2026-11-19T10:00:00Z") for n in range(200, 100, -1)])
+    for number in range(1, MAX_PAGES + 1):
+        runner.json(_page(COMMITS, number), _human_commits(PAGE, number * PAGE))
+        top = 1000 - number * PAGE
+        runner.json(
+            _page(PULLS, number),
+            [_pull(n, "2026-11-19T10:00:00Z") for n in range(top, top - PAGE, -1)],
+        )
     details = dormant_activity(ctx, CUTOFF)
-    assert details[0].startswith("100 or more commits on the default branch since 2026-06-02")
-    assert details[1].startswith("100 or more pull requests opened since 2026-06-02: #200, #199")
-    assert details[1].endswith("#191, …")
+    assert details[0].startswith("500 or more commits on the default branch since 2026-06-02")
+    assert details[1].startswith("500 or more pull requests opened since 2026-06-02: #900, #899")
+    assert details[1].endswith("#891, …")
+    assert len(runner.calls) == 2 * MAX_PAGES
+
+
+def test_short_page_or_cutoff_ends_reading(gh: Gh, runner: FakeRunner) -> None:
+    """A short page ends the commits; a page reaching the cutoff ends the pull requests."""
+    ctx, _ = make_ctx(gh, {"type": "file", "path": "x"})
+    runner.json(COMMITS, _human_commits(PAGE))
+    runner.json(_page(COMMITS, 2), _human_commits(50, PAGE))
+    pulls = [_pull(n, "2026-11-19T10:00:00Z") for n in range(200, 101, -1)]
+    runner.json(PULLS, [*pulls, _pull(101, "2026-05-01T10:00:00Z")])
+    details = dormant_activity(ctx, CUTOFF)
+    assert details[0].startswith("150 commits on the default branch")
+    assert details[1].startswith("99 pull requests opened since 2026-06-02")
+    assert len(runner.calls) == 3
+
+
+def test_bots_up_to_the_cap_are_not_checked(gh: Gh, runner: FakeRunner) -> None:
+    """When bots fill every page read, people's activity may hide behind: not checked."""
+    ctx, _ = make_ctx(gh, {"type": "file", "path": "x"})
+    for number in range(1, MAX_PAGES + 1):
+        runner.json(_page(COMMITS, number), _bot_commits(PAGE))
+    with pytest.raises(NotChecked, match="the 500 newest commits since 2026-06-02 are all by bots"):
+        dormant_activity(ctx, CUTOFF)
+    runner.json(COMMITS, [])
+    bots = [_pull(n, "2026-11-19T10:00:00Z", login="dependabot[bot]") for n in range(PAGE)]
+    for number in range(1, MAX_PAGES + 1):
+        runner.json(_page(PULLS, number), bots)
+    with pytest.raises(NotChecked, match="the 500 newest pull requests since 2026-06-02"):
+        dormant_activity(ctx, CUTOFF)
+
+
+def test_merge_commits_do_not_count(gh: Gh, runner: FakeRunner) -> None:
+    """A person's merge commit of a bot's branch isn't activity of its own."""
+    ctx, _ = make_ctx(gh, {"type": "file", "path": "x"})
+    merge = _commit("e" * 40, "2026-11-20T10:00:00Z")
+    merge["parents"] = [{"sha": "1" * 40}, {"sha": "2" * 40}]
+    bot = _commit("f" * 40, "2026-11-19T10:00:00Z", login="dependabot[bot]", kind="Bot")
+    bot["parents"] = [{"sha": "1" * 40}]
+    runner.json(COMMITS, [merge, bot])
+    runner.json(PULLS, [])
+    assert dormant_activity(ctx, CUTOFF) == []
 
 
 def test_one_each(gh: Gh, runner: FakeRunner) -> None:

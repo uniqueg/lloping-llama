@@ -10,17 +10,21 @@ into a result; this module only reads.
 from __future__ import annotations
 
 import datetime
+from collections.abc import Callable
 from typing import Any
 
-from repo_policy.checks.base import Context
+from repo_policy.checks.base import Context, NotChecked
 from repo_policy.gh import GhError
 from repo_policy.spec import RepoEntry
 
 #: Without ``since``, activity within this many days counts.
 DORMANT_WINDOW_DAYS = 90
 
-#: The page size of the reads; a full page is reported as "or more".
+#: The page size of the reads.
 PAGE = 100
+
+#: At most this many pages are read per list; beyond it, counts read "or more".
+MAX_PAGES = 5
 
 #: How many pull request numbers a finding lists.
 LISTED = 10
@@ -91,11 +95,53 @@ def _count(found: list[Any], full: bool, noun: str) -> str:
     return f"1 {noun}" if len(found) == 1 else f"{len(found)} {noun}s"
 
 
+def _pages(
+    ctx: Context, path: str, done: Callable[[list[Any]], bool] = lambda page: False
+) -> tuple[list[Any], bool]:
+    """Read pages of a list endpoint until a short page, ``done`` or the cap.
+
+    Args:
+        ctx: The repository context.
+        path: The API path of the first page (with ``per_page``).
+        done: Whether a page reaches back far enough (no need to read on).
+
+    Returns:
+        The items read, and whether the cap cut the list short.
+
+    Raises:
+        GhError: If a request fails or a response isn't a list.
+    """
+    items: list[Any] = []
+    for number in range(1, MAX_PAGES + 1):
+        page = _list(ctx, path if number == 1 else f"{path}&page={number}")
+        items += page
+        if len(page) < PAGE or done(page):
+            return items, False
+    return items, True
+
+
+def _incomplete(read: int, noun: str, day: str) -> NotChecked:
+    """Return the error for a capped list without activity by people.
+
+    Args:
+        read: How many items were read.
+        noun: What was read (plural).
+        day: The cutoff day.
+
+    Returns:
+        The error: the result would otherwise be a false ``ok``.
+    """
+    return NotChecked(f"the {read} newest {noun} since {day} are all by bots; older ones not read")
+
+
 def dormant_activity(ctx: Context, cutoff: datetime.date) -> list[str]:
     """Report commits and pull requests by people from a day on.
 
-    Reads the commits of the default branch and the newest pull requests
-    (any state), one page each.
+    Reads the commits of the default branch since the cutoff and the newest
+    pull requests (any state) back to the cutoff, at most :data:`MAX_PAGES`
+    pages each. Merge commits don't count: the commits they bring in are
+    checked on their own (a person merging a bot's pull request isn't
+    activity of its own).
 
     Args:
         ctx: The repository context.
@@ -107,28 +153,37 @@ def dormant_activity(ctx: Context, cutoff: datetime.date) -> list[str]:
     Raises:
         GhError: If a request fails (an empty repository's HTTP 409 for
             commits means no commits).
+        NotChecked: If the cap was reached with activity by bots only.
     """
     day = cutoff.isoformat()
     found: list[str] = []
     try:
-        commits = _list(ctx, f"repos/{ctx.full_name}/commits?since={day}T00:00:00Z&per_page={PAGE}")
+        commits, capped = _pages(
+            ctx, f"repos/{ctx.full_name}/commits?since={day}T00:00:00Z&per_page={PAGE}"
+        )
     except GhError as error:
         if error.status != 409:  # 409: the repository is empty
             raise
-        commits = []
+        commits, capped = [], False
     human = [
         commit
         for commit in commits
-        if not _is_bot(commit.get("author"), commit["commit"]["author"]["name"])
+        if len(commit.get("parents") or []) < 2
+        and not _is_bot(commit.get("author"), commit["commit"]["author"]["name"])
     ]
     if human:
         latest = human[0]
         found.append(
-            f"{_count(human, len(commits) >= PAGE, 'commit')} on the default branch since {day} "
+            f"{_count(human, capped, 'commit')} on the default branch since {day} "
             f"(latest {latest['sha'][:7]} on {latest['commit']['committer']['date'][:10]})"
         )
-    path = f"repos/{ctx.full_name}/pulls?state=all&sort=created&direction=desc&per_page={PAGE}"
-    pulls = _list(ctx, path)
+    elif capped:
+        raise _incomplete(len(commits), "commits", day)
+    pulls, capped = _pages(
+        ctx,
+        f"repos/{ctx.full_name}/pulls?state=all&sort=created&direction=desc&per_page={PAGE}",
+        lambda page: page[-1]["created_at"][:10] < day,
+    )
     recent = [pull for pull in pulls if pull["created_at"][:10] >= day]
     human = [pull for pull in recent if not _is_bot(pull.get("user"))]
     if human:
@@ -136,7 +191,8 @@ def dormant_activity(ctx: Context, cutoff: datetime.date) -> list[str]:
         if len(human) > LISTED:
             numbers.append("…")
         found.append(
-            f"{_count(human, len(recent) >= PAGE, 'pull request')} opened since {day}: "
-            + ", ".join(numbers)
+            f"{_count(human, capped, 'pull request')} opened since {day}: " + ", ".join(numbers)
         )
+    elif capped:
+        raise _incomplete(len(recent), "pull requests", day)
     return found

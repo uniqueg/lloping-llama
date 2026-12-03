@@ -474,7 +474,9 @@ def parse(raw: Any, source: SpecSource, today: datetime.date) -> Spec:  # noqa: 
         SpecError: If the spec is invalid.
     """
     data = _normalize_dates(raw)
-    validator = jsonschema.Draft202012Validator(schema())
+    validator = jsonschema.Draft202012Validator(
+        schema(), format_checker=jsonschema.Draft202012Validator.FORMAT_CHECKER
+    )
     problems = [
         f"{'.'.join(str(part) for part in error.absolute_path) or 'top level'}: {error.message}"
         for error in sorted(validator.iter_errors(data), key=lambda e: list(e.absolute_path))

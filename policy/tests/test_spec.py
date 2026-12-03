@@ -189,6 +189,20 @@ def test_since() -> None:
     assert _problems(spec_data(repos={"alpha": {"status": "dormant", "since": "soon"}}))
 
 
+def test_impossible_dates_are_spec_errors() -> None:
+    """Well-formed but impossible dates are spec errors, not a crash."""
+    repos = {
+        "alpha": {
+            "status": "dormant",
+            "since": "2026-02-30",
+            "exceptions": [{"item": "x.item", "reason": "r", "expires": "2027-02-30"}],
+        }
+    }
+    problems = _problems(spec_data(repos=repos))
+    assert any(p.startswith("repos.alpha.since: '2026-02-30' is not a 'date'") for p in problems)
+    assert any(p.startswith("repos.alpha.exceptions.0.expires") for p in problems)
+
+
 def test_credentials_are_refused() -> None:
     """A credential-like string anywhere in the spec is an error."""
     token = "ghp_" + "a" * 36
