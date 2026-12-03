@@ -27,6 +27,7 @@ which repository a gated action targets.
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import itertools
 import json
@@ -339,6 +340,7 @@ GITLAB_API_RULES: tuple[tuple[re.Pattern[str], frozenset[str], Kind], ...] = (
         frozenset({"POST", "PUT"}),
         "merge",
     ),
+    (re.compile(r"^merge_trains/merge_requests/\d+$"), frozenset({"POST"}), "merge"),
     (re.compile(r"^merge_requests/\d+/rebase$"), frozenset({"PUT"}), "push"),
     (re.compile(r"^repository/branches(/.*)?$"), frozenset({"POST", "DELETE"}), "push"),
     (re.compile(r"^repository/merged_branches$"), frozenset({"DELETE"}), "push"),
@@ -350,6 +352,35 @@ GITLAB_API_RULES: tuple[tuple[re.Pattern[str], frozenset[str], Kind], ...] = (
         "push",
     ),
     (re.compile(r"^repository/submodules/.+$"), frozenset({"PUT"}), "push"),
+    # Commits the changelog to a branch
+    (re.compile(r"^repository/changelog$"), frozenset({"POST"}), "push"),
+    # Creates the release's tag if it doesn't exist
+    (re.compile(r"^releases$"), frozenset({"POST"}), "push"),
+)
+# Options whose values only carry text (titles, bodies): an unexpanded value
+# there can't change what the gate checks
+GLAB_TEXT_OPTIONS = frozenset(
+    {
+        "-a",
+        "--assignee",
+        "-d",
+        "--description",
+        "-l",
+        "--label",
+        "-m",
+        "--message",
+        "--milestone",
+        "--reviewer",
+        "-t",
+        "--title",
+        "--squash-message",
+        "-f",
+        "--raw-field",
+        "-F",
+        "--field",
+        "--placeholder",
+        "--output",
+    }
 )
 
 
@@ -1151,7 +1182,8 @@ def split_options(
             name, value = arg, args[i + 1] if i + 1 < len(args) else ""
             i += 1
         elif len(arg) > 2 and arg[:2] in value_options and not arg.startswith("--"):
-            name, value = arg[:2], arg[2:]
+            # -Rvalue and, as pflag reads it, -R=value
+            name, value = arg[:2], arg[2:].removeprefix("=")
         elif arg.startswith("-") and arg != "-":
             name, value = arg, ""
         else:
@@ -1484,7 +1516,8 @@ def split_cobra(
             for j, char in enumerate(arg[1:], start=1):
                 name = "-" + char
                 if name in value_options:
-                    value = arg[j + 1 :]
+                    # -Rvalue and, as pflag reads it, -R=value
+                    value = arg[j + 1 :].removeprefix("=")
                     if not value:
                         value = args[i + 1] if i + 1 < len(args) else ""
                         i += 1
@@ -1547,6 +1580,8 @@ def gitlab_hosts(ctx: Context) -> tuple[str, ...]:
         if host:
             return (host,)
     hosts = [r.split("/", 1)[0] for r in working_dir_repos(ctx) if r.count("/") >= 2]
+    # An SSH alias of github.com is no GitLab host
+    hosts = [h for h in hosts if ssh_hostname(h) not in GITHUB_SSH_HOSTS]
     return tuple(dict.fromkeys(hosts)) or (DEFAULT_GITLAB_HOST,)
 
 
@@ -1642,6 +1677,29 @@ def glab_target(options: Mapping[str, list[str]], selector: str, ctx: Context) -
     return tuple(dict.fromkeys(repos)) or glab_default_repos(ctx)
 
 
+def check_expanded(options: Mapping[str, list[str]], positionals: Sequence[str]) -> None:
+    """Make sure no word that decides what glab does is left unexpanded.
+
+    An unexpanded word (an unknown variable, a command substitution) may turn
+    into a flag such as ``--push``, a method, an endpoint or a project.
+    Values of text options (titles, descriptions, fields) can't.
+
+    Args:
+        options: The command's options.
+        positionals: The command's positional arguments.
+
+    Raises:
+        GateError: If such a word holds ``$`` or a backquote.
+    """
+    words = [*positionals, *options]
+    words += [
+        v for name, values in options.items() if name not in GLAB_TEXT_OPTIONS for v in values
+    ]
+    for word in words:
+        if "$" in word or "`" in word:
+            raise GateError(f"cannot tell what glab does: {word!r} isn't expanded")
+
+
 def glab_actions(words: Sequence[str], ctx: Context) -> list[Action]:
     """Find gated actions in a glab command.
 
@@ -1658,6 +1716,7 @@ def glab_actions(words: Sequence[str], ctx: Context) -> list[Action]:
     head, rest = command_head(words)
     if head in (["mr", "merge"], ["mr", "accept"]):
         options, positionals = split_cobra(rest, GLAB_MR_MERGE_VALUE_OPTIONS)
+        check_expanded(options, positionals)
         selector = positionals[0] if positionals else ""
         repos = glab_target(options, selector, ctx)
         number = re.fullmatch(r"!?(\d+)|https?://.*/-/merge_requests/(\d+)/?(?:[?#].*)?", selector)
@@ -1670,6 +1729,7 @@ def glab_actions(words: Sequence[str], ctx: Context) -> list[Action]:
     if head in (["mr", "rebase"], ["mr", "for"]):
         value_options = GLAB_MR_FOR_VALUE_OPTIONS if head[1] == "for" else GLAB_REPO_OPTIONS
         options, positionals = split_cobra(rest, value_options)
+        check_expanded(options, positionals)
         selector = positionals[0] if positionals else ""
         return [Action("push", glab_target(options, selector, ctx), f"glab mr {head[1]}")]
     if head[:1] == ["api"]:
@@ -1696,7 +1756,8 @@ def glab_mr_create(args: Sequence[str], ctx: Context) -> list[Action]:
     Raises:
         GateError: If a gated action's project can't be determined.
     """
-    options, _ = split_cobra(args, GLAB_MR_CREATE_VALUE_OPTIONS)
+    options, positionals = split_cobra(args, GLAB_MR_CREATE_VALUE_OPTIONS)
+    check_expanded(options, positionals)
     push = flag_value(options.get("--push", []))
     fill = flag_value(option_values(options, "-f", "--fill"))
     branch = flag_value(options.get("--create-source-branch", []))
@@ -1739,6 +1800,7 @@ def glab_api(args: Sequence[str], ctx: Context) -> list[Action]:
             is a GraphQL mutation (whose target the gate can't tell).
     """
     options, positionals = split_cobra(args, GLAB_API_VALUE_OPTIONS)
+    check_expanded(options, positionals)
     if not positionals:
         return []
     fields = option_values(options, "-f", "--raw-field", "-F", "--field")
@@ -1751,17 +1813,22 @@ def glab_api(args: Sequence[str], ctx: Context) -> list[Action]:
         method = "GET"
     endpoint = positionals[0]
     hostnames = options.get("--hostname", [])
-    url = re.match(r"^https?://([^/]+)/(.*)$", endpoint)
+    url = re.match(r"^https?://([^/]+)/(.*)$", endpoint, re.IGNORECASE)
     if url:
         hostnames = [url[1]]
         endpoint = url[2]
-    endpoint = endpoint.lstrip("/").removeprefix("api/v4/").split("?", 1)[0]
-    if endpoint == "graphql":
+    endpoint = endpoint.split("?", 1)[0].lstrip("/")
+    # Also below a relative URL root (https://host/gitlab/api/v4/...)
+    endpoint = re.sub(r"^(?:[^/]+/)*?api/v4/", "", endpoint)
+    if endpoint.rsplit("/", 1)[-1] == "graphql":
         # Broader than for gh: any GitLab mutation asks, since mutations name
         # their project by ID or path and GitLab has many that change refs or
         # merge. --input files are read as plain text, so a JSON body counts
         inputs = [f"query=@{i}" for i in options.get("--input", [])]
         for text in graphql_queries(fields + inputs, ctx):
+            # A JSON body may spell the query with escapes (\u006dutation)
+            with contextlib.suppress(ValueError):
+                text += json.dumps(json.loads(text), ensure_ascii=False)
             if re.search(r"\bmutation\b", text):
                 raise GateError("a GitLab GraphQL mutation names its target by ID or path")
         return []
@@ -1782,7 +1849,7 @@ def glab_api(args: Sequence[str], ctx: Context) -> list[Action]:
         hosts = [h for h in map(host_of, hostnames[-1:]) if h] or list(gitlab_hosts(ctx))
         repos = tuple(dict.fromkeys(r for h in hosts if (r := normalise_repo(h, project))))
     if kinds[0] == "merge":
-        mr = re.match(r"^merge_requests/(\d+)/", m[2])
+        mr = re.search(r"merge_requests/(\d+)", m[2])
         return [PullMerge("merge", repos, what, pr=mr[1] if mr else None, gitlab=True)]
     return [Action("push", repos, what)]
 

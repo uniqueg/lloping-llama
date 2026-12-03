@@ -59,10 +59,11 @@ push    git push (and git aliases that run it); gh api calls that create, update
         delete refs (git/refs), rename branches, update a PR branch, or write contents;
         glab mr create with --push, --fill (unless --push=false) or
         --create-source-branch; glab mr rebase; glab mr for; glab api calls that create
-        or delete branches or tags, write files or commits, or rebase an MR
+        or delete branches or tags, write files, commits or a changelog, create a
+        release (and its tag), or rebase an MR
 merge   gh pr merge (also --auto); gh api PUT pulls/<n>/merge and POST merges;
         glab mr merge (and its alias accept); glab mr create --auto-merge;
-        glab api PUT merge_requests/<n>/merge
+        glab api PUT merge_requests/<n>/merge and POST merge_trains/merge_requests/<n>
 ```
 
 Everything else passes: other `git`, `gh` and `glab` commands, reads through `gh api` and
@@ -201,16 +202,19 @@ glab mr rebase,       (both count), else every remote of the working directory (
 glab mr for           strictest one counts)
 glab mr create        pushes: --head, else --repo and the working directory's remotes;
                       --auto-merge: as glab mr merge
-glab api              projects/<id>/... in the endpoint: a URL-encoded path (group%2Fproject)
-                      on the host of --hostname or the endpoint's URL; :id, :fullpath and the
-                      other built-in placeholders as glab mr merge without --repo
+glab api              projects/<id>/... in the endpoint (also after a URL and api/v4/, e.g.
+                      https://host/gitlab/api/v4/projects/...): a URL-encoded path
+                      (group%2Fproject) on the host of --hostname or the endpoint's URL;
+                      :id, :fullpath and the other built-in placeholders as glab mr merge
+                      without --repo
 ```
 
 A project path without a host (`-R group/project`, `projects/group%2Fproject`) gets the host
 from `GITLAB_HOST` (or `GITLAB_URI`, `GITLAB_URL`, `GL_HOST`), else from the working directory's
-remotes outside github.com, else `gitlab.com`. A three-part `-R` value whose first part has a dot
-also counts as `host/group/project`. Pass a full URL (`-R https://gitlab.example.org/group/project`)
-to leave no doubt.
+remotes outside github.com (not SSH aliases of github.com), else `gitlab.com`; glab's own
+configuration (`glab config set host`) isn't read. A three-part `-R` value whose first part has a
+dot also counts as `host/group/project`. Pass a full URL
+(`-R https://gitlab.example.org/group/project`) to leave no doubt.
 
 Hosts:
 
@@ -234,13 +238,18 @@ record other hosts' repositories in `profiles.yaml`.
 given, so the gate treats it as an auto-merge (as `gh pr merge --auto`).
 
 Limits on GitLab: a merge of a repository with [guarded paths](#guarded-paths) always asks, because
-the gate can't list a merge request's files. GraphQL calls (`glab api graphql`) that hold a
-`mutation` always ask. A project ID (`projects/123/...`), a custom placeholder (`--placeholder`) or
-a `--head` given as a project ID can't be resolved, so the call asks. `glab mr create` without
-`--head` counts the push against `--repo` and all remotes, so in a fork clone whose `upstream`
-remote is a `contributor` repository it is denied; push with `git push` to your fork and pass
-`--push=false`. Not seen: `glab mr update --target-branch` (base changes), `glab stack`,
-`glab release`, `glab repo` commands and glab aliases (`glab alias set`).
+the gate can't list a merge request's files. GraphQL calls (`glab api graphql`, also to
+`api/graphql` or a full URL) that hold a `mutation` always ask; an `--input` body is read as text
+and, if it is JSON, decoded. A word of a gated glab command that the gate can't expand (an unknown
+variable, a command substitution) asks, because it may turn into a flag, method, endpoint or
+project; values of text options such as `--title` or `--description` don't count. A project
+ID (`projects/123/...`), a custom placeholder (`--placeholder`) or a `--head` given as a project ID
+can't be resolved, so the call asks. `glab mr create` without `--head` counts the push against
+`--repo` and all remotes, so in a fork clone whose `upstream` remote is a `contributor` repository
+it is denied; push with `git push` to your fork and pass `--push=false`. Not seen:
+`glab mr update --target-branch` (base changes), `glab stack` (whose `sync` pushes the stack's
+branches), `glab release`, `glab repo` commands and glab aliases (`glab alias set`); rely on your
+permission settings and the project's protected branches for these.
 
 ## Force pushes
 

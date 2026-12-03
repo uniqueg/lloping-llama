@@ -448,6 +448,117 @@ def test_glab_api_graphql(tmp_path: Path, profiles: Path) -> None:
     assert verdict(run("glab api graphql --input q.json", tmp_path, profiles)) == "ask"
 
 
+# Regressions from the adversarial review
+
+
+@pytest.mark.parametrize(
+    "endpoint",
+    [
+        "https://git.example.org/api/graphql",
+        "HTTPS://git.example.org/api/graphql",
+        "api/graphql",
+        "/api/graphql",
+    ],
+)
+def test_glab_graphql_endpoint_forms(tmp_path: Path, profiles: Path, endpoint: str) -> None:
+    """Every spelling of the GraphQL endpoint is checked for mutations."""
+    result = run(f"glab api {endpoint} -f query='mutation {{ x }}'", tmp_path, profiles)
+    assert verdict(result) == "ask", endpoint
+
+
+def test_glab_graphql_json_escapes(tmp_path: Path, profiles: Path) -> None:
+    """JSON escapes in an --input body don't hide a mutation."""
+    body = '{"query": "\\u006dutation { mergeRequestAccept }"}'
+    (tmp_path / "q.json").write_text(body, encoding="utf-8")
+    assert verdict(run("glab api graphql --input q.json", tmp_path, profiles)) == "ask"
+
+
+@pytest.mark.parametrize(
+    "endpoint",
+    [
+        "HTTPS://git.example.org/api/v4/projects/upstream%2Ftool/merge_requests/1/merge",
+        "https://example.org/gitlab/api/v4/projects/upstream%2Ftool/merge_requests/1/merge",
+    ],
+)
+def test_glab_api_url_forms(tmp_path: Path, profiles: Path, endpoint: str) -> None:
+    """Upper-case schemes and relative URL roots still reach the REST rules."""
+    command = f"glab api -X PUT {endpoint} --hostname git.example.org"
+    result = run(command, tmp_path, profiles)
+    assert result is not None, endpoint
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        "projects/upstream%2Ftool/repository/changelog -f version=1.0.0",
+        "projects/upstream%2Ftool/merge_trains/merge_requests/1 -f sha=abc",
+        "projects/upstream%2Ftool/releases -f tag_name=v1 -f ref=main",
+    ],
+)
+def test_glab_api_more_write_routes(tmp_path: Path, profiles: Path, args: str) -> None:
+    """Changelog commits, merge trains and releases with new tags are gated."""
+    result = run(f"glab api --hostname git.example.org {args}", tmp_path, profiles)
+    assert verdict(result) == "deny", args
+
+
+def test_glab_merge_train_names_the_mr(tmp_path: Path, profiles: Path) -> None:
+    """A merge-train merge is a merge of that MR (guarded paths ask by number)."""
+    command = (
+        "glab api --hostname git.example.org projects/guarded%2Fapp/merge_trains/merge_requests/7"
+        " -f sha=abc"
+    )
+    result = run(command, tmp_path, profiles)
+    assert result is not None
+    assert "merge request !7" in result[1]
+
+
+def test_github_alias_remote_is_no_gitlab_host(
+    make_repo: Callable[..., Path], profiles: Path
+) -> None:
+    """A GitHub clone through an SSH alias doesn't lend glab its host."""
+    repo = make_repo(origin="git@github-work:you/foo.git")
+    result = run("glab mr merge 1 -R you/foo", repo, profiles)
+    assert result is not None
+    assert "gitlab.com/you/foo" in result[1]
+    assert result[0] == "deny"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        'glab mr create -t x "$(printf -- --push)"',
+        "glab mr create -t x $FLAGS",
+        'glab mr merge 1 -R "$REPO"',
+        'glab mr merge 1 -R "a/$(pick)"',
+        'glab api -X "$M" projects/team%2Fapp/merge_requests/1/merge',
+        'glab api -X PUT "$(echo projects/team%2Fapp/merge_requests/1/merge)"',
+        "glab api --hostname $H -X PUT projects/team%2Fapp/merge_requests/1/merge",
+        "glab mr rebase $MR",
+    ],
+)
+def test_glab_unexpanded_words_ask(tmp_path: Path, profiles: Path, command: str) -> None:
+    """Words the gate can't expand may turn into flags, methods or targets: ask."""
+    result = run(command, tmp_path, profiles)
+    assert result is not None, command
+    assert result[0] == "ask", command
+    assert "isn't expanded" in result[1], command
+
+
+def test_glab_unexpanded_values_of_text_options_pass(tmp_path: Path, profiles: Path) -> None:
+    """Titles and descriptions from variables can't change what is gated."""
+    command = 'glab mr create --draft -t "$TITLE" --description "$(cat body.md)" -R team/app'
+    assert run(command, tmp_path, profiles) is None
+
+
+def test_short_option_equals_value(tmp_path: Path, profiles: Path) -> None:
+    """-R=value is read as pflag reads it, for glab and gh."""
+    env = "GITLAB_HOST=git.example.org "
+    assert verdict(run(env + "glab mr merge 1 -R=upstream/tool", tmp_path, profiles)) == "deny"
+    command = "glab mr create --fill -H=git@git.example.org:upstream/tool.git"
+    assert verdict(run(command, tmp_path, profiles)) == "deny"
+    assert verdict(run("gh pr merge 1 -R=upstream-org/tool", tmp_path, profiles)) == "deny"
+
+
 def test_glab_unparsable_command_asks(tmp_path: Path, profiles: Path) -> None:
     """A glab merge in a command with unbalanced quotes asks."""
     result = run("glab mr merge 1 'oops", tmp_path, profiles)
