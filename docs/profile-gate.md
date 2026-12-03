@@ -58,19 +58,23 @@ Action  Commands
 push    git push (and git aliases that run it); gh api calls that create, update or
         delete refs (git/refs), rename branches, update a PR branch, or write contents;
         glab mr create with --push, --fill (unless --push=false) or
-        --create-source-branch; glab mr rebase; glab mr for; glab api calls that create
-        or delete branches or tags, write files, commits or a changelog, create a
-        release (and its tag), or rebase an MR
+        --create-source-branch; glab mr rebase; glab mr for; glab release create;
+        glab stack sync; glab api calls that create or delete branches or tags, write
+        files, commits or a changelog, create a release (and its tag), or rebase an MR
 merge   gh pr merge (also --auto); gh api PUT pulls/<n>/merge and POST merges;
         glab mr merge (and its alias accept); glab mr create --auto-merge;
         glab api PUT merge_requests/<n>/merge and POST merge_trains/merge_requests/<n>
 ```
 
 Everything else passes: other `git`, `gh` and `glab` commands, reads through `gh api` and
-`glab api`, and commands without `git`, `gh` or `glab`. GraphQL calls (`gh api graphql`) that run a
-merging or ref-changing mutation (e.g. `mergePullRequest`, `createRef`), in a `query` field or an
-`--input` file, always ask, because they name their target by node ID. So do gated calls to
-`repositories/<id>/...` routes.
+`glab api` (a `glab api` call with a word the gate can't expand asks, see [GitLab](#gitlab)), and
+commands without `git`, `gh` or `glab`. GraphQL calls (`gh api graphql`) that run a merging or
+ref-changing mutation (e.g. `mergePullRequest`, `createRef`), in a `query` field or an `--input`
+file, always ask, because they name their target by node ID; so does a `query` the gate can't read
+(`query="$(cat f)"`, `query="$Q"`; GraphQL variables such as `$id` are fine). So do gated calls to
+`repositories/<id>/...` routes. Options before the subcommand (`gh pr -R x merge`,
+`glab mr --yes=true merge`) and `-R` at the end of a short-flag cluster (`gh pr merge -dR x`) are
+read as gh and glab read them.
 
 ## Verdicts
 
@@ -199,7 +203,9 @@ Command               Repository
 git push              the remote's push URLs, as for GitHub; GitLab paths may have subgroups
 glab mr merge,        --repo/-R (a URL, a git URL or a path) and the project of an MR URL
 glab mr rebase,       (both count), else every remote of the working directory (the
-glab mr for           strictest one counts)
+glab mr for,          strictest one counts)
+glab release create,
+glab stack sync
 glab mr create        pushes: --head, else --repo and the working directory's remotes;
                       --auto-merge: as glab mr merge
 glab api              projects/<id>/... in the endpoint (also after a URL and api/v4/, e.g.
@@ -209,12 +215,21 @@ glab api              projects/<id>/... in the endpoint (also after a URL and ap
                       without --repo
 ```
 
-A project path without a host (`-R group/project`, `projects/group%2Fproject`) gets the host
-from `GITLAB_HOST` (or `GITLAB_URI`, `GITLAB_URL`, `GL_HOST`), else from the working directory's
-remotes outside github.com (not SSH aliases of github.com), else `gitlab.com`; glab's own
-configuration (`glab config set host`) isn't read. A three-part `-R` value whose first part has a
-dot also counts as `host/group/project`. Pass a full URL
-(`-R https://gitlab.example.org/group/project`) to leave no doubt.
+A project path without a host gets the host from `GITLAB_HOST` (or `GITLAB_URI`, `GITLAB_URL`,
+`GL_HOST`) as glab sees it: set for the command (`GITLAB_HOST=... glab ...`), exported earlier in
+the command line, or in the environment; a plain assignment that isn't exported doesn't count.
+Without it:
+
+- `-R group/project` counts on `gitlab.com`, glab's default, and on the hosts of the working
+  directory's remotes outside github.com (not SSH aliases of github.com), which stand in for the
+  default host of glab's configuration (`glab config set host`), which the gate doesn't read. The
+  strictest counts, so on a host other than `gitlab.com` pass a full URL
+  (`-R https://gitlab.example.org/group/project`) or set `GITLAB_HOST`; otherwise the unknown host
+  `gitlab.com` denies.
+- `glab api projects/group%2Fproject/...` counts on the hosts of the working directory's remotes
+  (glab's own choice), or `gitlab.com` if there are none.
+
+A three-part `-R` value whose first part has a dot also counts as `host/group/project`.
 
 Hosts:
 
@@ -232,24 +247,30 @@ was always looked up as `owner/repo`, and its path had to have exactly two parts
 passed as if local). Now hosts that no entry names get `contributor` rights, also GitHub Enterprise
 and other servers, and `unknown: ask`/`deny` applies only to repositories on hosts that entries
 name. SSH host aliases of github.com keep the GitHub profile only where `ssh` can resolve them;
-record other hosts' repositories in `profiles.yaml`.
+record other hosts' repositories in `profiles.yaml`. For gh too, `-R=owner/repo`, `-R` at the end
+of a short-flag cluster and options before the subcommand are now read as gh reads them, so such
+commands get the named repository's verdict instead of the working directory's.
 
 `glab mr merge` waits for the pipeline and merges when it passes unless `--auto-merge=false` is
-given, so the gate treats it as an auto-merge (as `gh pr merge --auto`).
+given. The verdict is the same either way; with guarded paths, every GitLab merge asks.
 
 Limits on GitLab: a merge of a repository with [guarded paths](#guarded-paths) always asks, because
 the gate can't list a merge request's files. GraphQL calls (`glab api graphql`, also to
 `api/graphql` or a full URL) that hold a `mutation` always ask; an `--input` body is read as text
-and, if it is JSON, decoded. A word of a gated glab command that the gate can't expand (an unknown
-variable, a command substitution) asks, because it may turn into a flag, method, endpoint or
-project; values of text options such as `--title` or `--description` don't count. A project
+and, if it is JSON, decoded. A word that the gate can't expand (an unknown variable, a command
+substitution) asks in `glab mr merge`, `create`, `rebase`, `for`, `glab release create`,
+`glab stack sync` and every `glab api` call, reads included, because it may turn into a flag,
+method, endpoint or project; values of text options such as `--title` or `--description` don't
+count. Because the gate can't tell quoted from unquoted words, an unquoted variable in a text
+option that splits into more words (`-t $T` with `T='x --push'`) isn't seen. A project
 ID (`projects/123/...`), a custom placeholder (`--placeholder`) or a `--head` given as a project ID
 can't be resolved, so the call asks. `glab mr create` without `--head` counts the push against
 `--repo` and all remotes, so in a fork clone whose `upstream` remote is a `contributor` repository
-it is denied; push with `git push` to your fork and pass `--push=false`. Not seen:
-`glab mr update --target-branch` (base changes), `glab stack` (whose `sync` pushes the stack's
-branches), `glab release`, `glab repo` commands and glab aliases (`glab alias set`); rely on your
-permission settings and the project's protected branches for these.
+it is denied; push with `git push` to your fork and pass `--push=false`. `glab stack sync`
+counts as a push, but the gate can't tell whether it overwrites history. Not seen:
+`glab mr update --target-branch` (base changes), other `glab stack` and `glab release` commands,
+`glab repo` commands and glab aliases (`glab alias set`); rely on your permission settings and the
+project's protected branches for these.
 
 ## Force pushes
 

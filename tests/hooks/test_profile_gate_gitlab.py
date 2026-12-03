@@ -221,15 +221,29 @@ def test_glab_repo_without_host(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """--repo without a host takes it from GITLAB_HOST, the remotes or gitlab.com."""
+    """--repo without a host takes it from GITLAB_HOST, else the remotes and gitlab.com."""
     # No host anywhere: gitlab.com, an unknown host
     result = run("glab mr merge 1 -R team/app", tmp_path, profiles)
     assert result is not None
     assert "gitlab.com/team/app" in result[1]
+    assert "a full URL in --repo, or GITLAB_HOST" in result[1]
     assert result[0] == "deny"
-    # The host of the working directory's GitLab remotes
+    # The working directory's GitLab host counts, and so does glab's default
     repo = make_repo(origin="git@git.example.org:sandbox/x.git", gh="git@github.com:you/x.git")
-    assert verdict(run("glab mr merge 1 -R team/app", repo, profiles)) == "ask"
+    result = run("glab mr merge 1 -R team/app", repo, profiles)
+    assert result is not None
+    assert "gitlab.com/team/app" in result[1]
+    assert result[0] == "deny"
+    # glab api takes the working directory's host
+    command = "glab api -X PUT projects/team%2Fapp/merge_requests/1/merge"
+    assert verdict(run(command, repo, profiles)) == "ask"
+    # A plain assignment without export doesn't reach glab
+    command = "GITLAB_HOST=git.example.org; glab mr merge 1 -R sandbox/x"
+    assert verdict(run(command, tmp_path, profiles)) == "deny"
+    command = "declare -x GITLAB_HOST=git.example.org; glab mr merge 1 -R sandbox/x"
+    assert run(command, tmp_path, profiles) is None
+    command = "declare -r GITLAB_HOST=git.example.org; glab mr merge 1 -R sandbox/x"
+    assert verdict(run(command, tmp_path, profiles)) == "deny"
     # GITLAB_HOST (a URL or a host), also as a prefix of the command
     command = "GITLAB_HOST=https://git.example.org:8443/ glab mr merge 1 -R team/app"
     assert verdict(run(command, tmp_path, profiles)) == "ask"
@@ -256,11 +270,12 @@ def test_glab_repo_group_paths(tmp_path: Path, profiles: Path) -> None:
 
 @pytest.mark.parametrize("value", ["app", "123", "https://git.example.org/app"])
 def test_glab_unreadable_repo_asks(tmp_path: Path, profiles: Path, value: str) -> None:
-    """A --repo value that names no project asks."""
-    result = run(f"glab mr merge 1 -R {value}", tmp_path, profiles)
-    assert result is not None
-    assert result[0] == "ask"
-    assert "cannot read the repository" in result[1]
+    """A --repo or --head value that names no project (e.g. a project ID) asks."""
+    for command in (f"glab mr merge 1 -R {value}", f"glab mr create --fill -H {value}"):
+        result = run(command, tmp_path, profiles)
+        assert result is not None, command
+        assert result[0] == "ask", command
+        assert "cannot read the repository" in result[1], command
 
 
 def test_glab_merge_is_auto_by_default() -> None:
@@ -349,6 +364,8 @@ def test_glab_create_auto_merge(tmp_path: Path, profiles: Path) -> None:
         f"glab mr rebase {UPSTREAM.replace('git@git.example.org:', 'https://git.example.org/')}"
         "/-/merge_requests/3",
         "glab mr for 7 -b main",
+        "glab release create v1.0 --ref main -N notes",
+        "glab stack sync",
     ],
 )
 def test_glab_branch_changes(tmp_path: Path, profiles: Path, command: str) -> None:
@@ -557,6 +574,92 @@ def test_short_option_equals_value(tmp_path: Path, profiles: Path) -> None:
     command = "glab mr create --fill -H=git@git.example.org:upstream/tool.git"
     assert verdict(run(command, tmp_path, profiles)) == "deny"
     assert verdict(run("gh pr merge 1 -R=upstream-org/tool", tmp_path, profiles)) == "deny"
+
+
+# Regressions from the second review round
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        'glab api graphql -f query="$(cat merge.graphql)"',
+        'glab api graphql -f query="$QUERY"',
+        "glab api graphql -F query=`cat merge.graphql`",
+        'gh api graphql -f query="$(cat merge.graphql)"',
+    ],
+)
+def test_unexpanded_graphql_queries_ask(tmp_path: Path, profiles: Path, command: str) -> None:
+    """A GraphQL query the gate can't expand may hold a mutation: ask."""
+    result = run(command, tmp_path, profiles)
+    assert result is not None, command
+    assert result[0] == "ask", command
+
+
+def test_graphql_variables_pass(tmp_path: Path, profiles: Path) -> None:
+    """GraphQL variables ($id) are no shell expansions."""
+    query = "mutation($id: ID!) { resolveReviewThread(input: {threadId: $id}) { thread { id } } }"
+    assert run(f"gh api graphql -f query='{query}' -f id=x", tmp_path, profiles) is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        f"glab mr --yes=true merge 5 -R {APP}",
+        f"glab mr -y merge 5 -R {APP}",
+        "glab --method=PUT --hostname=git.example.org api "
+        "projects/team%2Fapp/merge_requests/1/merge",
+    ],
+)
+def test_flags_before_the_subcommand(tmp_path: Path, profiles: Path, command: str) -> None:
+    """Flags before the subcommand don't hide it."""
+    assert verdict(run(command, tmp_path, profiles)) == "ask", command
+
+
+def test_gh_flags_before_and_in_clusters(tmp_path: Path, profiles: Path) -> None:
+    """`gh` reads flags before the subcommand and -R at the end of a cluster."""
+    for command in (
+        "gh pr --squash=true merge 5 -R upstream-org/tool",
+        "gh pr merge -dR upstream-org/tool 5",
+        "gh pr merge -dRupstream-org/tool 5",
+        "gh -R upstream-org/tool pr merge 5",
+    ):
+        assert verdict(run(command, tmp_path, profiles)) == "deny", command
+    assert verdict(
+        run("gh api -XPUT repos/upstream-org/tool/pulls/1/merge", tmp_path, profiles)
+    ) == ("deny")
+
+
+@pytest.mark.parametrize(
+    "endpoint",
+    [
+        "projects//upstream%2Ftool/merge_requests/1/merge",
+        "projects/upstream%2Ftool//merge_requests/1/merge",
+        "https://git.example.org/api/v4//projects/upstream%2Ftool/merge_requests/1/merge",
+        "'projects/upstream%2Ftool/merge_requests/1/merge#x'",
+        "projects/upstream%2Ftool/merge_requests/1/merge.json",
+        "projects/upstream%2Ftool/merge_requests/1/merge/",
+    ],
+)
+def test_glab_api_path_variants(tmp_path: Path, profiles: Path, endpoint: str) -> None:
+    """Path variants the server normalises still match the REST rules."""
+    command = f"glab api --hostname git.example.org -X PUT {endpoint}"
+    assert verdict(run(command, tmp_path, profiles)) == "deny", endpoint
+
+
+@pytest.mark.parametrize(
+    "endpoint", ["https://git.example.org/api/graphql/", "api/graphql.json", "graphql/"]
+)
+def test_glab_graphql_path_variants(tmp_path: Path, profiles: Path, endpoint: str) -> None:
+    """GraphQL endpoint variants are still checked for mutations."""
+    result = run(f"glab api {endpoint} -f query='mutation {{ x }}'", tmp_path, profiles)
+    assert verdict(result) == "ask", endpoint
+
+
+def test_glab_api_reads_with_unexpanded_words_ask(tmp_path: Path, profiles: Path) -> None:
+    """An unexpanded endpoint may split into a method and a route: even reads ask."""
+    result = run("glab api projects/$ID/pipelines", tmp_path, profiles)
+    assert verdict(result) == "ask"
+    assert run("glab api projects/team%2Fapp/pipelines", tmp_path, profiles) is None
 
 
 def test_glab_unparsable_command_asks(tmp_path: Path, profiles: Path) -> None:

@@ -73,7 +73,7 @@ Names are short, expressive and the same in every repo. Required status checks m
 
 ## GitLab
 
-- Repositories on GitLab follow the same workflow, with `glab` in place of `gh` and merge requests (MRs) in place of PRs. Their profiles-file entries are named with the host (`<host>/<path>`, e.g. `gitlab.example.org/group/project`); the profile gate applies them to `glab` commands and GitLab remotes, and gives a host that no profiles entry names contributor rights.
+- Repositories on GitLab follow the same workflow, with `glab` in place of `gh` and merge requests (MRs) in place of PRs. Their profiles-file entries are named with the host (`<host>/<path>`, e.g. `gitlab.example.org/group/project`); the profile gate applies them to `glab` commands and GitLab remotes, and gives a host that no profiles entry names contributor rights. Name a project with its host: a full URL in `--repo` (`--repo https://<host>/<group>/<project>`), or `GITLAB_HOST` set for the command; a bare `<group>/<project>` also counts on `gitlab.com`.
 - Draft MR: `glab mr create --draft` (add `--fill --push` or push first with `git push -u origin HEAD`); mark it ready with `glab mr update <n> --ready`. CI: `glab ci status` for the branch's pipeline, `glab ci view` for its jobs and logs.
 - GitLab has no Copilot or Sourcery reviews: mark the MR ready as coding workflow step 9 says, without its automated-review wait.
 - Blocker links, labels and boards follow the project's own GitLab conventions (e.g. its labels, linked issues and issue boards), not the GitHub ones of "Issues and PRs".
