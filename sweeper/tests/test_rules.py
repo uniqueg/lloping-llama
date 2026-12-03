@@ -391,6 +391,14 @@ class TestPlanClone:
         facts = clone(idle=idle, git=safe_git(dirty=True), build_outputs=outs)
         assert kinds(rules.plan_clone(facts, world())) == []
 
+    def test_future_mtime_inside_build_output(self) -> None:
+        """A future mtime inside a build output (from an archive) is ignored."""
+        idle = config.BUILD_IDLE + H
+        out = BuildOutput("/r/c/.tools", 1, NOW - idle, newest=NOW + 30 * D)
+        facts = clone(idle=idle, git=safe_git(dirty=True), build_outputs=[out])
+        assert rules.build_activity(facts, NOW) == NOW - idle
+        assert kinds(rules.plan_clone(facts, world())) == ["delete-build-output"]
+
     def test_ledger_update_counts_as_activity(self) -> None:
         """A recent ledger update keeps the build outputs."""
         idle = config.BUILD_IDLE + H

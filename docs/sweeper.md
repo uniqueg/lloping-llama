@@ -197,7 +197,8 @@ than the last change: writes anywhere inside the clone's build outputs (a packag
 `.venv`, a test, lint or type check run that updates its cache, `node_modules`) and updates of the
 ledger entry count too, so an agent that only runs tests, or waits for CI, a review or a
 permission prompt, keeps its venv. Only writes count: running a program from a venv without
-writing anything does not, so the window is long enough for an agent that waits overnight. Kept if git
+writing anything does not, so the window is long enough for an agent that waits overnight.
+Timestamps in the future inside build outputs (files unpacked from an archive) don't count. Kept if git
 tracks files inside, if `git ls-files` fails, or if the name is ambiguous (`build`, `dist`, `site`,
 `target`, `coverage`, `test-results`, ...) and git does not ignore the dir, as it may hold new
 source files (it then also makes the tree dirty). A build output dir with a `.git` entry anywhere
@@ -205,6 +206,11 @@ below it (e.g. an editable install under `.venv/src`) is kept and marks the clon
 clone is kept too; uv's cache dirs and empty `.git` marker files don't count. In directories
 without git only the unambiguous caches go (`node_modules`, `.venv*`, tool caches), never
 `build/`, `dist/` or `site/`.
+
+Changed in 0.6.1: before, build outputs went once the clone was unchanged for 2 hours outside its
+build outputs, and at once for the ledger states `ready` and `handed-over` as well. Now they need
+24 hours without activity, writes inside build outputs and ledger updates included, and only
+`merged` removes them at once.
 
 **Safe work.** A clean tree (untracked files inside untracked unambiguous caches don't count; a
 dir git tracks is work whatever its name; ignored files are disposable), no stash, and every

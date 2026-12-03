@@ -40,7 +40,9 @@ class BuildOutput:
             inside it or does not ignore an ambiguously named dir.
         newest: Newest modification time anywhere inside it (the dir
             itself included); writes there (installs, test and type check
-            caches) show that the clone is in use.
+            caches) show that the clone is in use. The collector fills it
+            for every output, so it already covers ``mtime``; the rules
+            still take the newer of both (0.0 means not measured).
     """
 
     path: str
@@ -357,7 +359,7 @@ def rescue_extra(clone: CloneFacts) -> dict[str, Any]:
     return {"pushed": git.pushed if git else [], "unpushed": git.unpushed if git else None}
 
 
-def build_activity(clone: CloneFacts) -> float:
+def build_activity(clone: CloneFacts, now: float) -> float:
     """Return the last activity that keeps a clone's build outputs.
 
     Unlike :attr:`CloneFacts.last_change`, writes inside build outputs
@@ -365,15 +367,21 @@ def build_activity(clone: CloneFacts) -> float:
     ``node_modules``) and ledger updates count too: an agent that only runs
     tests, or waits for CI or a review, is still using its venv.
 
+    Times inside build outputs that lie in the future (files unpacked from
+    an archive keep its timestamps) are ignored; they would keep the
+    outputs forever.
+
     Args:
         clone: Clone facts.
+        now: Time of the sweep.
 
     Returns:
         The newest of the clone's last change, every build output's own and
-        newest inner mtime, and its ledger entry's last update.
+        newest inner mtime (unless in the future), and its ledger entry's
+        last update.
     """
     times = [clone.last_change]
-    times += [max(out.mtime, out.newest) for out in clone.build_outputs]
+    times += [t for out in clone.build_outputs for t in (out.mtime, out.newest) if t <= now]
     if clone.ledger is not None:
         times.append(clone.ledger.updated)
     return max(times)
@@ -456,7 +464,7 @@ def plan_clone(clone: CloneFacts, world: World) -> list[Action]:
             actions.append(Action("skip", clone.name, clone.path, f"clone kept: {reason}"))
     state = clone.ledger.state if clone.ledger is not None else None
     pressure = world.disk_pct > config.DISK_SOFT
-    idle = world.now - build_activity(clone)
+    idle = world.now - build_activity(clone, world.now)
     for out in clone.build_outputs:
         if out.keep:
             actions.append(Action("skip", clone.name, out.path, out.keep))
