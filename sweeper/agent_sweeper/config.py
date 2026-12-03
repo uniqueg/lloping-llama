@@ -19,8 +19,12 @@ DAY = 24 * HOUR
 #: A ledger entry in state ``running`` keeps its clone in use for this long
 #: after the clone last changed.
 RUNNING_WINDOW = 2 * HOUR
-#: Build outputs of an idle clone are removed after this much inactivity.
-BUILD_IDLE = 2 * HOUR
+#: Build outputs of a clone are removed only after it has been inactive
+#: this long, writes inside its build outputs (venvs, caches,
+#: ``node_modules``) and ledger updates included. Long enough to cover an
+#: agent that waits overnight for CI, a review or a permission prompt
+#: (issue #56); disk pressure and the ledger state ``merged`` override it.
+BUILD_IDLE = 24 * HOUR
 #: No whole clone is deleted within this time of its last change, whatever
 #: its PR state (protects clones that were just created for an agent).
 CLONE_MIN_IDLE = 2 * HOUR
@@ -125,8 +129,10 @@ NOGIT_OUTPUT_NAMES = frozenset(
 DEFAULT_BRANCHES = frozenset({"main", "master", "dev", "develop"})
 #: Ledger states, in lifecycle order.
 STATES = ("running", "ready", "handed-over", "merged", "cleaned")
-#: Ledger states in which build outputs are removed at once.
-FINISHED_STATES = frozenset({"ready", "handed-over", "merged"})
+#: Ledger states in which build outputs are removed at once. Only
+#: ``merged``: after ``ready`` an agent still answers reviews, and a
+#: ``handed-over`` clone may be resumed, so both keep their venvs.
+FINISHED_STATES = frozenset({"merged"})
 #: Resource kinds the ledger accepts.
 RESOURCE_KINDS = (
     "kind-cluster",

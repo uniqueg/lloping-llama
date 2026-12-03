@@ -502,6 +502,30 @@ def test_probe_online(monkeypatch: pytest.MonkeyPatch) -> None:
     assert not facts.probe_online()
 
 
+def test_clone_facts_build_output_activity(make_clone: Callable[[str], Path]) -> None:
+    """Writes inside a build output show up as its newest mtime.
+
+    A file with a future mtime (here: later than the sweep time) is left
+    out, so it cannot hide the real write.
+
+    Args:
+        make_clone: Clone factory.
+    """
+    clone = make_clone("c")
+    venv = clone / ".venv" / "lib"
+    venv.mkdir(parents=True)
+    (venv / "mod.pyc").write_text("x")
+    os.utime(venv.parent, (1000.0, 1000.0))
+    os.utime(venv, (1000.0, 1000.0))
+    os.utime(venv / "mod.pyc", (5000.0, 5000.0))
+    (venv / "unpacked").write_text("x")
+    os.utime(venv / "unpacked", (9000.0, 9000.0))
+    os.utime(venv, (1000.0, 1000.0))
+    got = facts.clone_facts(clone, None, set(), [], FakeRunner(), None, 6000.0, False, True)
+    (out,) = got.build_outputs
+    assert out.mtime == 1000.0 and out.newest == 5000.0
+
+
 def test_clone_facts(make_clone: Callable[[str], Path], root: Path) -> None:
     """Clone facts combine walk, git, ledger, use and rescues.
 
