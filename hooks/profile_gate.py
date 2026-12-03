@@ -210,8 +210,10 @@ BLOCK_CLOSERS = frozenset({"fi", "done", "esac"})
 LEADING_KEYWORDS = KEYWORDS - BLOCK_OPENERS
 # Git options whose separate value is a path, where the shell expands a leading ~
 GIT_PATH_OPTIONS = frozenset({"-C", "--git-dir", "--work-tree"})
-# Most commands a command line's ``for`` loops may unroll into
+# Most commands that the ``for`` loops of a command line may add by unrolling
 MAX_LOOP_COMMANDS = 256
+# Commands that change the working directory
+DIR_CHANGERS = frozenset({"cd", "pushd", "popd"})
 # Characters that make a ``for`` list word expand further (globs, variables)
 LOOP_WORD_SPECIALS = frozenset("$`*?[")
 IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
@@ -479,6 +481,8 @@ class Shell:
             keys, which can't be looked up before the command runs.
         exported: Variables exported earlier in the command line, which the
             commands after it see in their environment.
+        unrolled: How many commands unrolling ``for`` loops has added so far,
+            limited to ``MAX_LOOP_COMMANDS`` for the whole command line.
     """
 
     variables: dict[str, str] = field(default_factory=dict)
@@ -486,6 +490,7 @@ class Shell:
     remote_config: bool = False
     alias_config: bool = False
     exported: set[str] = field(default_factory=set)
+    unrolled: int = 0
 
 
 @dataclass
@@ -2196,9 +2201,13 @@ def unroll_loops(commands: Sequence[tuple[list[str], bool]]) -> list[tuple[list[
     Each copy starts with an assignment of the value to the loop variable,
     which surely runs, so that the body's ``$NAME`` resolves; after the loop,
     the variable counts as unknown (``unset``), because a ``break`` may end
-    the loop early. Loops whose list isn't literal, and loops that would
-    unroll into more than ``MAX_LOOP_COMMANDS`` commands, stay as they are,
-    so that their variable stays unknown.
+    the loop early. If the body changes the directory (``cd``, ``pushd``,
+    ``popd``), the directory counts as unknown (``popd``) at the start of
+    each copy and after the loop, because ``break``, ``continue``, a
+    condition or a pipeline may skip a change or keep it in a subshell.
+    Loops whose list isn't literal, and loops that would unroll into more
+    than ``MAX_LOOP_COMMANDS`` commands, stay as they are, so that their
+    variable stays unknown.
 
     Args:
         commands: Output of ``command_list``.
@@ -2222,9 +2231,10 @@ def unroll_loops(commands: Sequence[tuple[list[str], bool]]) -> list[tuple[list[
             out.append((words, sure))
             index += 1
             continue
+        reset = [(["popd"], False)] if any(block_word(w) in DIR_CHANGERS for w, _ in body) else []
         for value in values:
-            out += [([f"{name}={value}"], True), *body]
-        out.append((["unset", name], False))
+            out += [*reset, ([f"{name}={value}"], True), *body]
+        out += [(["unset", name], False), *reset]
         index = end + 1
     return out
 
@@ -2317,7 +2327,12 @@ def actions_in(
         if body_is_code(doc.line):
             actions += actions_in(doc.body, cwd, depth + 1, shell)
     stack: list[Path | None] = []
-    for words, sure in unroll_loops(command_list(tokens)):
+    commands = command_list(tokens)
+    unrolled = unroll_loops(commands)
+    shell.unrolled += len(unrolled) - len(commands)
+    if shell.unrolled > MAX_LOOP_COMMANDS:
+        raise GateError("the command's loops unroll into too many commands to check")
+    for words, sure in unrolled:
         if words == ["("]:
             stack.append(cwd)
             continue
@@ -2385,9 +2400,12 @@ def change_dir(cwd: Path | None, args: Sequence[str]) -> Path | None:
     if not args:
         return Path.home()
     target = args[0]
-    if target == "-" or "$" in target or cwd is None:
+    if target == "-" or "$" in target:
         return None
-    return (cwd / Path(target).expanduser()).resolve()
+    path = Path(target).expanduser()
+    if cwd is None and not path.is_absolute():
+        return None
+    return (path if cwd is None else cwd / path).resolve()
 
 
 def shell_script(args: Sequence[str]) -> str | None:
