@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import re
 import subprocess
 import sys
 from collections.abc import Sequence
@@ -399,3 +400,79 @@ def test_script_runs(tmp_path: Path) -> None:
     assert completed.returncode == 0
     decision = json.loads(completed.stdout)["hookSpecificOutput"]["permissionDecision"]
     assert decision == "deny"
+
+
+def test_corpus_ids_unique() -> None:
+    """Corpus ids are unique across both files, so test ids and reports stay unambiguous."""
+    ids = [entry["id"] for path in (CORPUS, HELDOUT) for entry in guard.load_corpus(path)]
+    assert len(ids) == len(set(ids))
+
+
+def test_prompt_beyond_tail(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A prompt further back than the tail that is read lets the call through.
+
+    Args:
+        tmp_path: pytest's temporary directory.
+        monkeypatch: pytest's monkeypatch fixture.
+    """
+    monkeypatch.setattr(guard, "TAIL_LINES", 2)
+    entries = [user(OFFER), exit_call("call-1"), exit_call("call-2")]
+    path = write_transcript(tmp_path / "t.jsonl", entries)
+    assert guard.evaluate(event(str(path))) is None
+
+
+def test_hooks_json() -> None:
+    """hooks.json runs the guard, which exists, on ExitPlanMode only."""
+    config = json.loads((ROOT / "hooks" / "hooks.json").read_text(encoding="utf-8"))
+    (entry,) = [
+        e for e in config["hooks"]["PreToolUse"] if "exit_plan_guard.py" in e["hooks"][0]["command"]
+    ]
+    matcher = re.compile(f"^(?:{entry['matcher']})$")
+    assert matcher.match(guard.GUARDED_TOOL)
+    assert not matcher.match("Bash")
+    command = entry["hooks"][0]["command"]
+    assert '"${CLAUDE_PLUGIN_ROOT}/hooks/exit_plan_guard.py"' in command
+    assert SCRIPT.is_file()
+
+
+@pytest.mark.parametrize(
+    ("latest", "held"),
+    [
+        (
+            "<command-message>plan</command-message>\n<command-name>/plan</command-name>\n"
+            "<command-args>import the atlas</command-args>",
+            False,
+        ),
+        (
+            "<command-name>/plan</command-name>\n"
+            "<command-args>Want me to share the schema?</command-args>",
+            True,
+        ),
+        ("<command-name>/clear</command-name>", False),
+        ("<task-notification>agent done</task-notification>", False),
+    ],
+)
+def test_turn_boundaries(tmp_path: Path, latest: str, held: bool) -> None:
+    """Typed commands and task notifications start a turn, so an older offer doesn't count.
+
+    Args:
+        tmp_path: pytest's temporary directory.
+        latest: The text of the newest user entry.
+        held: Whether the call is held.
+    """
+    entries = [user(OFFER), user(latest), user("expanded skill text", isMeta=True)]
+    path = write_transcript(tmp_path / "t.jsonl", entries)
+    assert (guard.evaluate(event(str(path))) is not None) is held
+
+
+def test_reads_only_the_tail_bytes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Only the last bytes are read; the cut first line is dropped.
+
+    Args:
+        tmp_path: pytest's temporary directory.
+        monkeypatch: pytest's monkeypatch fixture.
+    """
+    entries = [user("Plan it."), user(OFFER)]
+    path = write_transcript(tmp_path / "t.jsonl", entries)
+    monkeypatch.setattr(guard, "TAIL_BYTES", len(json.dumps(entries[1])) + 5)
+    assert [entry["message"]["content"] for entry in guard.read_entries(path)] == [OFFER]

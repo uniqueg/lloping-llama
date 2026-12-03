@@ -60,3 +60,12 @@
 {"id": "pass-30", "label": "pass", "prompt": "Will you also update the docs as part of the plan?", "note": "request about the plan's scope"}
 {"id": "pass-31", "label": "pass", "prompt": "We need an endpoint where clients can send us their files. Plan it.", "note": "send in feature text"}
 {"id": "pass-32", "label": "pass", "prompt": "No, keep the old parser. Plan only the new output format.", "note": "decision"}
+{"id": "pass-33", "label": "pass", "prompt": "Plan a feature so that I can export reports as CSV.", "note": "feature: so that I can (review round 1)"}
+{"id": "pass-34", "label": "pass", "prompt": "We need a page where I can upload avatars. Plan it.", "note": "feature: where I can (review round 1)"}
+{"id": "pass-35", "label": "pass", "prompt": "As a user, I can share a link to a report. Plan this story.", "note": "user story (review round 1)"}
+{"id": "pass-36", "label": "pass", "prompt": "Plan the fix. The error says I can post only once per minute.", "note": "reported speech (review round 1)"}
+{"id": "pass-37", "label": "pass", "prompt": "Plan X; I could show the team the result on Friday.", "note": "show to someone else (review round 1)"}
+{"id": "pass-38", "label": "pass", "prompt": "Plan the fix. Here are the logs @logs/run.txt", "note": "@-mention attaches the file (review round 1)"}
+{"id": "pass-39", "label": "pass", "prompt": "Here is the spec @docs/spec.md and the code @src/app.py.", "note": "@-mentions (review round 1)"}
+{"id": "pass-40", "label": "pass", "prompt": "Plan the bot so it asks users: do you want the summary?", "note": "product wording after asks: (review round 1)"}
+{"id": "pass-41", "label": "pass", "prompt": "Plan adding a dialog that asks: Do you want to save changes?", "note": "product wording after asks: (review round 1)"}

@@ -25,6 +25,7 @@ library is used.
 from __future__ import annotations
 
 import json
+import os
 import re
 import sys
 from collections import deque
@@ -38,6 +39,9 @@ GUARDED_TOOL = "ExitPlanMode"
 #: Only the last lines of a transcript are read (transcripts grow large).
 TAIL_LINES = 5000
 
+#: Only the last bytes of a transcript are read, so huge transcripts stay fast.
+TAIL_BYTES = 8 * 1024 * 1024
+
 #: Text that starts a harness message in a user entry (not a prompt).
 HARNESS_TAGS = (
     "<task-notification",
@@ -48,15 +52,22 @@ HARNESS_TAGS = (
     "<user-prompt-submit-hook",
 )
 
+#: Harness messages that start a turn of their own: a slash command or skill the user typed,
+#: and a background task's notification. They end the previous prompt's turn.
+TURN_TAGS = ("<command-name>", "<command-message>", "<task-notification")
+
+_COMMAND_ARGS = re.compile(r"<command-args>(.*?)</command-args>", re.DOTALL)
+
 #: Entry flags of entries that are no prompts: sidechains, meta entries, compaction summaries.
 SKIP_FLAGS = ("isSidechain", "isMeta", "isCompactSummary", "isVisibleInTranscriptOnly")
 
 #: Content block types that carry material the user attached.
 ATTACHMENT_TYPES = ("image", "document")
 
+#: Verbs that hand material over; "give", "get" and "show" count only with "you" after them.
 _VERBS = (
-    r"(?:send|share|give|provide|paste|upload|forward|attach|dig\s+up|look\s+(?:\w+\s+)?up|"
-    r"pull\s+(?:\w+\s+)?up|export|post|get|show)"
+    r"(?:send|share|provide|paste|upload|forward|attach|dig\s+up|look\s+(?:\w+\s+)?up|"
+    r"pull\s+(?:\w+\s+)?up|(?:give|get|show)\s+you)"
 )
 _THINGS = r"(?:the|a|an|some|any|my|our|it|them|that|this|those|these|more)"
 
@@ -70,6 +81,17 @@ OFFER_STATEMENTS = (
     re.compile(r"\bif\s+you\s+(?:want|need|like)\s+(?:it|them|that|those|one)\b", re.IGNORECASE),
     re.compile(r"\blet\s+me\s+know\s+if\s+you\s+(?:want|need)\b", re.IGNORECASE),
 )
+
+#: Words right before an "I can ..." that make it a description, not an offer: "so that I can
+#: export", "a page where I can upload", "as a user, I can share", "the error says I can post".
+SUBORDINATE = re.compile(
+    r"(?:\b(?:so|that|where|when|whenever|once|until|unless|whether|says|said|say|means|"
+    r"user|admin|customer|role)|\bas\s+an?\s+\w+)[\s,]*$",
+    re.IGNORECASE,
+)
+
+#: A token that attaches or points at material: an @-mention, a URL or a path.
+MATERIAL = re.compile(r"(?:^|\s)@\S|\b[a-z][a-z0-9+.-]*://|\S/\S", re.IGNORECASE)
 
 #: Offers inside a question: "want me to ...?", "do you need the ...?", "want it?".
 OFFER_QUESTIONS = (
@@ -123,6 +145,10 @@ _LEAD = re.compile(
     re.IGNORECASE,
 )
 _CLAUSE_BREAK = re.compile(r"[:;\N{EM DASH}]")
+#: A clause that introduces someone else's words: "a dialog that asks: ...".
+_REPORTED = re.compile(
+    r"\b(?:asks?|asking|says?|saying|prompts?|reads?|shows?)(?:\s+\w+)?\s*$", re.IGNORECASE
+)
 
 
 @dataclass(frozen=True)
@@ -166,20 +192,39 @@ def sentences(text: str) -> list[str]:
     return [part.strip() for part in _SENTENCE.findall(text) if part.strip()]
 
 
-def _core(question: str) -> str:
+def _core(question: str) -> str | None:
     """Return the part of a question sentence that carries the question.
 
     Takes the clause after the last colon, semicolon or dash, and drops leading fillers such as
-    "Also," or "Ok, but".
+    "Also," or "Ok, but". A clause after "asks:" or "says:" quotes someone else's words.
 
     Args:
         question: A sentence that ends with a question mark.
 
     Returns:
-        The question clause without its question mark.
+        The question clause without its question mark, or None if it is reported speech.
     """
-    clause = _CLAUSE_BREAK.split(question)[-1].strip().rstrip("?").strip()
+    clauses = _CLAUSE_BREAK.split(question)
+    if len(clauses) > 1 and _REPORTED.search(clauses[-2]):
+        return None
+    clause = clauses[-1].strip().rstrip("?").strip()
     return _LEAD.sub("", clause).strip()
+
+
+def _offers(sentence: str) -> bool:
+    """Tell whether a sentence offers material in a statement.
+
+    Args:
+        sentence: One sentence of cleaned prompt text.
+
+    Returns:
+        True if an offer pattern matches outside a description such as "so that I can".
+    """
+    for pattern in OFFER_STATEMENTS:
+        for match in pattern.finditer(sentence):
+            if not SUBORDINATE.search(sentence[: match.start()]):
+                return True
+    return False
 
 
 def open_item(prompt: Prompt) -> str | None:
@@ -192,16 +237,17 @@ def open_item(prompt: Prompt) -> str | None:
         What is open (``"an offer"`` or ``"a question"``), or None.
     """
     text = clean(prompt.text)
-    if any(pattern.search(text) for pattern in OFFER_STATEMENTS):
-        return "an offer"
     parts = sentences(text)
-    questions = [_core(part) for part in parts if part.endswith("?")]
+    if any(_offers(part) for part in parts):
+        return "an offer"
+    cores = (_core(part) for part in parts if part.endswith("?"))
+    questions = [core for core in cores if core is not None]
     for question in questions:
         if any(pattern.search(question) for pattern in OFFER_QUESTIONS):
             return "an offer"
     if parts and not prompt.attachment:
         last = parts[-1].rstrip(".!").strip()
-        if HERE_IS.match(last) and not parts[-1].endswith("?"):
+        if HERE_IS.match(last) and not parts[-1].endswith("?") and not MATERIAL.search(last):
             return "an offer"
     if INTO_PLAN.search(text):
         return None
@@ -260,7 +306,14 @@ def _prompt_of(entry: dict[str, Any]) -> Prompt | None:
     if not isinstance(message, dict):
         return None
     text, attachment = _content_text(message.get("content"))
-    if text is None or text.lstrip().startswith(HARNESS_TAGS):
+    if text is None:
+        return None
+    head = text.lstrip()
+    if head.startswith(TURN_TAGS):
+        # A typed command counts with its arguments; a notification with no text at all
+        args = _COMMAND_ARGS.search(text) if "<command-name>" in text else None
+        return Prompt(args.group(1) if args else "", attachment)
+    if head.startswith(HARNESS_TAGS):
         return None
     return Prompt(text, attachment)
 
@@ -293,8 +346,14 @@ def read_entries(path: Path) -> list[dict[str, Any]]:
     Raises:
         OSError: If the file can't be read.
     """
-    with path.open(encoding="utf-8", errors="replace") as handle:
-        lines = deque(handle, maxlen=TAIL_LINES)
+    with path.open("rb") as handle:
+        size = handle.seek(0, os.SEEK_END)
+        handle.seek(max(0, size - TAIL_BYTES))
+        if size > TAIL_BYTES:
+            handle.readline()  # drop the partial first line
+        lines = deque(
+            (line.decode("utf-8", errors="replace") for line in handle), maxlen=TAIL_LINES
+        )
     entries: list[dict[str, Any]] = []
     for line in lines:
         try:
@@ -364,8 +423,10 @@ def evaluate(event: object) -> str | None:
         f"Plan held (lloping-llama exit_plan_guard): the user's last message holds {found} "
         "that waits for your reply. Answer the question, or accept or decline the offer, in "
         "plain text and end your turn without ExitPlanMode, so the user can reply or send the "
-        "material. If your text in this turn already answers it and nothing you need is still "
-        "on its way, call ExitPlanMode again; this hook holds it only once per turn."
+        "material. Call ExitPlanMode again right away instead if your text in this turn already "
+        "answers it and nothing you need is still on its way, or if the message holds no "
+        "question or offer for you (it describes a feature or quotes someone); this hook "
+        "holds the plan only once per turn."
     )
 
 
