@@ -4,12 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from repo_policy.checks.base import (
-    Context,
-    NotChecked,
-    _join,
-    _load_yaml,
-)
+from repo_policy.checks.base import Context, NotChecked, join, load_yaml
 from repo_policy.gh import GhError
 from repo_policy.spec import Item
 
@@ -37,7 +32,7 @@ def _org_labels(ctx: Context, source: dict[str, str], sets: list[str]) -> dict[s
     text = ctx.gh.raw_file(source["repo"], source["path"], source["ref"])
     if text is None:
         raise NotChecked(f"{where}: not found")
-    data = _load_yaml(text)
+    data = load_yaml(text)
     if not isinstance(data, dict):
         raise NotChecked(f"{where}: not a YAML mapping")
     labels = []
@@ -100,13 +95,11 @@ def check_labels(ctx: Context, item: Item) -> list[str]:
             differ.append(label_name)
     strays = sorted(entry["name"] for key, entry in actual.items() if key not in wanted)
     if missing:
-        gaps.append(f"labels missing ({len(missing)}): {_join(missing)}")
+        gaps.append(f"labels missing ({len(missing)}): {join(missing)}")
     if differ:
-        gaps.append(
-            f"labels differ in case, colour or description ({len(differ)}): {_join(differ)}"
-        )
+        gaps.append(f"labels differ in case, colour or description ({len(differ)}): {join(differ)}")
     if strays and params.get("forbid_strays", True):
-        gaps.append(f"stray labels ({len(strays)}): {_join(strays)}")
+        gaps.append(f"stray labels ({len(strays)}): {join(strays)}")
     return gaps
 
 
@@ -138,6 +131,4 @@ def check_issue_labels(ctx: Context, item: Item) -> list[str]:
     ]
     if not lacking:
         return []
-    return [
-        f"open issues without a {' / '.join(prefixes)} label ({len(lacking)}): {_join(lacking)}"
-    ]
+    return [f"open issues without a {' / '.join(prefixes)} label ({len(lacking)}): {join(lacking)}"]

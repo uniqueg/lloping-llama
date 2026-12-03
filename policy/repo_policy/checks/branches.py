@@ -6,12 +6,7 @@ import fnmatch
 import json
 from typing import Any
 
-from repo_policy.checks.base import (
-    Context,
-    NotChecked,
-    _join,
-    subset_mismatches,
-)
+from repo_policy.checks.base import Context, NotChecked, join, subset_mismatches
 from repo_policy.spec import Item
 
 # Fields of a ruleset that describe the object, not the policy
@@ -121,12 +116,12 @@ def check_rulesets(ctx: Context, item: Item) -> list[str]:
         if expected is None:
             gaps.append(
                 f"no expected rulesets for default branch `{branch}` "
-                f"(known: {_join(sorted(params['by_default_branch']))})"
+                f"(known: {join(sorted(params['by_default_branch']))})"
             )
         else:
             missing = [name for name in expected if name not in rulesets]
             if missing:
-                gaps.append(f"rulesets missing: {_join(missing)}")
+                gaps.append(f"rulesets missing: {join(missing)}")
     for name, path in (params.get("reference") or {}).items():
         if name not in rulesets:
             continue
@@ -142,8 +137,8 @@ def check_rulesets(ctx: Context, item: Item) -> list[str]:
             have, want = _actors(actual.get("bypass_actors")), _actors(want_bypass)
             if have != want:
                 gaps.append(
-                    f"ruleset `{name}`: bypass actors {_join(have) or 'none'}"
-                    f" (want {_join(want) or 'none'})"
+                    f"ruleset `{name}`: bypass actors {join(have) or 'none'}"
+                    f" (want {join(want) or 'none'})"
                 )
     if "required_checks" in params:
         wanted = {(c["context"], c.get("integration_id")) for c in params["required_checks"]}
@@ -156,8 +151,8 @@ def check_rulesets(ctx: Context, item: Item) -> list[str]:
         if found != wanted:
             gaps.append(
                 f"required checks on `{branch}`: "
-                f"{_join(sorted(map(_check_label, found))) or 'none'}"
-                f" (want {_join(sorted(map(_check_label, wanted)))})"
+                f"{join(sorted(map(_check_label, found))) or 'none'}"
+                f" (want {join(sorted(map(_check_label, wanted)))})"
             )
     if unchecked and not gaps:
         raise NotChecked("; ".join(unchecked))

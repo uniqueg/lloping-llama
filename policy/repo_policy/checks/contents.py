@@ -6,12 +6,7 @@ import fnmatch
 import posixpath
 import re
 
-from repo_policy.checks.base import (
-    Context,
-    _fmt,
-    _join,
-    _load_yaml,
-)
+from repo_policy.checks.base import Context, fmt, join, load_yaml
 from repo_policy.files import Files
 from repo_policy.spec import Item
 
@@ -39,7 +34,7 @@ def check_file(ctx: Context, item: Item) -> list[str]:
     if "absent_github_match" in params:
         present = _community_matches(ctx.files.tree(), params["absent_github_match"])
         if present:
-            gaps.append(f"files that override the org defaults: {_join(present)}")
+            gaps.append(f"files that override the org defaults: {join(present)}")
     if "path" not in params:
         return gaps
     path = params["path"]
@@ -55,13 +50,13 @@ def check_file(ctx: Context, item: Item) -> list[str]:
     if "forbid_regex" in params and re.search(params["forbid_regex"], content, re.MULTILINE):
         gaps.append(f"`{path}`: matches `{params['forbid_regex']}`")
     if "yaml_has" in params:
-        data = _load_yaml(content)
+        data = load_yaml(content)
         if not isinstance(data, dict):
             gaps.append(f"`{path}`: not a YAML mapping")
         else:
             missing = [key for key in params["yaml_has"] if data.get(key) in (None, "", [], {})]
             if missing:
-                gaps.append(f"`{path}`: missing or empty {_join(missing)}")
+                gaps.append(f"`{path}`: missing or empty {join(missing)}")
     return gaps
 
 
@@ -118,7 +113,7 @@ def check_dependabot(ctx: Context, item: Item) -> list[str]:
         stem, extension = posixpath.splitext(path)
         other = stem + (".yaml" if extension == ".yml" else ".yml")
         return [f"`{path}` missing" + (f" (only `{other}`)" if other in ctx.files.tree() else "")]
-    data = _load_yaml(text)
+    data = load_yaml(text)
     if not isinstance(data, dict):
         return [f"`{path}`: invalid YAML"]
     updates = [entry for entry in data.get("updates") or [] if isinstance(entry, dict)]
@@ -132,10 +127,10 @@ def check_dependabot(ctx: Context, item: Item) -> list[str]:
     gaps = []
     if wrong_labels:
         gaps.append(
-            f"entries with other labels: {_join(wrong_labels)} (want {_fmt(params['labels'])})"
+            f"entries with other labels: {join(wrong_labels)} (want {fmt(params['labels'])})"
         )
     if forbidden:
-        gaps.append(f"entries with forbidden keys: {_join(forbidden)}")
+        gaps.append(f"entries with forbidden keys: {join(forbidden)}")
     have = {
         e.get("package-ecosystem") for e in updates if isinstance(e.get("package-ecosystem"), str)
     }
@@ -147,7 +142,7 @@ def check_dependabot(ctx: Context, item: Item) -> list[str]:
         if not have & set(rule["accept"]) and any(re.search(rule["marker"], file) for file in tree)
     ]
     if missing:
-        gaps.append(f"ecosystems in use without an entry: {_join(missing)}")
+        gaps.append(f"ecosystems in use without an entry: {join(missing)}")
     return gaps
 
 
@@ -193,7 +188,7 @@ def check_dockerignore(ctx: Context, item: Item) -> list[str]:
     alternatives = " or ".join(
         " + ".join(f"`{pattern}`" for pattern in sorted(alt)) for alt in required
     )
-    return [f"`.dockerignore` doesn't exclude `.env*` for {_join(uncovered)} (want {alternatives})"]
+    return [f"`.dockerignore` doesn't exclude `.env*` for {join(uncovered)} (want {alternatives})"]
 
 
 def _excludes_env(files: Files, path: str, required: list[frozenset[str]]) -> bool:

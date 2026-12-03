@@ -4,13 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from repo_policy.checks.base import (
-    Context,
-    NotChecked,
-    _fmt,
-    _join,
-    subset_mismatches,
-)
+from repo_policy.checks.base import Context, NotChecked, fmt, join, subset_mismatches
 from repo_policy.gh import GhError
 from repo_policy.spec import Item
 
@@ -35,9 +29,9 @@ def check_repo_settings(ctx: Context, item: Item) -> list[str]:
     want: dict[str, Any] = item.check["equals"]
     missing = [key for key in want if key not in data]
     if missing:
-        raise NotChecked(f"fields not in the API response (admin access?): {_join(missing)}")
+        raise NotChecked(f"fields not in the API response (admin access?): {join(missing)}")
     return [
-        f"`{key}`: {_fmt(data[key])} (want {_fmt(value)})"
+        f"`{key}`: {fmt(data[key])} (want {fmt(value)})"
         for key, value in want.items()
         if data[key] != value
     ]
@@ -91,7 +85,7 @@ def check_community_profile(ctx: Context, item: Item) -> list[str]:
     data = ctx.gh.json(f"repos/{ctx.full_name}/community/profile")
     files = data.get("files") or {}
     missing = [key for key in params["require"] if not (files.get(key) or data.get(key))]
-    gaps = [f"community profile lacks: {_join(missing)}"] if missing else []
+    gaps = [f"community profile lacks: {join(missing)}"] if missing else []
     if "min_health" in params and (data.get("health_percentage") or 0) < params["min_health"]:
         gaps.append(
             f"health percentage {data.get('health_percentage')} (want ≥ {params['min_health']})"

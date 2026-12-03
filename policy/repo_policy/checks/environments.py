@@ -4,11 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from repo_policy.checks.base import (
-    Context,
-    _fmt,
-    _join,
-)
+from repo_policy.checks.base import Context, fmt, join
 from repo_policy.gh import GhError
 from repo_policy.spec import Item
 
@@ -49,14 +45,14 @@ def check_environments(ctx: Context, item: Item) -> list[str]:
         }
         if have != want:
             gaps.append(
-                f"reviewers: {_join(sorted(f'{t} {n}' for t, n in have)) or 'none'}"
-                f" (want {_join(sorted(f'{t} {n}' for t, n in want)) or 'none'})"
+                f"reviewers: {join(sorted(f'{t} {n}' for t, n in have)) or 'none'}"
+                f" (want {join(sorted(f'{t} {n}' for t, n in want)) or 'none'})"
             )
     if "prevent_self_review" in params:
         actual = bool(rule.get("prevent_self_review", False))
         if actual != params["prevent_self_review"]:
             gaps.append(
-                f"prevent_self_review: {_fmt(actual)} (want {_fmt(params['prevent_self_review'])})"
+                f"prevent_self_review: {fmt(actual)} (want {fmt(params['prevent_self_review'])})"
             )
     if "deployment_policy" in params:
         gaps += _deployment_policy(ctx, base, env, params["deployment_policy"])
@@ -81,10 +77,10 @@ def _deployment_policy(
     policy = env.get("deployment_branch_policy")
     if want["type"] == "protected_branches":
         if not (policy or {}).get("protected_branches"):
-            return [f"deployment policy: {_fmt(policy)} (want protected branches)"]
+            return [f"deployment policy: {fmt(policy)} (want protected branches)"]
         return []
     if not (policy or {}).get("custom_branch_policies"):
-        return [f"deployment policy: {_fmt(policy)} (want custom {want['type']} policies)"]
+        return [f"deployment policy: {fmt(policy)} (want custom {want['type']} policies)"]
     entries = ctx.gh.paginate_key(
         f"{base}/deployment-branch-policies?per_page=100", "branch_policies"
     )
@@ -92,8 +88,8 @@ def _deployment_policy(
     wanted = {(want["type"], name) for name in want.get("names") or []}
     if have != wanted:
         return [
-            f"deployment policies: {_join(sorted(f'{t} {n}' for t, n in have)) or 'none'}"
-            f" (want {_join(sorted(f'{t} {n}' for t, n in wanted))})"
+            f"deployment policies: {join(sorted(f'{t} {n}' for t, n in have)) or 'none'}"
+            f" (want {join(sorted(f'{t} {n}' for t, n in wanted))})"
         ]
     return []
 
@@ -139,10 +135,10 @@ def check_names_present(ctx: Context, item: Item) -> list[str]:
             visible |= names(scope, kind)
         missing = [name for name in wanted if name not in visible]
         if missing:
-            gaps.append(f"{kind} missing: {_join(missing)}")
+            gaps.append(f"{kind} missing: {join(missing)}")
     if params.get("forbid_repo_secrets") and params.get("secrets"):
         repo_level = names("repo", "secrets")
         found = [name for name in params["secrets"] if name in repo_level]
         if found:
-            gaps.append(f"repository secrets that should be org secrets: {_join(found)}")
+            gaps.append(f"repository secrets that should be org secrets: {join(found)}")
     return gaps

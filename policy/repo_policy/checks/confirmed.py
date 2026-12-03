@@ -2,9 +2,7 @@
 
 from __future__ import annotations
 
-from repo_policy.checks.base import (
-    Context,
-)
+from repo_policy.checks.base import Context
 from repo_policy.spec import Item
 
 

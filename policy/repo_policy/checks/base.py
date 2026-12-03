@@ -16,7 +16,7 @@ from repo_policy.gh import Fetcher, Gh, GhError
 from repo_policy.spec import Item, RepoEntry, Spec
 
 _LIST_LIMIT = 8
-_PLACEHOLDER = re.compile(r"\{([a-z_]+)\}")
+PLACEHOLDER = re.compile(r"\{([a-z_]+)\}")
 
 
 class NotChecked(Exception):
@@ -97,13 +97,13 @@ class Context:
                 return self.default_branch
             return values.get(key, match.group(0))
 
-        return _PLACEHOLDER.sub(replace, template)
+        return PLACEHOLDER.sub(replace, template)
 
 
 Check = Callable[[Context, Item], list[str]]
 
 
-def _join(values: Iterable[str]) -> str:
+def join(values: Iterable[str]) -> str:
     """Join values for one line, shortened to a few.
 
     Args:
@@ -119,7 +119,7 @@ def _join(values: Iterable[str]) -> str:
     return shown
 
 
-def _fmt(value: Any) -> str:  # noqa: ANN401 (any JSON value)
+def fmt(value: Any) -> str:  # noqa: ANN401 (any JSON value)
     """Format a value as JSON, e.g. ``true`` or ``"PR_TITLE"``.
 
     Args:
@@ -149,31 +149,31 @@ def subset_mismatches(expected: Any, actual: Any, where: str = "") -> list[str]:
     here = where or "response"
     if isinstance(expected, dict):
         if not isinstance(actual, dict):
-            return [f"{here}: {_fmt(actual)} (want an object)"]
+            return [f"{here}: {fmt(actual)} (want an object)"]
         found = []
         for key, value in expected.items():
             path = f"{where}.{key}" if where else str(key)
             if key not in actual:
-                found.append(f"{path}: missing (want {_fmt(value)})")
+                found.append(f"{path}: missing (want {fmt(value)})")
             else:
                 found += subset_mismatches(value, actual[key], path)
         return found
     if isinstance(expected, list):
         if not isinstance(actual, list):
-            return [f"{here}: {_fmt(actual)} (want a list)"]
+            return [f"{here}: {fmt(actual)} (want a list)"]
         if not expected and actual:
-            return [f"{here}: {_fmt(actual)} (want [])"]
+            return [f"{here}: {fmt(actual)} (want [])"]
         return [
-            f"{here}: no element matches {_fmt(value)}"
+            f"{here}: no element matches {fmt(value)}"
             for value in expected
             if not any(not subset_mismatches(value, candidate) for candidate in actual)
         ]
     if expected != actual:
-        return [f"{here}: {_fmt(actual)} (want {_fmt(expected)})"]
+        return [f"{here}: {fmt(actual)} (want {fmt(expected)})"]
     return []
 
 
-def _load_yaml(text: str) -> Any:  # noqa: ANN401 (parsed YAML)
+def load_yaml(text: str) -> Any:  # noqa: ANN401 (parsed YAML)
     """Parse YAML, returning ``None`` if it is invalid.
 
     Args:

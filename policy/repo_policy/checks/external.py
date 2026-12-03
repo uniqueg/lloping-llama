@@ -2,13 +2,7 @@
 
 from __future__ import annotations
 
-from repo_policy.checks.base import (
-    _PLACEHOLDER,
-    Context,
-    NotChecked,
-    _join,
-    subset_mismatches,
-)
+from repo_policy.checks.base import PLACEHOLDER, Context, NotChecked, join, subset_mismatches
 from repo_policy.spec import Item
 
 
@@ -26,10 +20,10 @@ def check_external(ctx: Context, item: Item) -> list[str]:
         NotChecked: If the URL has a placeholder without a value.
     """
     url = ctx.fill(item.check["url"])
-    unfilled = _PLACEHOLDER.findall(url)
+    unfilled = PLACEHOLDER.findall(url)
     if unfilled:
         raise NotChecked(
-            f"no value for {_join(unfilled)} in `vars` of repository `{ctx.entry.name}`"
+            f"no value for {join(unfilled)} in `vars` of repository `{ctx.entry.name}`"
         )
     data = ctx.fetch(url)
     return subset_mismatches(item.check.get("expect", {}), data)
