@@ -90,7 +90,7 @@ the REST checks still apply to an endpoint that ends in `graphql`, e.g. a file o
 call's fields and `--input` body are checked as a GraphQL query too, so a write to a file named
 `graphql` whose body names a gated mutation, or comes from stdin or a missing file, asks.
 
-Changed in 0.6.3: before, `gh api` endpoints with a trailing or repeated slash
+Changed in 0.6.5: before, `gh api` endpoints with a trailing or repeated slash
 (`repos/o/r/pulls/1/merge/`), a fragment or `.`/`..` parts, and GraphQL sent to `/graphql`,
 `api/graphql` or a GitHub Enterprise Server URL passed unchecked; so did `gh api` calls with a
 method, endpoint or GraphQL field name the gate couldn't expand, GraphQL bodies that spelled a

@@ -11,12 +11,12 @@ import yaml
 from conftest import ORG, FakeRunner, default_branch, make_ctx
 
 from repo_policy.checks import (
-    _community_matches,
     check_dependabot,
     check_dockerignore,
     check_file,
     check_workflow,
 )
+from repo_policy.checks.contents import _community_matches
 from repo_policy.gh import Gh, GhError
 
 FULL = f"{ORG}/alpha"

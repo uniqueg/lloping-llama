@@ -1,6 +1,6 @@
 {
   "name": "lloping-llama",
-  "version": "0.6.3",
+  "version": "0.6.5",
   "description": "Skills, agents, hooks, workflows and templates for agent-assisted software and project work with Claude Code",
   "author": {
     "name": "Alexander Kanitz",
