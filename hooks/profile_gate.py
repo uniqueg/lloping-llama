@@ -208,6 +208,10 @@ HEREDOC_DELIMITER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 HEREDOC_DELIMITER_END = frozenset(" \t\n;&|<>()")
 # Characters before a word: a # after one of them starts a comment
 WORD_BREAKS = frozenset(" \t\n;&|(<>")  # not ")": $(x)#y goes on as one word
+# A word that split_heredocs puts before each comment, so that command_list
+# can tell a comment from a quoted word that starts with # ('#1'); a NUL word
+# in the command itself also starts one, which only makes the gate stricter
+COMMENT = "\x00"
 # Commands that run a here-document's body as shell code; xargs, a wrapper, is
 # checked separately in body_is_code
 BODY_RUNNERS = frozenset({"source", ".", "eval"})
@@ -844,6 +848,10 @@ def command_list(tokens: Sequence[str]) -> list[Command]:
     ``actions_in`` tracks those.
     Only a steady ``cd`` sets the directory of later commands.
 
+    Commands in a comment (see ``command_items``) start with the word
+    ``COMMENT``; they are neither sure nor steady, and change neither
+    chains nor blocks.
+
     Args:
         tokens: Output of ``tokenize``.
 
@@ -852,25 +860,7 @@ def command_list(tokens: Sequence[str]) -> list[Command]:
         it surely runs in the command line's own shell and whether it is
         steady.
     """
-    words: list[str] = []
-    items: list[list[str] | str] = [words]
-    skip = False
-    for token in split_operators(tokens):
-        if skip:
-            skip = False
-        elif token in ("(", ")"):
-            words = []
-            items += [[token], token, words]
-        elif token in SEPARATORS:
-            words = []
-            items += [token, words]
-        elif token and set(token) <= set("<>&|"):
-            # A redirection: drop the target and a file descriptor before it
-            if words and words[-1].isdigit():
-                words.pop()
-            skip = True
-        else:
-            words.append(token)
+    items = command_items(tokens)
     out: list[Command] = []
     depth = block = 0
     before = "\n"
@@ -880,9 +870,19 @@ def command_list(tokens: Sequence[str]) -> list[Command]:
     for index, item in enumerate(items):
         if isinstance(item, str):
             # A newline after && or | continues the chain (empty commands
-            # between them are skipped below)
-            if not (item == "\n" and before in CHAINS):
+            # between them are skipped below); separators in a comment
+            # don't count
+            if not ((item == "\n" and before in CHAINS) or item.startswith(COMMENT)):
                 before = item
+            continue
+        if item[:1] == [COMMENT]:
+            # A comment neither breaks a chain nor runs anything. An
+            # unbalanced ( in it counts as a subshell (``actions_in`` makes
+            # the directory unknown), its ) doesn't
+            if item == [COMMENT, "("]:
+                depth += 1
+            if len(item) > 1:
+                out.append((item, False, False))
             continue
         if item in (["("], [")"]):
             depth += 1 if item == ["("] else -1
@@ -893,11 +893,14 @@ def command_list(tokens: Sequence[str]) -> list[Command]:
         if not item:
             continue
         if item[0].startswith("#"):
-            # A comment (the tokenizer keeps them as words): it neither
-            # breaks a chain nor runs anything
+            # A quoted "#..." or one after ) ((x)#y: a comment in bash, a
+            # word in fish): it neither breaks a chain nor runs anything
             out.append((item, False, False))
             continue
-        after = next((i for i in items[index + 1 :] if isinstance(i, str)), "\n")
+        after = next(
+            (i for i in items[index + 1 :] if isinstance(i, str) and not i.startswith(COMMENT)),
+            "\n",
+        )
         head = block_word(item)
         if head in BLOCK_OPENERS:
             block += 1
@@ -915,6 +918,167 @@ def command_list(tokens: Sequence[str]) -> list[Command]:
         out.append((item, sure, steady))
         before = ";"
     return out
+
+
+def command_items(tokens: Sequence[str]) -> list[list[str] | str]:
+    """Split tokens into simple commands and the separators between them.
+
+    Redirections are dropped; ``(`` and ``)`` are commands of their own and
+    separators too.
+
+    A comment runs from a ``COMMENT`` word (see ``split_heredocs``) to the
+    end of the line. Its words are no arguments of the command before it:
+    its commands start with ``COMMENT`` and its separators are prefixed with
+    it, so that they can't open or close blocks or chains. Parentheses in a
+    comment are dropped when they balance, and kept as ``[COMMENT, "("]``
+    or ``[COMMENT, ")"]`` otherwise.
+
+    The ``)`` that ends a ``case`` pattern becomes a ``;``, and a ``(``
+    before a pattern is dropped (see ``CaseTracker``): neither opens or
+    closes a subshell.
+
+    Args:
+        tokens: Output of ``tokenize``.
+
+    Returns:
+        The words of each simple command and the separator tokens, in order.
+    """
+    words: list[str] = []
+    items: list[list[str] | str] = [words]
+    skip = comment = False
+    parens: list[int] = []  # indices of the parentheses in the comment
+    cases = CaseTracker()
+    last = "\n"
+    for part in split_operators(tokens):
+        previous, last = last, part
+        if skip:
+            skip = False
+        elif part == COMMENT:
+            if not comment:
+                comment, parens = True, []
+                if words:
+                    words = [COMMENT]
+                    items += [COMMENT + ";", words]
+                else:
+                    words.append(COMMENT)
+        elif comment and part in SEPARATORS and part != "\n":
+            if part in ("(", ")"):
+                parens.append(len(items))
+                items.append([COMMENT, part])
+            words = [COMMENT]
+            items += [COMMENT + part, words]
+        elif part in SEPARATORS:
+            if comment:
+                _drop_balanced(items, parens)
+                comment = False
+            sep = cases.separator(part, previous)
+            if sep is None:
+                continue
+            words = []
+            items += [[sep], sep, words] if sep in ("(", ")") else [sep, words]
+        elif part and set(part) <= set("<>&|"):
+            # A redirection: drop the target and a file descriptor before it
+            if words and words[-1].isdigit():
+                words.pop()
+            skip = True
+        else:
+            if not comment:
+                cases.word(part, words)
+            words.append(part)
+    if comment:
+        _drop_balanced(items, parens)
+    return items
+
+
+class CaseTracker:
+    """Track bash ``case`` commands, so that a pattern's ``)`` isn't taken for a subshell's.
+
+    Each open case is in one of the states ``case`` (after the word
+    ``case``), ``subject`` (after the word it matches), ``pattern`` (before
+    a pattern's ``)``) or ``body`` (in a pattern's commands). A case whose
+    words or separators bash wouldn't accept (``"case" x in;``, a quoted
+    word that the tokenizer can't tell from the keyword, or fish's
+    ``case PATTERN``) is dropped, so that it changes nothing.
+
+    Attributes:
+        states: The state of each open case, innermost last.
+        fresh: Whether the next token starts a pattern, where a ``(`` belongs
+            to it.
+    """
+
+    def __init__(self) -> None:
+        """Start without open cases."""
+        self.states: list[str] = []
+        self.fresh = False
+
+    def word(self, word: str, words: Sequence[str]) -> None:
+        """Follow one word outside comments.
+
+        Args:
+            word: The word.
+            words: The words of its simple command before it.
+        """
+        state = self.states[-1] if self.states else ""
+        fresh, self.fresh = self.fresh, False
+        first = leading(words, LEADING_KEYWORDS) == len(words)
+        if state == "case":
+            self.states[-1] = "subject"
+        elif state == "subject":
+            if word == "in":
+                self.states[-1], self.fresh = "pattern", True
+            else:
+                self.states.pop()
+        elif word == "esac" and first and (fresh or state == "body"):
+            self.states.pop()
+        elif word == "case" and first and state != "pattern":
+            self.states.append("case")
+
+    def separator(self, sep: str, previous: str) -> str | None:
+        """Follow one separator outside comments.
+
+        Args:
+            sep: The separator (``;``, ``)``, a newline, ...).
+            previous: The token before it.
+
+        Returns:
+            The separator to use: ``;`` for a pattern's ``)``, None for a
+            ``(`` before a pattern, else the separator itself.
+        """
+        state = self.states[-1] if self.states else ""
+        fresh = self.fresh
+        if state == "subject" and sep == "\n":
+            return sep
+        if state in ("case", "subject"):
+            self.states.pop()
+        elif state == "pattern":
+            if sep == "(" and fresh:
+                self.fresh = False
+                return None
+            if sep == ")" and not fresh:
+                self.states[-1] = "body"
+                return ";"
+            if not (sep in ("\n", "|") or (sep == "&" and previous == ";;")):
+                self.states.pop()
+        elif state == "body" and (sep == ";;" or (sep == "&" and previous == ";")):
+            self.states[-1], self.fresh = "pattern", True
+        return sep
+
+
+def _drop_balanced(items: list[list[str] | str], parens: Sequence[int]) -> None:
+    """Drop the parentheses of a comment if they balance.
+
+    Args:
+        items: The items so far (see ``command_items``); updated in place.
+        parens: The indices of the comment's parentheses in ``items``.
+    """
+    depth = 0
+    for index in parens:
+        depth += 1 if items[index] == [COMMENT, "("] else -1
+        if depth < 0:
+            return
+    if depth == 0:
+        for index in parens:
+            items[index] = [COMMENT]
 
 
 def block_word(words: Sequence[str]) -> str | None:
@@ -2222,7 +2386,12 @@ def split_heredocs(command: str) -> tuple[str, str, list[Heredoc]]:
     unparsable nor count as commands. The text of single-quoted strings
     (also ``$'...'``) and of comments is blanked in a second copy of the
     command, so that backquotes or ``$(...)`` inside them aren't taken for
-    substitutions.
+    substitutions. In the first copy, each comment gets a ``COMMENT`` word
+    before it, so that ``command_list`` can tell it from a quoted word that
+    starts with ``#``.
+
+    A comment starts with a ``#`` at the start of a word, outside quotes,
+    ``${...}`` and backquotes, and runs to the end of the line.
 
     A ``<<`` in a comment or in arithmetic (``$((1<<2))``, ``((x<<1))``), or
     whose delimiter isn't a plain word, is not a here-document. If a
@@ -2241,6 +2410,8 @@ def split_heredocs(command: str) -> tuple[str, str, list[Heredoc]]:
     docs: list[Heredoc] = []
     pending: list[_Pending] = []
     quote = ""  # "'" in single quotes, "$'" in ANSI-C quotes, '"' in double quotes
+    braces = 0  # open ${...} outside quotes
+    backquoted = False  # in `...` outside quotes
     line = 0
     i, n = 0, len(command)
 
@@ -2282,10 +2453,21 @@ def split_heredocs(command: str) -> tuple[str, str, list[Heredoc]]:
             keep(c)
             i += 1
             continue
-        if c == "#" and (not out or out[-1][-1] in WORD_BREAKS):
+        if command.startswith("${", i):
+            braces += 1
+            keep("${")
+            i += 2
+            continue
+        if c == "}" and braces:
+            braces -= 1
+        if c == "`":
+            backquoted = not backquoted
+        # Not a comment: a # in ${...} (${x:- #}) or in backquotes (where a
+        # comment would end at the closing backquote)
+        if c == "#" and not braces and not backquoted and _starts_word(out):
             stop = command.find("\n", i)
             stop = n if stop < 0 else stop
-            keep(command[i:stop], " " * (stop - i))
+            keep(f" {COMMENT} {command[i:stop]}", " " * (stop - i))
             i = stop
             continue
         if command.startswith("((", i):
@@ -2319,6 +2501,28 @@ def split_heredocs(command: str) -> tuple[str, str, list[Heredoc]]:
                 pending = []
             line = len(out)
     return "".join(out), "".join(masked), docs
+
+
+def _starts_word(pieces: Sequence[str]) -> bool:
+    r"""Tell whether a character after these pieces of a command starts a word.
+
+    Args:
+        pieces: The pieces of the command before it, as ``split_heredocs``
+            keeps them: an escape (``\ ``, ``\;``) is one piece.
+
+    Returns:
+        True at the start of the command and after a word break (see
+        ``WORD_BREAKS``); an escaped character continues the word, and a
+        line continuation (backslash and newline) counts as nothing
+        (``x \<newline>#y``: a comment; ``x\<newline>#y``: the word ``x#y``).
+    """
+    for piece in reversed(pieces):
+        if piece == "\\\n":
+            continue
+        if len(piece) == 2 and piece.startswith("\\"):
+            return False
+        return piece[-1:] in WORD_BREAKS
+    return True
 
 
 def _arithmetic_end(command: str, start: int) -> int:
@@ -2386,6 +2590,8 @@ def body_is_code(line: str) -> bool:
     except ValueError:
         return True
     for words in commands:
+        # A comment counts too, in case the gate misread it
+        words = words[1:] if words[:1] == [COMMENT] else words
         # xargs is also a wrapper: look at the words before and after unwrapping
         if any(os.path.basename(w) == "xargs" for w in words):
             return True
@@ -2621,7 +2827,22 @@ def actions_in(
         if words == [")"]:
             cwd = stack.pop() if stack else cwd
             continue
-        uncertain, cwd = enter_blocks(words, steady, blocks, cwd)
+        if words[:1] == [COMMENT]:
+            # A command in a comment doesn't run; but if the gate misread
+            # the comment, it may: its gated commands are still checked, and
+            # its cd or unbalanced parentheses make the directory unknown
+            words = words[1:]
+            if words in (["("], [")"]):
+                if words == ["("]:
+                    stack.append(None)
+                elif stack:
+                    stack.pop()
+                stack[:] = [None] * len(stack)
+                cwd = None
+                continue
+            uncertain = True
+        else:
+            uncertain, cwd = enter_blocks(words, steady, blocks, cwd)
         ctx = Context(cwd, shell=shell)
         words = strip_wrappers(words, ctx)
         if not words:

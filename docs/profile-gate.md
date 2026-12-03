@@ -224,6 +224,18 @@ included (`if cd x; then ...`). Use `git -C <dir>` there instead. A `{ }` group 
 pipeline or in the background (`{ cd x; } | cat`) runs in a subshell, so the directory after it is
 the one before it.
 
+A comment runs from a `#` at the start of a word to the end of the line. A quoted or escaped `#`
+(`git commit -m '#1'`, `"a#b"`, `\#`), a `#` inside a word (`x#y`, `${x#y}`, `Fix\ #1`, `x\` and
+a newline, then `#y`) and a `#` in `${...}` or in backquotes start none. Words in a comment are no arguments of
+the command before it (`gh pr merge 5 # --repo org/other` merges in the current repository), and
+what stands in a comment doesn't run, so its `cd`, `;`, `&&`, parentheses and block words (`fi`,
+`}`) change neither the directory nor the blocks and chains around it (`cd ~/a # ; cd ~/b`).
+The gate still checks gated commands in a comment, and a `cd` or an unbalanced parenthesis in it
+makes the directory unknown, so that a misread comment can only make the gate ask more. A `#`
+word right after a `)` (`(x)#y`, a comment in bash and a word in fish) is skipped as a command of
+its own, as before. The `)` that ends a `case` pattern (`case x in x) ...`) doesn't close a
+subshell.
+
 A leading `~` expands where the shell expands it: in the separate value of `-C`, `--git-dir` and
 `--work-tree` (`git -C ~/clone push`), in `cd`, at the start of an assignment value
 (`d=~/clone; git -C $d push`) and in a `for` list, but not after `=` in an option
@@ -257,6 +269,13 @@ push ask, and so does a git alias set earlier in the same command. Remotes whose
 paths are nothing to gate. Names are matched case-insensitively as `owner/repo`; remotes outside
 github.com as `host/path` (see [GitLab](#gitlab) for hosts without entries and SSH host aliases for
 GitHub, e.g. `github-work:owner/repo`).
+
+Changed in 0.6.10: before, words in a comment counted as commands, so in `cd ~/a # ; cd ~/b` and
+a newline, then `git push`, the push was checked against `~/b`, and a `fi`, `done` or `}` in a
+comment closed a block; words of a comment counted as arguments of the command before it
+(`gh pr merge 5 # --repo org/other` was checked against `org/other`); and a `case` pattern's `)`
+closed a subshell, so a `cd` later in that subshell counted after it
+(`( case x in x) :;; esac; cd ~/b ); git push`).
 
 Changed in 0.6.8: before, a `cd` or `pushd` that may not run (after `&&`, `||`, fish's `and` or
 `or`, in a pipeline, a block, a function body or a `{ }` group after `&&` or `||`) counted as run,
