@@ -189,9 +189,10 @@ at 3000 listed names (GitHub lists no more files; old names of renamed files cou
 The prompt goes to whoever runs the session; answer it only as the person `who` names. Guarded
 paths gate merges only. A `git push` to the default branch is denied anyway (see
 [Protected branches](#protected-branches)), but other ways to change it (`gh api` ref updates)
-aren't, so still protect that branch with a ruleset. Changes from another session between the file list and the merge, and base changes through
-GraphQL (`updatePullRequest`), aren't seen; pass `--match-head-commit <sha>` to `gh pr merge` to pin
-the merge to the commit you checked, and merge in a command of its own.
+aren't, so still protect that branch with a ruleset. Changes from another session between the file
+list and the merge, and base changes through GraphQL (`updatePullRequest`), aren't seen; pass
+`--match-head-commit <sha>` to `gh pr merge` to pin the merge to the commit you checked, and merge
+in a command of its own.
 
 ### Unknown repositories
 
