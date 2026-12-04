@@ -124,10 +124,13 @@ maintainer                 -                            ask: ask <owner>
 developer                  -                            ask: ask <owner>
 contributor                deny: push to your fork      deny: the maintainers merge
 merge_asks (any profile)   -                            ask: <who> merges guarded paths
+protected branch (any)     deny: never push there       -
 unknown repository         ask once per session: record its profile in profiles.yaml
 ```
 
-`-` means no objection; a force push is denied in every profile (see "Force pushes"). Where a
+`-` means no objection; a force push and a `git push` to the default branch or another protected
+branch are denied in every profile (see [Force pushes](#force-pushes) and
+[Protected branches](#protected-branches)). Where a
 command holds several gated actions, the strictest verdict counts (`deny` over `ask`), with the
 reasons of all actions that led to it. `unknown: deny` in `profiles.yaml` denies gated actions on
 unknown repositories instead of asking.
@@ -184,8 +187,9 @@ change before it merges, when the same command also pushes or changes a PR's bas
 at 3000 listed names (GitHub lists no more files; old names of renamed files count too).
 
 The prompt goes to whoever runs the session; answer it only as the person `who` names. Guarded
-paths gate merges only: pushes to the default branch bypass them, so protect that branch with a
-ruleset. Changes from another session between the file list and the merge, and base changes through
+paths gate merges only. A `git push` to the default branch is denied anyway (see
+[Protected branches](#protected-branches)), but other ways to change it (`gh api` ref updates)
+aren't, so still protect that branch with a ruleset. Changes from another session between the file list and the merge, and base changes through
 GraphQL (`updatePullRequest`), aren't seen; pass `--match-head-commit <sha>` to `gh pr merge` to pin
 the merge to the commit you checked, and merge in a command of its own.
 
@@ -384,8 +388,61 @@ repository's config), also through `git -C <dir>` and git aliases. The deny name
 ("never force-push"). Push options (`-o <option>`) never count as force. A push argument the gate
 can't expand (a variable it doesn't know, a command substitution, `$'...'`, a brace expansion) may
 turn into a force push, so such a push asks. Pushes to local paths are not gated. Deleting a branch
-(`git push origin :x`, `--delete`) isn't a force push and is left to rulesets. This backs up the
-force-push deny rules of your settings, which match only the command forms they spell out.
+(`git push origin :x`, `--delete`) isn't a force push; deleting a protected branch is denied (see
+[Protected branches](#protected-branches)). This backs up the force-push deny rules of your
+settings, which match only the command forms they spell out.
+
+## Protected branches
+
+A `git push` that creates, updates or deletes the remote's default branch or another protected
+branch is denied in every profile, `owner-sole` included ("never push to these; push a feature
+branch and open a PR"). It backs up rulesets, which a repository may lack or which an admin may
+bypass. The standard workflow, `git push -u origin HEAD` on a feature branch, passes.
+
+The gate works out the remote branches a push updates:
+
+```text
+Command                          Branches
+-------------------------------  ---------------------------------------------------------------
+git push origin <refspec>...     each refspec's destination: main, +main, refs/heads/main,
+                                 HEAD:main, src:dst, :main (a deletion), heads/main; HEAD and @
+                                 alone stand for the current branch; tags and other refs/...
+                                 are no branches
+git push, git push origin,       remote.<name>.push if set (also with -c); else for
+git push --repo origin           push.default=matching all local branches, for nothing none,
+                                 otherwise the current branch and its upstream
+                                 (branch.<name>.merge)
+--all, --branches, origin :      all local branches (plus the refspecs named)
+--tags without refspecs          none
+```
+
+`git -C <dir>`, `--git-dir`, `cd <dir>` earlier in the command and the other context options apply
+as for the repository. Where the gate can't tell the branches, it asks: a detached HEAD with a bare
+push or `HEAD`, a refspec pattern (`refs/heads/*:refs/heads/*`), `HEAD` as destination, or a branch
+list git can't give.
+
+A branch is protected if it is:
+
+- the remote's default branch as the clone records it (`refs/remotes/<remote>/HEAD`, set by `git
+  clone`), for every host;
+- on github.com (also through an SSH alias of it): the repository's default branch
+  (`gh api repos/<owner>/<repo>`), a branch that a ruleset gives one of the rules `pull_request`,
+  `update`, `required_status_checks`, `required_deployments` or `merge_queue`
+  (`gh api repos/<owner>/<repo>/rules/branches/<branch>`), or a branch with classic branch
+  protection (`gh api repos/<owner>/<repo>/branches/<branch>`, `protected`). Rules such as
+  `deletion`, `non_fast_forward`, `creation` or `required_signatures`, which rulesets often apply to
+  all branches, don't make a branch protected, so feature branches stay pushable;
+- where a lookup fails (no `gh`, no access, an API error, the time budget of 40 seconds per command
+  spent) and on other hosts (GitLab, GitHub Enterprise): `main`, `master`, `dev` or `release/*`
+  (`*` doesn't match `/`).
+
+The lookups of a session are cached in `profile-gate-branches.json` next to
+`profile-gate-asked.json` (see [Unknown repositories](#unknown-repositories)); failed lookups
+aren't cached. The gate doesn't see other ways to change a branch, such as `gh api` ref updates,
+`glab` commands or a push from a script; rely on rulesets and protected branches for these.
+
+Changed in 0.6.11: before, pushes to the default branch and to protected branches passed in every
+profile except `contributor`, and were left to rulesets.
 
 ## Limits
 
@@ -411,6 +468,6 @@ past the quotes (`<<E"OF"`), or a missing delimiter line leaves the command as i
 ## Development
 
 The hook is `hooks/profile-gate` (a Bash wrapper that picks the interpreter) and
-`hooks/profile_gate.py`. Its tests (`tests/hooks/`) use local git repositories and never call `gh`,
-`glab` or `ssh`.
+`hooks/profile_gate.py`. Its tests (`tests/hooks/`) use local git repositories and a stub `gh`
+first in `PATH`, and never call the real `gh`, `glab` or `ssh`.
 See [Contributing](contributing.md) for the checks.
