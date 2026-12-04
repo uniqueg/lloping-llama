@@ -6,7 +6,7 @@ Claude Code doesn't load it by itself, so you import it from your user memory fi
 ## Global rules
 
 `rules/global.md` holds rules that apply to every project: profiles (who may do what where), hard
-limits (sensitive data, secrets, default branches, posting in your name), how agents report, how
+limits (sensitive data, secrets, protected branches, posting in your name), how agents report, how
 they work with you, conventions for Python, GitHub Actions and GitLab, delegation to subagents,
 issues and PRs, release notes, releases, the coding workflow and learnings. One rule per line, so a
 diff shows exactly which rule changed.
