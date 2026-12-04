@@ -204,7 +204,8 @@ PUSH_FORCE_OPTIONS = ("--force", "--force-with-lease", "--force-if-includes", "-
 # Push options that push every local branch
 PUSH_ALL_OPTIONS = ("--all", "--branches")
 # Branches that count as protected where the GitHub lookup fails or isn't
-# possible (GitLab and other hosts); globs as in profiles.yaml
+# possible (GitLab and other hosts); fixed, not configurable. Globs where
+# "*" doesn't match "/"
 PROTECTED_FALLBACK = ("main", "master", "dev", "release/*")
 # Ruleset rules that keep a branch from direct pushes: a branch with one of
 # them is protected (rules such as deletion or non_fast_forward, which
@@ -1292,10 +1293,10 @@ def push_action(args: Sequence[str], git_opts: Sequence[str], ctx: Context) -> l
     if every_branch:
         branches = local_branches(git_opts, ctx)
         if branches is not None:
-            more = refspec_targets(positionals[1:], git_opts, ctx)
+            more = refspec_targets(positionals[1:], remote, git_opts, ctx)
             branches = None if more is None else branches + more
     elif positionals[1:] or tags:
-        branches = refspec_targets(positionals[1:], git_opts, ctx)
+        branches = refspec_targets(positionals[1:], remote, git_opts, ctx)
     else:
         branches = default_targets(remote, git_opts, ctx)
     return [
@@ -1316,7 +1317,8 @@ class GitPush(Action):
 
     Attributes:
         branches: The remote branches the push creates, updates or deletes
-            (names without ``refs/heads/``), or None if the gate can't tell.
+            (names without ``refs/heads/``); empty if it updates no branch
+            (e.g. only tags), None if the gate can't tell.
         remote_head: The remote's default branch as the local clone knows it
             (``refs/remotes/<remote>/HEAD``), or None.
     """
@@ -1326,13 +1328,20 @@ class GitPush(Action):
 
 
 def refspec_targets(
-    refspecs: Sequence[str], git_opts: Sequence[str], ctx: Context
+    refspecs: Sequence[str], remote: str | None, git_opts: Sequence[str], ctx: Context
 ) -> list[str] | None:
     """Find the remote branches that refspecs update.
+
+    git may push a refspec without a destination (``feat``) to another
+    name: the destination that ``remote.<name>.push`` maps it to, or the
+    branch's upstream (``branch.<name>.merge``) with
+    ``push.default=upstream``. Such a push counts these names too.
 
     Args:
         refspecs: The refspecs (``main``, ``+main``, ``HEAD:main``,
             ``refs/heads/main``, ``:main``, ``src:dst``).
+        remote: The remote of the command, for the renames above; None for
+            the stored refspecs of a remote, which git doesn't rename.
         git_opts: Global git options of the command.
         ctx: The command's context.
 
@@ -1343,6 +1352,7 @@ def refspec_targets(
         ``HEAD`` on a detached HEAD, a destination ``HEAD``.
     """
     found: list[str] = []
+    renames: tuple[list[str], bool] | None = None
     for spec in refspecs:
         spec = spec.removeprefix("+")
         src, colon, dst = spec.partition(":")
@@ -1352,13 +1362,27 @@ def refspec_targets(
                 return None
             found += branches
             continue
-        if not colon or not dst:
+        renamed = not colon or not dst
+        if renamed:
             dst = src
             if dst in ("HEAD", "@"):
                 current = current_branch(git_opts, ctx)
                 if current is None:
                     return None
                 dst = current
+        if renamed and remote is not None:
+            if renames is None:
+                renames = push_renames(remote, git_opts, ctx)
+            stored, upstream_mode = renames
+            local = dst.removeprefix("refs/heads/").removeprefix("heads/")
+            mapped = mapped_targets(stored, f"refs/heads/{local}")
+            if mapped is None:
+                return None
+            found += mapped
+            if upstream_mode:
+                upstream = run_git([*git_opts, "config", "--get", f"branch.{local}.merge"], ctx)
+                if upstream:
+                    found.append(upstream.removeprefix("refs/heads/"))
         if "*" in dst or dst in ("HEAD", "@"):
             return None
         if dst.startswith("refs/"):
@@ -1369,6 +1393,64 @@ def refspec_targets(
             # git also takes heads/<name> for a branch
             dst = dst.removeprefix("heads/")
         found.append(dst)
+    return found
+
+
+def push_renames(remote: str, git_opts: Sequence[str], ctx: Context) -> tuple[list[str], bool]:
+    """Find the settings by which git may rename a refspec without destination.
+
+    Args:
+        remote: The remote name or URL.
+        git_opts: Global git options of the command.
+        ctx: The command's context.
+
+    Returns:
+        The refspecs of ``remote.<name>.push`` (none for a URL), and
+        whether ``push.default`` is ``upstream`` or ``tracking``.
+    """
+    stored = ""
+    if "/" not in remote and ":" not in remote:
+        stored = run_git([*git_opts, "config", "--get-all", f"remote.{remote}.push"], ctx) or ""
+    mode = (run_git([*git_opts, "config", "--get", "push.default"], ctx) or "").lower()
+    return stored.splitlines(), mode in ("upstream", "tracking")
+
+
+def mapped_targets(stored: Sequence[str], ref: str) -> list[str] | None:
+    """Map a local branch through the refspecs of ``remote.<name>.push``.
+
+    Args:
+        stored: The stored refspecs.
+        ref: The local branch's full name (``refs/heads/<name>``).
+
+    Returns:
+        The destinations of the refspecs whose source matches the branch
+        (branch names; other refs left out), or None if a matching refspec has no
+        destination the gate can tell (``HEAD`` or a pattern).
+    """
+    found: list[str] = []
+    for spec in stored:
+        src, colon, dst = spec.removeprefix("+").partition(":")
+        if not colon or not dst:
+            dst = src
+        if src in ("HEAD", "@"):
+            # The current branch's own refspec; the command names it already
+            continue
+        if not src.startswith("refs/"):
+            src = f"refs/heads/{src.removeprefix('heads/')}"
+        if "*" in src:
+            head, _, tail = src.partition("*")
+            if not (ref.startswith(head) and ref.endswith(tail) and len(ref) >= len(src) - 1):
+                continue
+            dst = dst.replace("*", ref[len(head) : len(ref) - len(tail)])
+        elif src != ref:
+            continue
+        if dst in ("HEAD", "@") or "*" in dst:
+            return None
+        if dst.startswith("refs/"):
+            if not dst.startswith("refs/heads/"):
+                continue
+            dst = dst.removeprefix("refs/heads/")
+        found.append(dst.removeprefix("heads/"))
     return found
 
 
@@ -1383,13 +1465,15 @@ def default_targets(remote: str, git_opts: Sequence[str], ctx: Context) -> list[
     Returns:
         The destinations of ``remote.<name>.push`` if set, all local
         branches for ``push.default=matching``, none for ``nothing``, else
-        the current branch and its upstream branch; None if the HEAD is
-        detached or a stored refspec can't be read.
+        the current branch, plus its upstream branch for ``upstream``
+        (``tracking``) and, for ``simple`` (the default), where the branch's
+        remote is the push's remote; None if the HEAD is detached or a
+        stored refspec can't be read.
     """
     if "/" not in remote and ":" not in remote:
         stored = run_git([*git_opts, "config", "--get-all", f"remote.{remote}.push"], ctx)
         if stored:
-            return refspec_targets(stored.splitlines(), git_opts, ctx)
+            return refspec_targets(stored.splitlines(), None, git_opts, ctx)
     mode = (run_git([*git_opts, "config", "--get", "push.default"], ctx) or "").lower()
     if mode == "nothing":
         return []
@@ -1399,6 +1483,15 @@ def default_targets(remote: str, git_opts: Sequence[str], ctx: Context) -> list[
     if current is None:
         return None
     found = [current]
+    if mode not in ("upstream", "tracking", "simple", ""):
+        # current: the branch's own name
+        return found
+    if mode not in ("upstream", "tracking"):
+        # simple: the upstream counts where the push goes to the branch's
+        # remote (git refuses a differing name there); a fork's doesn't
+        tracked = run_git([*git_opts, "config", "--get", f"branch.{current}.remote"], ctx)
+        if tracked != remote:
+            return found
     upstream = run_git([*git_opts, "config", "--get", f"branch.{current}.merge"], ctx)
     if upstream:
         found.append(upstream.removeprefix("refs/heads/"))
@@ -3365,51 +3458,38 @@ def pr_files(repo: str, pr: str) -> list[str] | None:
     owner_repo = "/".join(parts[-2:])
     # A host with a dot is another GitHub instance; one without is an SSH alias
     host = ["--hostname", parts[0]] if len(parts) == 3 and "." in parts[0] else []
-    timeout = min(GH_TIMEOUT, STARTED + GH_BUDGET - time.monotonic())
-    if timeout <= 0:
+    found = run_gh_api(
+        [
+            *host,
+            f"repos/{owner_repo}/pulls/{pr}/files?per_page=100",
+            "--paginate",
+            "--jq",
+            ".[] | .filename, (.previous_filename // empty)",
+        ]
+    )
+    if found is None or not found[0]:
         return None
-    try:
-        result = subprocess.run(
-            [
-                "gh",
-                "api",
-                *host,
-                f"repos/{owner_repo}/pulls/{pr}/files?per_page=100",
-                "--paginate",
-                "--jq",
-                ".[] | .filename, (.previous_filename // empty)",
-            ],
-            env={**os.environ, "GH_PROMPT_DISABLED": "1"},
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-            check=False,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return None
-    if result.returncode != 0:
-        return None
-    names = [line for line in result.stdout.splitlines() if line]
+    names = [line for line in found[1].splitlines() if line]
     return None if len(names) >= MAX_PR_FILES else names
 
 
-def gh_read(endpoint: str, jq: str) -> tuple[bool, str] | None:
-    """Read from the GitHub API on github.com with ``gh api``.
+def run_gh_api(args: Sequence[str]) -> tuple[bool, str] | None:
+    """Run ``gh api`` within the time budget of the hook run.
 
     Args:
-        endpoint: The REST endpoint, e.g. ``repos/<owner>/<repo>``.
-        jq: A jq filter for the output.
+        args: The arguments after ``gh api``.
 
     Returns:
-        Whether the call succeeded and its output (stderr if it failed), or
-        None if gh is missing, ran out of time or the time budget is spent.
+        Whether the call succeeded and its stripped output (stderr if it
+        failed), or None if gh is missing, ran out of time or the time
+        budget (``GH_BUDGET``) is spent.
     """
     timeout = min(GH_TIMEOUT, STARTED + GH_BUDGET - time.monotonic())
     if timeout <= 0:
         return None
     try:
         result = subprocess.run(
-            ["gh", "api", endpoint, "--jq", jq],
+            ["gh", "api", *args],
             env={**os.environ, "GH_PROMPT_DISABLED": "1"},
             capture_output=True,
             text=True,
@@ -3421,6 +3501,19 @@ def gh_read(endpoint: str, jq: str) -> tuple[bool, str] | None:
     if result.returncode != 0:
         return False, result.stderr
     return True, result.stdout.strip()
+
+
+def gh_read(endpoint: str, jq: str) -> tuple[bool, str] | None:
+    """Read from the GitHub API on github.com, for branch protection lookups.
+
+    Args:
+        endpoint: The REST endpoint, e.g. ``repos/<owner>/<repo>``.
+        jq: A jq filter for the output.
+
+    Returns:
+        As ``run_gh_api``.
+    """
+    return run_gh_api([endpoint, "--jq", jq])
 
 
 def github_name(repo: str) -> str | None:
@@ -3568,10 +3661,13 @@ def protected_branches(action: GitPush, repo: str, session: str) -> list[str]:
             cached = repos[name] = {}
     hits = []
     for branch in action.branches or ():
+        if branch == action.remote_head:
+            hits.append(branch)
+            continue
         protected = github_protection(name, branch, cached) if name else None
         if protected is None:
             protected = any(glob_match(p, branch) for p in PROTECTED_FALLBACK)
-        if protected or branch == action.remote_head:
+        if protected:
             hits.append(branch)
     if name:
         write_branch_cache(session, repos)

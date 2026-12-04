@@ -312,7 +312,73 @@ def test_stored_and_command_line_push_refspecs(
     assert run("git -c remote.origin.push=HEAD:fix push", repo, config) is None
     git(repo, "config", "remote.origin.push", "refs/heads/feature:refs/heads/dev")
     assert verdict(run("git push", repo, config)) == "deny"
-    assert run("git push origin feature", repo, config) is None
+    # git maps a refspec without destination through remote.<name>.push
+    assert verdict(run("git push origin feature", repo, config)) == "deny"
+    assert run("git push origin feature:feature", repo, config) is None
+    assert run("git push origin other", repo, config) is None
+
+
+@pytest.mark.parametrize(
+    ("stored", "expected"),
+    [
+        ("refs/heads/feat:refs/heads/main", "deny"),
+        ("+feat:main", "deny"),
+        ("heads/feat:heads/main", "deny"),
+        ("refs/heads/feat", None),
+        ("feat:refs/heads/fix", None),
+        ("refs/heads/*:refs/heads/*", None),
+        ("refs/heads/f*:refs/heads/release/*", "deny"),
+        ("refs/heads/*:refs/remotes/x/*", None),
+        ("refs/heads/feat:refs/tags/v1", None),
+        ("refs/heads/fe*:refs/heads/fe", "ask"),
+        ("refs/heads/feat:HEAD", "ask"),
+        ("refs/heads/other*:refs/heads/main*", None),
+        ("refs/heads/fe*at:refs/heads/ma*n", None),
+        ("HEAD:refs/heads/main", None),
+        ("refs/tags/*:refs/tags/*", None),
+    ],
+)
+def test_refspecs_mapped_through_remote_push(
+    make_repo: Callable[..., Path], config: Path, stored: str, expected: str | None
+) -> None:
+    """A refspec without destination goes where ``remote.<name>.push`` maps it."""
+    repo = make_repo(origin=ORIGIN)
+    result = run(f"git -c remote.origin.push={stored} push origin feat", repo, config)
+    assert verdict(result) == expected, stored
+
+
+@pytest.mark.parametrize("mode", ["upstream", "tracking", "UPSTREAM"])
+def test_push_default_upstream_renames(
+    make_repo: Callable[..., Path], config: Path, mode: str
+) -> None:
+    """With push.default=upstream, ``git push origin feat`` updates feat's upstream."""
+    repo = make_repo(origin=ORIGIN)
+    git(repo, "config", "branch.feat.remote", "origin")
+    git(repo, "config", "branch.feat.merge", "refs/heads/main")
+    assert run("git push origin feat", repo, config) is None
+    command = f"git -c push.default={mode} push origin feat"
+    assert verdict(run(command, repo, config)) == "deny"
+    env = f"GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=push.default GIT_CONFIG_VALUE_0={mode} "
+    assert verdict(run(env + "git push origin feat", repo, config)) == "deny"
+    # Without an upstream, only the name counts
+    assert run(f"git -c push.default={mode} push origin other", repo, config) is None
+    # A URL has no stored refspecs, but push.default still counts
+    assert verdict(run(f"git -c push.default={mode} push {ORIGIN} feat", repo, config)) == "deny"
+
+
+def test_fork_upstream_doesnt_count(make_repo: Callable[..., Path], config: Path) -> None:
+    """A bare push to the fork ignores the upstream of another remote (simple, current)."""
+    repo = make_repo(origin=ORIGIN, upstream="git@github.com:other-org/service.git")
+    git(repo, "config", "branch.feature.remote", "upstream")
+    git(repo, "config", "branch.feature.merge", "refs/heads/main")
+    git(repo, "config", "remote.pushDefault", "origin")
+    assert run("git push", repo, config) is None
+    assert run("git -c push.default=current push", repo, config) is None
+    assert verdict(run("git -c push.default=upstream push", repo, config)) == "deny"
+    # Pushing to the branch's own remote under simple counts the upstream
+    git(repo, "config", "branch.feature.remote", "origin")
+    assert verdict(run("git push", repo, config)) == "deny"
+    assert run("git -c push.default=current push", repo, config) is None
 
 
 def test_push_default_modes(make_repo: Callable[..., Path], config: Path) -> None:
