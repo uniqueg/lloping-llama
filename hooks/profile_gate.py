@@ -1335,7 +1335,8 @@ def refspec_targets(
     git may push a refspec without a destination (``feat``) to another
     name: the destination that ``remote.<name>.push`` maps it to, or the
     branch's upstream (``branch.<name>.merge``) with
-    ``push.default=upstream``. Such a push counts these names too.
+    ``push.default=upstream``. Such a push counts these names too. git
+    doesn't rename ``HEAD`` or ``@``.
 
     Args:
         refspecs: The refspecs (``main``, ``+main``, ``HEAD:main``,
@@ -1362,8 +1363,10 @@ def refspec_targets(
                 return None
             found += branches
             continue
-        renamed = not colon or not dst
-        if renamed:
+        # git renames a local branch named without destination, never HEAD
+        # (or @), and rejects an empty destination (feat:)
+        renamed = not colon and src not in ("HEAD", "@")
+        if not colon or not dst:
             dst = src
             if dst in ("HEAD", "@"):
                 current = current_branch(git_opts, ctx)
@@ -1396,6 +1399,26 @@ def refspec_targets(
     return found
 
 
+def is_remote_name(remote: str, git_opts: Sequence[str], ctx: Context) -> bool:
+    """Tell a remote name from a URL or a path.
+
+    Args:
+        remote: The remote of the command.
+        git_opts: Global git options of the command.
+        ctx: The command's context.
+
+    Returns:
+        True for a plain word, and for a word with ``/`` (``my/fork``)
+        that ``git remote`` lists; False for URLs and paths.
+    """
+    if "/" not in remote and ":" not in remote:
+        return True
+    if ":" in remote:
+        return False
+    names = run_git([*git_opts, "remote"], ctx) or ""
+    return remote in names.splitlines()
+
+
 def push_renames(remote: str, git_opts: Sequence[str], ctx: Context) -> tuple[list[str], bool]:
     """Find the settings by which git may rename a refspec without destination.
 
@@ -1409,7 +1432,7 @@ def push_renames(remote: str, git_opts: Sequence[str], ctx: Context) -> tuple[li
         whether ``push.default`` is ``upstream`` or ``tracking``.
     """
     stored = ""
-    if "/" not in remote and ":" not in remote:
+    if is_remote_name(remote, git_opts, ctx):
         stored = run_git([*git_opts, "config", "--get-all", f"remote.{remote}.push"], ctx) or ""
     mode = (run_git([*git_opts, "config", "--get", "push.default"], ctx) or "").lower()
     return stored.splitlines(), mode in ("upstream", "tracking")
@@ -1470,7 +1493,7 @@ def default_targets(remote: str, git_opts: Sequence[str], ctx: Context) -> list[
         remote is the push's remote; None if the HEAD is detached or a
         stored refspec can't be read.
     """
-    if "/" not in remote and ":" not in remote:
+    if is_remote_name(remote, git_opts, ctx):
         stored = run_git([*git_opts, "config", "--get-all", f"remote.{remote}.push"], ctx)
         if stored:
             return refspec_targets(stored.splitlines(), None, git_opts, ctx)
@@ -1536,7 +1559,7 @@ def remote_head(remote: str, git_opts: Sequence[str], ctx: Context) -> str | Non
     Returns:
         The branch name from ``refs/remotes/<remote>/HEAD``, or None.
     """
-    if "/" in remote or ":" in remote:
+    if not is_remote_name(remote, git_opts, ctx):
         return None
     head = run_git([*git_opts, "symbolic-ref", "--short", "-q", f"refs/remotes/{remote}/HEAD"], ctx)
     if not head or not head.startswith(f"{remote}/"):
@@ -1586,7 +1609,7 @@ def stored_forces(remote: str, refspecs: bool, git_opts: Sequence[str], ctx: Con
         True if ``remote.<name>.mirror`` is set to anything but false, or
         ``remote.<name>.push`` holds a ``+`` refspec that the push uses.
     """
-    if "/" in remote or ":" in remote:
+    if not is_remote_name(remote, git_opts, ctx):
         return False
     found = run_git([*git_opts, "config", "--get-regexp", r"^remote\."], ctx) or ""
     for entry in found.splitlines():

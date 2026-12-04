@@ -413,7 +413,7 @@ git push origin <refspec>...     each refspec's destination: main, +main, refs/h
                                  are no branches; a refspec without destination (feat) also
                                  counts where git renames it: the destination remote.<name>.push
                                  maps it to, and its upstream (branch.<name>.merge) with
-                                 push.default=upstream or tracking
+                                 push.default=upstream or tracking (git never renames HEAD or @)
 git push, git push origin,       remote.<name>.push if set (also with -c); else for
 git push --repo origin           push.default=matching all local branches, for nothing none,
                                  for current the current branch; otherwise (simple, the

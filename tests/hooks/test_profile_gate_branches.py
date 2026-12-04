@@ -366,6 +366,39 @@ def test_push_default_upstream_renames(
     assert verdict(run(f"git -c push.default={mode} push {ORIGIN} feat", repo, config)) == "deny"
 
 
+def test_head_is_never_renamed(make_repo: Callable[..., Path], config: Path) -> None:
+    """HEAD and @ go to the current branch's name, whatever the renames say."""
+    repo = make_repo(origin=ORIGIN)
+    git(repo, "config", "branch.feature.remote", "origin")
+    git(repo, "config", "branch.feature.merge", "refs/heads/main")
+    git(repo, "config", "push.default", "upstream")
+    assert run("git push -u origin HEAD", repo, config) is None
+    assert run("git push origin @", repo, config) is None
+    assert verdict(run("git push origin feature", repo, config)) == "deny"
+    git(repo, "config", "--unset", "push.default")
+    git(repo, "config", "remote.origin.push", "refs/heads/feature:refs/heads/main")
+    assert run("git push origin HEAD", repo, config) is None
+
+
+def test_remote_names_with_a_slash(make_repo: Callable[..., Path], config: Path) -> None:
+    """A remote named like a path (my/fork) keeps its stored settings."""
+    repo = make_repo()
+    commit(repo)
+    git(repo, "remote", "add", "my/fork", ORIGIN)
+    assert run("git push my/fork feature", repo, config) is None
+    git(repo, "config", "remote.my/fork.push", "refs/heads/x:refs/heads/main")
+    assert verdict(run("git push my/fork x", repo, config)) == "deny"
+    assert verdict(run("git push my/fork", repo, config)) == "deny"
+    git(repo, "config", "--unset", "remote.my/fork.push")
+    git(repo, "update-ref", "refs/remotes/my/fork/trunk", "HEAD")
+    git(repo, "symbolic-ref", "refs/remotes/my/fork/HEAD", "refs/remotes/my/fork/trunk")
+    assert verdict(run("git push my/fork HEAD:trunk", repo, config)) == "deny"
+    git(repo, "config", "remote.my/fork.mirror", "true")
+    result = run("git push my/fork", repo, config)
+    assert result is not None
+    assert "never force-push" in result[1]
+
+
 def test_fork_upstream_doesnt_count(make_repo: Callable[..., Path], config: Path) -> None:
     """A bare push to the fork ignores the upstream of another remote (simple, current)."""
     repo = make_repo(origin=ORIGIN, upstream="git@github.com:other-org/service.git")
