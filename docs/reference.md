@@ -180,8 +180,9 @@ profile-gate  PreToolUse (Bash)   bash; python3 with PyYAML  denies or asks befo
                                   or uv; gh (logged in)      (git, gh, glab; GitHub and GitLab) that
                                   for merge_asks and         the repository's profile doesn't allow,
                                   protected-branch lookups   before merges that touch guarded paths
-                                  (else fallback names);     (merge_asks), and denies git pushes to
-                                  ssh for SSH host aliases   default or protected branches; opt-in
+                                  (else fallback names);     (merge_asks), and denies git pushes and
+                                  ssh for SSH host aliases   gh api ref and contents writes to
+                                                             default or protected branches; opt-in
                                                              via LLOPING_LLAMA_PROFILES
 ```
 
