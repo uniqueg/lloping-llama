@@ -178,10 +178,11 @@ Hook          Event               Needs                      Does
 ------------  ------------------  -------------------------  ----------------------------------------
 profile-gate  PreToolUse (Bash)   bash; python3 with PyYAML  denies or asks before pushes and merges
                                   or uv; gh (logged in)      (git, gh, glab; GitHub and GitLab) that
-                                  for merge_asks; ssh for    the repository's profile doesn't allow,
-                                  SSH host aliases           and before merges that touch guarded
-                                                             paths (merge_asks); opt-in via
-                                                             LLOPING_LLAMA_PROFILES
+                                  for merge_asks and         the repository's profile doesn't allow,
+                                  protected-branch lookups   before merges that touch guarded paths
+                                  (else fallback names);     (merge_asks), and denies git pushes to
+                                  ssh for SSH host aliases   default or protected branches; opt-in
+                                                             via LLOPING_LLAMA_PROFILES
 ```
 
 See [Profile gate](profile-gate.md).

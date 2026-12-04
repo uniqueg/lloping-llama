@@ -299,7 +299,9 @@ doesn't exist yet, unbalanced quotes), it asks.
 
 ## GitLab
 
-The gate treats GitLab like GitHub: the same profiles, verdicts and force-push rule apply. GitLab
+The gate treats GitLab like GitHub: the same profiles, verdicts, force-push and protected-branch
+rules apply; for protected branches it knows only the clone's default branch and the fallback names
+(see [Protected branches](#protected-branches)). GitLab
 repositories are named with their host, as `host/path` in `profiles.yaml`, e.g.
 `gitlab.example.org/group/project` or, with subgroups, `gitlab.example.org/group/sub/project`
 (`*` matches within one part, as for GitHub names).
@@ -408,11 +410,15 @@ Command                          Branches
 git push origin <refspec>...     each refspec's destination: main, +main, refs/heads/main,
                                  HEAD:main, src:dst, :main (a deletion), heads/main; HEAD and @
                                  alone stand for the current branch; tags and other refs/...
-                                 are no branches
+                                 are no branches; a refspec without destination (feat) also
+                                 counts where git renames it: the destination remote.<name>.push
+                                 maps it to, and its upstream (branch.<name>.merge) with
+                                 push.default=upstream or tracking
 git push, git push origin,       remote.<name>.push if set (also with -c); else for
 git push --repo origin           push.default=matching all local branches, for nothing none,
-                                 otherwise the current branch and its upstream
-                                 (branch.<name>.merge)
+                                 for current the current branch; otherwise (simple, the
+                                 default; upstream) the current branch and, for upstream or
+                                 where the push goes to the branch's own remote, its upstream
 --all, --branches, origin :      all local branches (plus the refspecs named)
 --tags without refspecs          none
 ```
@@ -435,14 +441,17 @@ A branch is protected if it is:
   all branches, don't make a branch protected, so feature branches stay pushable;
 - where a lookup fails (no `gh`, no access, an API error, the time budget of 40 seconds per command
   spent) and on other hosts (GitLab, GitHub Enterprise): `main`, `master`, `dev` or `release/*`
-  (`*` doesn't match `/`).
+  (`*` doesn't match `/`). The list is fixed; it can't be changed in `profiles.yaml`.
+
+There is no opt-out: the kit's rules never push to these branches, whatever the profile.
 
 The lookups of a session are cached in `profile-gate-branches.json` next to
-`profile-gate-asked.json` (see [Unknown repositories](#unknown-repositories)); failed lookups
-aren't cached. The gate doesn't see other ways to change a branch, such as `gh api` ref updates,
+`profile-gate-asked.json` (see [Unknown repositories](#unknown-repositories)) for the rest of the
+session and aren't refreshed, so a protection added during a session counts only in the next one;
+failed lookups aren't cached. The gate doesn't see other ways to change a branch, such as `gh api` ref updates,
 `glab` commands or a push from a script; rely on rulesets and protected branches for these.
 
-Changed in 0.6.11: before, pushes to the default branch and to protected branches passed in every
+Changed in 0.7.0: before, pushes to the default branch and to protected branches passed in every
 profile except `contributor`, and were left to rulesets.
 
 ## Limits
