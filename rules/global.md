@@ -57,6 +57,11 @@ These apply to every project and persona. Project `CLAUDE.md`/`AGENTS.md` files 
 - Google-style docstrings at all levels (packages, modules, classes, functions, methods, tests included), and complete type hints.
 - Tooling: `pyproject.toml` for metadata and all dependencies (no `requirements*.txt`), ruff for linting and formatting (Black style), mypy, pytest with 100% coverage, pre-commit, ast-grep and semgrep. Use what the project has; if it lacks one of these, propose adding it (issue first) rather than working around it.
 
+## TypeScript
+
+- TSDoc on exported APIs, and complete type annotations on exported functions, classes and module boundaries. No `any`: use `unknown` and narrow it; where that isn't possible, a commented exception that says why.
+- Tooling: `strict: true` in `tsconfig.json`, and typescript-eslint with type-checked rules where the project lints. Use what the project has; if it lacks one of these, propose adding it (issue first) rather than working around it.
+
 ## GitHub Actions
 
 Names are short, expressive and the same in every repo. Required status checks match job names, so a renamed or re-parameterised job leaves a stale required check that blocks every PR; the gate job below avoids that.
