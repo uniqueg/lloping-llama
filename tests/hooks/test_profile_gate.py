@@ -133,9 +133,9 @@ def test_push_branch_remote(make_repo: Callable[..., Path], profiles_list: Path)
         origin="git@github.com:you/tool.git",
         upstream="git@github.com:upstream-org/tool.git",
     )
-    git(repo, "config", "branch.main.remote", "upstream")
+    git(repo, "config", "branch.feature.remote", "upstream")
     assert run("git push", repo, profiles_list) is not None
-    git(repo, "config", "branch.main.pushRemote", "origin")
+    git(repo, "config", "branch.feature.pushRemote", "origin")
     assert run("git push", repo, profiles_list) is None
 
 

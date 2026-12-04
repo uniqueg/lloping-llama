@@ -1,7 +1,9 @@
 """Fixtures for the profile-gate tests: git repositories and profile files.
 
 The fixtures run git locally only (``git init``, ``git remote add``, ``git
-config``); no test calls gh or the network.
+config``); no test calls gh or the network. Branch protection lookups through
+the GitHub API fail by default (``REAL_GH_READ`` is the real function, which
+tests run against a stub ``gh``), so pushes see the fallback branches.
 """
 
 from __future__ import annotations
@@ -14,8 +16,9 @@ import pytest
 
 import profile_gate as pg
 
-# The real resolver, before the fixture below replaces it
+# The real resolver and API reader, before the fixture below replaces them
 REAL_SSH_HOSTNAME = pg.ssh_hostname
+REAL_GH_READ = pg.gh_read
 # SSH host aliases the tests treat as GitHub (the fixture's stand-in for ssh -G)
 GITHUB_ALIASES = frozenset({"github-work", "github.com-work"})
 
@@ -115,6 +118,7 @@ def isolated_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     ):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(pg, "ssh_hostname", fake_ssh_hostname)
+    monkeypatch.setattr(pg, "gh_read", no_gh_read)
     REAL_SSH_HOSTNAME.cache_clear()
 
 
@@ -130,6 +134,19 @@ def fake_ssh_hostname(host: str) -> str | None:
     return "github.com" if host in GITHUB_ALIASES else host
 
 
+def no_gh_read(endpoint: str, jq: str) -> tuple[bool, str] | None:
+    """Fail every GitHub API read, as without gh.
+
+    Args:
+        endpoint: The endpoint (unused).
+        jq: The jq filter (unused).
+
+    Returns:
+        None.
+    """
+    return None
+
+
 @pytest.fixture
 def make_repo(tmp_path: Path) -> Callable[..., Path]:
     """Create git repositories with remotes.
@@ -138,14 +155,15 @@ def make_repo(tmp_path: Path) -> Callable[..., Path]:
         tmp_path: The test's directory.
 
     Returns:
-        A function that takes a directory name and remotes (name to URL) and
-        returns the repository's path.
+        A function that takes a directory name, the initial branch (default
+        ``feature``, so that bare pushes target no protected branch) and
+        remotes (name to URL) and returns the repository's path.
     """
 
-    def make(name: str = "repo", **remotes: str) -> Path:
+    def make(name: str = "repo", initial: str = "feature", **remotes: str) -> Path:
         path = tmp_path / name
         path.mkdir()
-        git(path, "init", "-q", "-b", "main")
+        git(path, "init", "-q", "-b", initial)
         for remote, url in remotes.items():
             git(path, "remote", "add", remote, url)
         return path
