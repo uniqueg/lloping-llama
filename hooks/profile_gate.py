@@ -11,7 +11,8 @@ the API, merges), works out which repository each action targets, looks the
 repository up in the overlay's ``profiles.yaml`` and answers ``deny`` or
 ``ask`` where the repository's profile doesn't allow the action. It never
 answers ``allow``: an action the profile allows is left to the other
-permission rules.
+permission rules. In every profile, it denies force pushes and pushes to the
+remote's default branch or another protected branch.
 
 Repositories outside github.com are named ``host/path`` (GitLab paths may
 have subgroups). A host that no entry names and that isn't an SSH alias of
@@ -200,6 +201,17 @@ GIT_BUILTINS = frozenset(
 PUSH_VALUE_OPTIONS = frozenset({"--repo", "--receive-pack", "--exec", "-o", "--push-option"})
 # Long options of git push that overwrite remote history
 PUSH_FORCE_OPTIONS = ("--force", "--force-with-lease", "--force-if-includes", "--mirror")
+# Push options that push every local branch
+PUSH_ALL_OPTIONS = ("--all", "--branches")
+# Branches that count as protected where the GitHub lookup fails or isn't
+# possible (GitLab and other hosts); globs as in profiles.yaml
+PROTECTED_FALLBACK = ("main", "master", "dev", "release/*")
+# Ruleset rules that keep a branch from direct pushes: a branch with one of
+# them is protected (rules such as deletion or non_fast_forward, which
+# rulesets often apply to all branches, don't count)
+PROTECTING_RULES = frozenset(
+    {"pull_request", "update", "required_status_checks", "required_deployments", "merge_queue"}
+)
 # Here-documents: <<WORD, <<-WORD, <<'WORD', <<"WORD", <<\WORD (not <<<)
 HEREDOC = re.compile(r"<<(-?)[ \t]*(?:'([^'\n]*)'|\"([^\"\n]*)\"|\\?([A-Za-z_][A-Za-z0-9_]*))")
 HEREDOC_DELIMITER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
@@ -1234,6 +1246,8 @@ def push_action(args: Sequence[str], git_opts: Sequence[str], ctx: Context) -> l
     remote: str | None = None
     positionals: list[str] = []
     force = False
+    every_branch = False
+    tags = False
     i = 0
     while i < len(args):
         arg = args[i]
@@ -1250,6 +1264,11 @@ def push_action(args: Sequence[str], git_opts: Sequence[str], ctx: Context) -> l
             # git accepts unique abbreviations of long options (--forc, --mirr)
             name = arg.partition("=")[0]
             force = force or (len(name) > 2 and any(o.startswith(name) for o in PUSH_FORCE_OPTIONS))
+            # An ambiguous abbreviation counts as all branches: stricter
+            every_branch = every_branch or (
+                len(name) > 2 and any(o.startswith(name) for o in PUSH_ALL_OPTIONS)
+            )
+            tags = tags or name == "--tags"
         elif arg.startswith("-"):
             # A cluster of short flags, e.g. -fu; -o takes the rest of the
             # cluster as its value (-ofoo, -oci.force), so only flags before it count
@@ -1268,7 +1287,168 @@ def push_action(args: Sequence[str], git_opts: Sequence[str], ctx: Context) -> l
     if repos and any("$" in a or "`" in a or BRACE_EXPANSION.search(a) for a in args):
         # A substitution or expansion may turn into -f or +refspec
         raise GateError("cannot tell what `git push` pushes: an argument isn't expanded")
-    return [Action("push", repos, "git push", force)] if repos else []
+    if not repos:
+        return []
+    if every_branch:
+        branches = local_branches(git_opts, ctx)
+        if branches is not None:
+            more = refspec_targets(positionals[1:], git_opts, ctx)
+            branches = None if more is None else branches + more
+    elif positionals[1:] or tags:
+        branches = refspec_targets(positionals[1:], git_opts, ctx)
+    else:
+        branches = default_targets(remote, git_opts, ctx)
+    return [
+        GitPush(
+            "push",
+            repos,
+            "git push",
+            force,
+            branches=None if branches is None else tuple(dict.fromkeys(branches)),
+            remote_head=remote_head(remote, git_opts, ctx),
+        )
+    ]
+
+
+@dataclass(frozen=True)
+class GitPush(Action):
+    """A ``git push``, with the branches it updates on the remote.
+
+    Attributes:
+        branches: The remote branches the push creates, updates or deletes
+            (names without ``refs/heads/``), or None if the gate can't tell.
+        remote_head: The remote's default branch as the local clone knows it
+            (``refs/remotes/<remote>/HEAD``), or None.
+    """
+
+    branches: tuple[str, ...] | None = ()
+    remote_head: str | None = None
+
+
+def refspec_targets(
+    refspecs: Sequence[str], git_opts: Sequence[str], ctx: Context
+) -> list[str] | None:
+    """Find the remote branches that refspecs update.
+
+    Args:
+        refspecs: The refspecs (``main``, ``+main``, ``HEAD:main``,
+            ``refs/heads/main``, ``:main``, ``src:dst``).
+        git_opts: Global git options of the command.
+        ctx: The command's context.
+
+    Returns:
+        The branch names (tags and other refs left out), or None if a
+        refspec's destination can't be told: a pattern (``*``), ``:`` alone
+        (matching branches) where the local branches can't be listed,
+        ``HEAD`` on a detached HEAD, a destination ``HEAD``.
+    """
+    found: list[str] = []
+    for spec in refspecs:
+        spec = spec.removeprefix("+")
+        src, colon, dst = spec.partition(":")
+        if colon and not src and not dst:
+            branches = local_branches(git_opts, ctx)
+            if branches is None:
+                return None
+            found += branches
+            continue
+        if not colon or not dst:
+            dst = src
+            if dst in ("HEAD", "@"):
+                current = current_branch(git_opts, ctx)
+                if current is None:
+                    return None
+                dst = current
+        if "*" in dst or dst in ("HEAD", "@"):
+            return None
+        if dst.startswith("refs/"):
+            if not dst.startswith("refs/heads/"):
+                continue
+            dst = dst.removeprefix("refs/heads/")
+        elif dst.startswith("heads/"):
+            # git also takes heads/<name> for a branch
+            dst = dst.removeprefix("heads/")
+        found.append(dst)
+    return found
+
+
+def default_targets(remote: str, git_opts: Sequence[str], ctx: Context) -> list[str] | None:
+    """Find the remote branches that a push without refspecs updates.
+
+    Args:
+        remote: The remote name or URL.
+        git_opts: Global git options of the command.
+        ctx: The command's context.
+
+    Returns:
+        The destinations of ``remote.<name>.push`` if set, all local
+        branches for ``push.default=matching``, none for ``nothing``, else
+        the current branch and its upstream branch; None if the HEAD is
+        detached or a stored refspec can't be read.
+    """
+    if "/" not in remote and ":" not in remote:
+        stored = run_git([*git_opts, "config", "--get-all", f"remote.{remote}.push"], ctx)
+        if stored:
+            return refspec_targets(stored.splitlines(), git_opts, ctx)
+    mode = (run_git([*git_opts, "config", "--get", "push.default"], ctx) or "").lower()
+    if mode == "nothing":
+        return []
+    if mode == "matching":
+        return local_branches(git_opts, ctx)
+    current = current_branch(git_opts, ctx)
+    if current is None:
+        return None
+    found = [current]
+    upstream = run_git([*git_opts, "config", "--get", f"branch.{current}.merge"], ctx)
+    if upstream:
+        found.append(upstream.removeprefix("refs/heads/"))
+    return found
+
+
+def current_branch(git_opts: Sequence[str], ctx: Context) -> str | None:
+    """Get the current branch.
+
+    Args:
+        git_opts: Global git options of the command.
+        ctx: The command's context.
+
+    Returns:
+        The branch name, or None on a detached HEAD or outside a repository.
+    """
+    return run_git([*git_opts, "symbolic-ref", "--short", "-q", "HEAD"], ctx) or None
+
+
+def local_branches(git_opts: Sequence[str], ctx: Context) -> list[str] | None:
+    """List the local branches, which ``--all``, ``:`` and ``matching`` push.
+
+    Args:
+        git_opts: Global git options of the command.
+        ctx: The command's context.
+
+    Returns:
+        The branch names, or None if git can't list them.
+    """
+    listed = run_git([*git_opts, "for-each-ref", "--format=%(refname:short)", "refs/heads/"], ctx)
+    return None if listed is None else listed.splitlines()
+
+
+def remote_head(remote: str, git_opts: Sequence[str], ctx: Context) -> str | None:
+    """Get a remote's default branch as the local clone records it.
+
+    Args:
+        remote: The remote name (a URL has no such record).
+        git_opts: Global git options of the command.
+        ctx: The command's context.
+
+    Returns:
+        The branch name from ``refs/remotes/<remote>/HEAD``, or None.
+    """
+    if "/" in remote or ":" in remote:
+        return None
+    head = run_git([*git_opts, "symbolic-ref", "--short", "-q", f"refs/remotes/{remote}/HEAD"], ctx)
+    if not head or not head.startswith(f"{remote}/"):
+        return None
+    return head.removeprefix(f"{remote}/")
 
 
 def config_forces(git_opts: Sequence[str]) -> bool:
@@ -3213,6 +3393,222 @@ def pr_files(repo: str, pr: str) -> list[str] | None:
     return None if len(names) >= MAX_PR_FILES else names
 
 
+def gh_read(endpoint: str, jq: str) -> tuple[bool, str] | None:
+    """Read from the GitHub API on github.com with ``gh api``.
+
+    Args:
+        endpoint: The REST endpoint, e.g. ``repos/<owner>/<repo>``.
+        jq: A jq filter for the output.
+
+    Returns:
+        Whether the call succeeded and its output (stderr if it failed), or
+        None if gh is missing, ran out of time or the time budget is spent.
+    """
+    timeout = min(GH_TIMEOUT, STARTED + GH_BUDGET - time.monotonic())
+    if timeout <= 0:
+        return None
+    try:
+        result = subprocess.run(
+            ["gh", "api", endpoint, "--jq", jq],
+            env={**os.environ, "GH_PROMPT_DISABLED": "1"},
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if result.returncode != 0:
+        return False, result.stderr
+    return True, result.stdout.strip()
+
+
+def github_name(repo: str) -> str | None:
+    """Get the ``owner/repo`` of a repository on github.com.
+
+    Args:
+        repo: The repository, as normalised by ``normalise_repo``.
+
+    Returns:
+        ``owner/repo`` for github.com (also through an SSH alias of it), or
+        None for other hosts, which the gate doesn't look up.
+    """
+    if repo.count("/") == 1:
+        return repo
+    host, _, rest = repo.partition("/")
+    if rest.count("/") == 1 and ssh_hostname(host) in GITHUB_SSH_HOSTS:
+        return rest
+    return None
+
+
+def branch_cache_file() -> Path:
+    """Find the file that caches branch protection lookups per session.
+
+    Returns:
+        The path, next to the state file of unknown repositories.
+    """
+    return state_file().with_name("profile-gate-branches.json")
+
+
+def read_branch_cache(session: str) -> dict[str, Any]:
+    """Read a session's cached branch protection lookups.
+
+    Args:
+        session: The session ID; without one, nothing is cached.
+
+    Returns:
+        Repository to ``{"default": name, "branches": {name: protected}}``.
+    """
+    if not session:
+        return {}
+    try:
+        cached = json.loads(branch_cache_file().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    entry = cached.get(session) if isinstance(cached, dict) else None
+    return entry if isinstance(entry, dict) else {}
+
+
+def write_branch_cache(session: str, repos: Mapping[str, Any]) -> None:
+    """Store a session's branch protection lookups, keeping the latest sessions.
+
+    Args:
+        session: The session ID; without one, nothing is stored.
+        repos: Repository to lookups, as ``read_branch_cache`` returns them.
+    """
+    if not session:
+        return
+    path = branch_cache_file()
+    try:
+        cached = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(cached, dict):
+            cached = {}
+    except (OSError, ValueError):
+        cached = {}
+    cached.pop(session, None)
+    cached[session] = repos
+    while len(cached) > MAX_SESSIONS:
+        cached.pop(next(iter(cached)))
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(
+            "w", dir=path.parent, delete=False, encoding="utf-8", suffix=".tmp"
+        ) as tmp:
+            json.dump(cached, tmp)
+        os.replace(tmp.name, path)
+    except OSError:
+        pass
+
+
+def github_protection(name: str, branch: str, cached: dict[str, Any]) -> bool | None:
+    """Tell whether a GitHub branch is the default branch or protected.
+
+    A branch is protected if a ruleset applies one of ``PROTECTING_RULES``
+    to it or classic branch protection covers it. Results are added to
+    ``cached``; failures aren't cached.
+
+    Args:
+        name: The repository (``owner/repo``).
+        branch: The branch name.
+        cached: The repository's cached lookups, updated in place.
+
+    Returns:
+        Whether the branch is protected, or None if a lookup failed.
+    """
+    default = cached.get("default")
+    if not isinstance(default, str):
+        found = gh_read(f"repos/{name}", ".default_branch")
+        if found is None or not found[0] or not found[1]:
+            return None
+        default = cached["default"] = found[1]
+    if branch == default:
+        return True
+    branches = cached.setdefault("branches", {})
+    if not isinstance(branches, dict):
+        branches = cached["branches"] = {}
+    known = branches.get(branch)
+    if isinstance(known, bool):
+        return known
+    quoted = urllib.parse.quote(branch, safe="/")
+    rules = gh_read(f"repos/{name}/rules/branches/{quoted}", '[.[].type] | join(",")')
+    if rules is None or not rules[0]:
+        return None
+    if PROTECTING_RULES & set(rules[1].split(",")):
+        branches[branch] = True
+        return True
+    # Classic branch protection; 404: the branch doesn't exist yet
+    classic = gh_read(f"repos/{name}/branches/{quoted}", ".protected")
+    if classic is None or (not classic[0] and "HTTP 404" not in classic[1]):
+        return None
+    branches[branch] = classic[0] and classic[1] == "true"
+    return bool(branches[branch])
+
+
+def protected_branches(action: GitPush, repo: str, session: str) -> list[str]:
+    """Find the protected branches among those a push updates.
+
+    Args:
+        action: The push, with known branches.
+        repo: The repository.
+        session: The session ID, for the cache.
+
+    Returns:
+        The protected branches: the remote's default branch (also as the
+        local clone records it), branches under rulesets or classic branch
+        protection on github.com, and ``PROTECTED_FALLBACK`` where the
+        lookup fails or the repository isn't on github.com.
+    """
+    name = github_name(repo)
+    repos: dict[str, Any] = {}
+    cached: dict[str, Any] = {}
+    if name:
+        repos = read_branch_cache(session)
+        cached = repos.setdefault(name, {})
+        if not isinstance(cached, dict):
+            cached = repos[name] = {}
+    hits = []
+    for branch in action.branches or ():
+        protected = github_protection(name, branch, cached) if name else None
+        if protected is None:
+            protected = any(glob_match(p, branch) for p in PROTECTED_FALLBACK)
+        if protected or branch == action.remote_head:
+            hits.append(branch)
+    if name:
+        write_branch_cache(session, repos)
+    return hits
+
+
+def branch_decision(action: Action, repo: str, session: str) -> Decision | None:
+    """Deny a push to a repository's default branch or a protected branch.
+
+    Args:
+        action: The action; only ``git push`` is checked.
+        repo: The repository.
+        session: The session ID, for the cache of lookups.
+
+    Returns:
+        A ``deny`` for a protected target, an ``ask`` if the gate can't tell
+        which branches the push updates, else None.
+    """
+    if not isinstance(action, GitPush):
+        return None
+    if action.branches is None:
+        return Decision(
+            "ask",
+            f"cannot tell which branches {action.what} to {repo} updates (detached HEAD, "
+            "a refspec pattern or HEAD as destination); name the branch, e.g. "
+            "`git push -u origin HEAD` on a feature branch",
+        )
+    hits = protected_branches(action, repo, session)
+    if not hits:
+        return None
+    return Decision(
+        "deny",
+        f"{action.what} to {repo} updates {', '.join(hits)}, the default branch or a "
+        "protected branch: never push to these; push a feature branch and open a PR",
+    )
+
+
 def guarded_merge(
     action: Action, repo: str, entry: RepoEntry, others: Sequence[Action] = ()
 ) -> Decision | None:
@@ -3464,8 +3860,18 @@ def evaluate(command: str, cwd: Path | None, session: str, config: Path) -> Deci
                             f"{profiles.path}, then go on",
                         )
                     )
+                branch = branch_decision(action, repo, session)
+                if branch:
+                    decisions.append(Decision(branch.verdict, PREFIX + branch.reason))
                 continue
             decision = decide(action, repo, entry, profiles, actions)
+            if decision is None or decision.verdict != "deny":
+                # Every profile: never push to the default or a protected branch
+                branch = branch_decision(action, repo, session)
+                if branch and (decision is None or branch.verdict == "deny"):
+                    decision = branch
+                elif branch and decision:
+                    decision = Decision("ask", f"{decision.reason}; {branch.reason}")
             if decision and entry.unknown_host:
                 hint = (
                     " (for glab, name the host: a full URL in --repo, or GITLAB_HOST)"

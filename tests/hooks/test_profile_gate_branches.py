@@ -1,0 +1,597 @@
+"""Tests of the profile gate's protected-branch check for ``git push``.
+
+Pushes to a repository's default branch or a protected branch are denied in
+every profile. Most tests run with the GitHub lookup failing (see conftest),
+so the fallback branches (``main``, ``master``, ``dev``, ``release/*``) and
+the clone's ``refs/remotes/<remote>/HEAD`` count as protected. The lookup
+tests put a stub ``gh`` first in ``PATH``, so no test calls the real gh or
+the network.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import stat
+import time
+from collections.abc import Callable
+from pathlib import Path
+
+import pytest
+from conftest import REAL_GH_READ, git
+
+import profile_gate as pg
+
+Result = tuple[str, str] | None
+
+PROFILES = """\
+version: 1
+unknown: ask
+repositories:
+  - match: you/*
+    profile: owner-sole
+  - match: other-org/service
+    profile: maintainer
+    owner: carol
+  - match: upstream-org/*
+    profile: contributor
+  - match: gitlab.example.com/you/*
+    profile: owner-sole
+"""
+
+STUB = """\
+#!/usr/bin/env bash
+printf '%s\\n' "$*" >>"$STUB_GH_LOG"
+case $2 in
+  */rules/branches/*) out=${STUB_GH_RULES-}; fail=${STUB_GH_RULES_FAIL-} ;;
+  */branches/*) out=${STUB_GH_CLASSIC-false}; fail=${STUB_GH_CLASSIC_FAIL-} ;;
+  *) out=${STUB_GH_DEFAULT-main}; fail=${STUB_GH_DEFAULT_FAIL-} ;;
+esac
+if [[ -n $fail ]]; then
+  echo "gh: $fail" >&2
+  exit 1
+fi
+printf '%s\\n' "$out"
+"""
+
+ORIGIN = "git@github.com:you/tool.git"
+
+
+@pytest.fixture
+def config(tmp_path: Path) -> Path:
+    """Write the profiles file of these tests.
+
+    Args:
+        tmp_path: The test's directory.
+
+    Returns:
+        The file's path.
+    """
+    path = tmp_path / "profiles.yaml"
+    path.write_text(PROFILES, encoding="utf-8")
+    return path
+
+
+@pytest.fixture
+def gh_log(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Put a stub ``gh`` first in ``PATH`` and use the real API reader.
+
+    Args:
+        tmp_path: The test's directory.
+        monkeypatch: Pytest's monkeypatch.
+
+    Returns:
+        The file the stub logs its arguments to.
+    """
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    stub = bin_dir / "gh"
+    stub.write_text(STUB, encoding="utf-8")
+    stub.chmod(stub.stat().st_mode | stat.S_IXUSR)
+    log = tmp_path / "gh.log"
+    log.touch()
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("STUB_GH_LOG", str(log))
+    monkeypatch.setattr(pg, "gh_read", REAL_GH_READ)
+    monkeypatch.setattr(pg, "STARTED", time.monotonic())
+    return log
+
+
+def run(command: str, cwd: Path, config: Path, session: str = "s1") -> Result:
+    """Run the hook on a command.
+
+    Args:
+        command: The Bash command.
+        cwd: The working directory.
+        config: The profiles file.
+        session: The session ID.
+
+    Returns:
+        The verdict and the reason, or None for no objection.
+    """
+    payload = {
+        "tool_name": "Bash",
+        "tool_input": {"command": command},
+        "cwd": str(cwd),
+        "session_id": session,
+    }
+    out = pg.main(json.dumps(payload), {pg.CONFIG_ENV: str(config)})
+    if not out:
+        return None
+    spec = json.loads(out)["hookSpecificOutput"]
+    return spec["permissionDecision"], spec["permissionDecisionReason"]
+
+
+def verdict(result: Result) -> str | None:
+    """Get the verdict of a result.
+
+    Args:
+        result: The hook's result.
+
+    Returns:
+        ``deny``, ``ask`` or None.
+    """
+    return result[0] if result else None
+
+
+def commit(repo: Path) -> None:
+    """Make an empty commit, so that branches can be made and listed.
+
+    Args:
+        repo: The repository.
+    """
+    git(
+        repo,
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@example.com",
+        "commit",
+        "-q",
+        "--allow-empty",
+        "-m",
+        "x",
+    )
+
+
+# Refspecs
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git push origin main",
+        "git push origin HEAD:main",
+        "git push origin +main",
+        "git push origin refs/heads/main",
+        "git push origin feature:refs/heads/main",
+        "git push origin feature:dev",
+        "git push origin heads/master",
+        "git push origin release/1.0",
+        "git push origin :main",
+        "git push --delete origin main",
+        "git push -d origin dev",
+        "git push -u origin feature main",
+        "git push origin main:",
+        "git push --tags origin main",
+        "git -C {repo} push origin HEAD:main",
+        "git push origin @:main",
+    ],
+)
+def test_refspecs_to_protected_branches_are_denied(
+    make_repo: Callable[..., Path], config: Path, command: str
+) -> None:
+    """Every refspec form whose destination is a protected branch is denied."""
+    repo = make_repo(origin=ORIGIN)
+    result = run(command.format(repo=repo), repo, config)
+    assert verdict(result) == "deny", command
+    assert result is not None
+    assert "never" in result[1], command
+
+
+def test_deny_names_the_branch_and_the_rule(make_repo: Callable[..., Path], config: Path) -> None:
+    """The reason names the branch and what to do instead."""
+    repo = make_repo(origin=ORIGIN)
+    assert run("git push origin HEAD:main", repo, config) == (
+        "deny",
+        "profile-gate: git push to you/tool updates main, the default branch or a protected "
+        "branch: never push to these; push a feature branch and open a PR",
+    )
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git push -u origin HEAD",
+        "git push origin HEAD",
+        "git push origin @",
+        "git push origin feature",
+        "git push origin main:feature",
+        "git push origin HEAD:refs/heads/fix-1",
+        "git push origin refs/tags/v1.0",
+        "git push origin v1.0:refs/tags/v1.0",
+        "git push --tags",
+        "git push --tags origin",
+        "git push origin release",
+        "git push origin release/1.0/x",
+        "git push origin developer",
+    ],
+)
+def test_pushes_to_other_branches_pass(
+    make_repo: Callable[..., Path], config: Path, command: str
+) -> None:
+    """Feature branches, tags and names that only look protected pass."""
+    repo = make_repo(origin=ORIGIN)
+    assert run(command, repo, config) is None, command
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git push origin 'refs/heads/*:refs/heads/*'",
+        "git push origin feature:HEAD",
+        "git push origin 'x*'",
+    ],
+)
+def test_unclear_destinations_ask(
+    make_repo: Callable[..., Path], config: Path, command: str
+) -> None:
+    """A pattern or HEAD as destination asks."""
+    repo = make_repo(origin=ORIGIN)
+    result = run(command, repo, config)
+    assert verdict(result) == "ask", command
+    assert result is not None
+    assert "cannot tell which branches" in result[1]
+
+
+# Pushes without refspecs
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git push",
+        "git push origin",
+        "git push -u origin HEAD",
+        "git push --repo origin",
+        f"git push {ORIGIN}",
+        "git -C {repo} push",
+        "cd {repo} && git push",
+    ],
+)
+def test_bare_pushes_on_the_default_branch_are_denied(
+    make_repo: Callable[..., Path], tmp_path: Path, config: Path, command: str
+) -> None:
+    """A push of the current branch is denied on a protected branch, also through -C."""
+    repo = make_repo(initial="main", origin=ORIGIN)
+    cwd = tmp_path if "{repo}" in command else repo
+    result = run(command.format(repo=repo), cwd, config)
+    assert verdict(result) == "deny", command
+
+
+def test_bare_pushes_on_a_feature_branch_pass(
+    make_repo: Callable[..., Path], tmp_path: Path, config: Path
+) -> None:
+    """The standard workflow passes: a feature branch pushed to its own name."""
+    repo = make_repo(origin=ORIGIN)
+    assert run("git push -u origin HEAD", repo, config) is None
+    assert run(f"git -C {repo} push", tmp_path, config) is None
+    git(repo, "config", "branch.feature.remote", "origin")
+    git(repo, "config", "branch.feature.merge", "refs/heads/feature")
+    assert run("git push", repo, config) is None
+
+
+def test_bare_push_to_a_protected_upstream_is_denied(
+    make_repo: Callable[..., Path], config: Path
+) -> None:
+    """A feature branch that tracks main counts main as a target."""
+    repo = make_repo(origin=ORIGIN)
+    git(repo, "config", "branch.feature.remote", "origin")
+    git(repo, "config", "branch.feature.merge", "refs/heads/main")
+    assert verdict(run("git push", repo, config)) == "deny"
+    # A refspec in the command replaces the upstream
+    assert run("git push origin feature", repo, config) is None
+
+
+def test_detached_head_asks(make_repo: Callable[..., Path], config: Path) -> None:
+    """Without a current branch, the gate can't tell the target."""
+    repo = make_repo(origin=ORIGIN)
+    commit(repo)
+    git(repo, "checkout", "-q", "--detach")
+    assert verdict(run("git push", repo, config)) == "ask"
+    assert verdict(run("git push origin HEAD", repo, config)) == "ask"
+    assert run("git push origin HEAD:refs/heads/fix-1", repo, config) is None
+
+
+def test_stored_and_command_line_push_refspecs(
+    make_repo: Callable[..., Path], config: Path
+) -> None:
+    """``remote.<name>.push`` decides a bare push's targets, from -c or the config."""
+    repo = make_repo(origin=ORIGIN)
+    assert verdict(run("git -c remote.origin.push=HEAD:main push", repo, config)) == "deny"
+    assert run("git -c remote.origin.push=HEAD:fix push", repo, config) is None
+    git(repo, "config", "remote.origin.push", "refs/heads/feature:refs/heads/dev")
+    assert verdict(run("git push", repo, config)) == "deny"
+    assert run("git push origin feature", repo, config) is None
+
+
+def test_push_default_modes(make_repo: Callable[..., Path], config: Path) -> None:
+    """``matching`` counts the local branches, ``nothing`` none."""
+    repo = make_repo(origin=ORIGIN)
+    commit(repo)
+    git(repo, "config", "push.default", "nothing")
+    assert run("git push", repo, config) is None
+    git(repo, "config", "push.default", "matching")
+    assert run("git push", repo, config) is None
+    git(repo, "branch", "main")
+    assert verdict(run("git push", repo, config)) == "deny"
+
+
+@pytest.mark.parametrize("flag", ["--all", "--branches", "--al", "--bra"])
+def test_all_branches(make_repo: Callable[..., Path], config: Path, flag: str) -> None:
+    """``--all``, ``--branches`` and ``:`` push every local branch."""
+    repo = make_repo(origin=ORIGIN)
+    commit(repo)
+    assert run(f"git push {flag} origin", repo, config) is None
+    assert run("git push origin :", repo, config) is None
+    assert verdict(run(f"git push {flag} origin dev", repo, config)) == "deny"
+    git(repo, "branch", "master")
+    assert verdict(run(f"git push {flag} origin", repo, config)) == "deny"
+    assert verdict(run("git push origin :", repo, config)) == "deny"
+
+
+def test_branches_that_cant_be_listed_ask(
+    make_repo: Callable[..., Path], config: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Without a branch list, ``--all`` and ``:`` ask."""
+    repo = make_repo(origin=ORIGIN)
+    real = pg.run_git
+
+    def no_list(args: list[str], ctx: pg.Context) -> str | None:
+        return None if "for-each-ref" in args else real(args, ctx)
+
+    monkeypatch.setattr(pg, "run_git", no_list)
+    assert verdict(run("git push --all origin", repo, config)) == "ask"
+    assert verdict(run("git push --all origin feature", repo, config)) == "ask"
+    assert verdict(run("git push origin :", repo, config)) == "ask"
+
+
+def test_remote_head_of_the_clone_counts(make_repo: Callable[..., Path], config: Path) -> None:
+    """The default branch the clone records (refs/remotes/origin/HEAD) is protected."""
+    repo = make_repo(origin=ORIGIN)
+    commit(repo)
+    git(repo, "update-ref", "refs/remotes/origin/trunk", "HEAD")
+    git(repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk")
+    assert verdict(run("git push origin HEAD:trunk", repo, config)) == "deny"
+    # A URL has no recorded HEAD
+    assert run(f"git push {ORIGIN} HEAD:trunk", repo, config) is None
+    # A HEAD that points outside the remote's refs is ignored
+    git(repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/heads/trunk")
+    assert run("git push origin HEAD:trunk", repo, config) is None
+
+
+# Profiles
+
+
+def test_every_profile_is_checked(make_repo: Callable[..., Path], config: Path) -> None:
+    """Maintainers and unknown repositories are denied too; contributors keep their reason."""
+    for name, remote in (
+        ("maintained", "git@github.com:other-org/service.git"),
+        ("unknown", "git@github.com:nobody/tool.git"),
+    ):
+        repo = make_repo(name, origin=remote)
+        # The unknown repository asks once (no profile), then passes
+        assert verdict(run("git push origin feature", repo, config, session=name)) in (None, "ask")
+        assert run("git push origin feature", repo, config, session=name) is None
+        result = run("git push origin main", repo, config, session=name)
+        assert verdict(result) == "deny", name
+        assert result is not None
+        assert "updates main" in result[1]
+    repo = make_repo("up", origin="git@github.com:upstream-org/tool.git")
+    result = run("git push origin main", repo, config)
+    assert result is not None
+    assert "contributors push to their fork only" in result[1]
+    assert "updates main" not in result[1]
+
+
+def test_profile_ask_and_branch_ask_combine(
+    make_repo: Callable[..., Path], config: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An ``ask`` of the profile and an unclear target both show."""
+
+    def asking(*args: object) -> pg.Decision:
+        return pg.Decision("ask", "profile says ask")
+
+    monkeypatch.setattr(pg, "profile_decision", asking)
+    repo = make_repo(origin=ORIGIN)
+    result = run("git push origin feature:HEAD", repo, config)
+    assert verdict(result) == "ask"
+    assert result is not None
+    assert "profile says ask; cannot tell which branches" in result[1]
+    result = run("git push origin main", repo, config)
+    assert verdict(result) == "deny"
+    assert run("git push origin feature", repo, config) == (
+        "ask",
+        "profile-gate: profile says ask",
+    )
+
+
+def test_gitlab_uses_the_fallback(tmp_path: Path, make_repo: Callable[..., Path]) -> None:
+    """GitLab remotes get the fallback branches, without gh."""
+    config = tmp_path / "profiles.yaml"
+    config.write_text(PROFILES, encoding="utf-8")
+    repo = make_repo(origin="git@gitlab.example.com:you/project.git")
+    assert verdict(run("git push origin main", repo, config)) == "deny"
+    assert verdict(run("git push origin release/2", repo, config)) == "deny"
+    assert run("git push origin develop", repo, config) is None
+
+
+# GitHub lookups
+
+
+def test_default_branch_from_github(
+    make_repo: Callable[..., Path], config: Path, gh_log: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The API's default branch counts; fallback names don't when the lookup works."""
+    monkeypatch.setenv("STUB_GH_DEFAULT", "trunk")
+    monkeypatch.setenv("STUB_GH_CLASSIC_FAIL", "HTTP 404")
+    repo = make_repo(origin=ORIGIN)
+    assert verdict(run("git push origin HEAD:trunk", repo, config)) == "deny"
+    assert run("git push origin HEAD:dev", repo, config) is None
+    calls = gh_log.read_text(encoding="utf-8").splitlines()
+    assert calls[0] == "api repos/you/tool --jq .default_branch"
+    assert calls[1].startswith("api repos/you/tool/rules/branches/dev --jq ")
+    assert calls[2] == "api repos/you/tool/branches/dev --jq .protected"
+
+
+@pytest.mark.parametrize(
+    ("rules", "classic", "expected"),
+    [
+        ("pull_request,deletion", "false", "deny"),
+        ("update", "false", "deny"),
+        ("required_status_checks", "false", "deny"),
+        ("deletion,non_fast_forward,required_signatures,creation", "false", None),
+        ("", "true", "deny"),
+        ("", "false", None),
+    ],
+)
+def test_rulesets_and_branch_protection(
+    make_repo: Callable[..., Path],
+    config: Path,
+    gh_log: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    rules: str,
+    classic: str,
+    expected: str | None,
+) -> None:
+    """A non-default branch is protected by protecting ruleset rules or classic protection."""
+    monkeypatch.setenv("STUB_GH_RULES", rules)
+    monkeypatch.setenv("STUB_GH_CLASSIC", classic)
+    repo = make_repo(origin=ORIGIN)
+    assert verdict(run("git push origin HEAD:staging", repo, config)) == expected
+
+
+@pytest.mark.parametrize(
+    ("variable", "error"),
+    [
+        ("STUB_GH_DEFAULT_FAIL", "HTTP 500"),
+        ("STUB_GH_DEFAULT", ""),
+        ("STUB_GH_RULES_FAIL", "HTTP 403"),
+        ("STUB_GH_CLASSIC_FAIL", "HTTP 502"),
+    ],
+)
+def test_lookup_failures_fall_back(
+    make_repo: Callable[..., Path],
+    config: Path,
+    gh_log: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    variable: str,
+    error: str,
+) -> None:
+    """A failed lookup protects the fallback branches only."""
+    monkeypatch.setenv("STUB_GH_DEFAULT", "trunk")
+    monkeypatch.setenv(variable, error)
+    repo = make_repo(origin=ORIGIN)
+    assert verdict(run("git push origin HEAD:release/7", repo, config)) == "deny"
+    assert run("git push origin HEAD:staging", repo, config) is None
+
+
+def test_lookups_are_cached_per_session(
+    make_repo: Callable[..., Path], config: Path, gh_log: Path, tmp_path: Path
+) -> None:
+    """A session looks a repository and branch up once; failures aren't cached."""
+    repo = make_repo(origin=ORIGIN)
+    for _ in range(2):
+        assert run("git push origin HEAD:staging", repo, config) is None
+        assert verdict(run("git push origin HEAD:main", repo, config)) == "deny"
+    assert len(gh_log.read_text(encoding="utf-8").splitlines()) == 3
+    cache = json.loads((tmp_path / "state" / "profile-gate-branches.json").read_text())
+    assert cache == {"s1": {"you/tool": {"default": "main", "branches": {"staging": False}}}}
+    assert run("git push origin HEAD:staging", repo, config, session="s2") is None
+    assert len(gh_log.read_text(encoding="utf-8").splitlines()) == 6
+    # Without a session, nothing is cached
+    assert run("git push origin HEAD:staging", repo, config, session="") is None
+    assert run("git push origin HEAD:staging", repo, config, session="") is None
+    assert len(gh_log.read_text(encoding="utf-8").splitlines()) == 12
+
+
+def test_ssh_aliases_and_other_hosts(
+    make_repo: Callable[..., Path], config: Path, gh_log: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An SSH alias of github.com is looked up; other hosts aren't."""
+    monkeypatch.setenv("STUB_GH_DEFAULT", "trunk")
+    repo = make_repo(origin="git@github-work:you/tool.git")
+    assert verdict(run("git push origin HEAD:trunk", repo, config)) == "deny"
+    assert gh_log.read_text(encoding="utf-8").startswith("api repos/you/tool ")
+    other = make_repo("other", origin="git@gitlab.example.com:you/project.git")
+    gh_log.write_text("", encoding="utf-8")
+    assert verdict(run("git push origin HEAD:main", other, config)) == "deny"
+    assert run("git push origin HEAD:trunk", other, config) is None
+    assert gh_log.read_text(encoding="utf-8") == ""
+
+
+def test_branch_names_are_quoted(
+    make_repo: Callable[..., Path], config: Path, gh_log: Path
+) -> None:
+    """Special characters in a branch name are escaped in the endpoint."""
+    repo = make_repo(origin=ORIGIN)
+    assert run("git push origin 'HEAD:fix/a#b'", repo, config) is None
+    assert "rules/branches/fix/a%23b " in gh_log.read_text(encoding="utf-8")
+
+
+def test_gh_missing_or_out_of_time(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Without gh or time left, a read gives None."""
+    monkeypatch.setattr(pg, "STARTED", time.monotonic())
+    monkeypatch.setenv("PATH", str(tmp_path / "nothing"))
+    assert REAL_GH_READ("repos/you/tool", ".default_branch") is None
+    monkeypatch.setattr(pg, "STARTED", time.monotonic() - pg.GH_BUDGET)
+    assert REAL_GH_READ("repos/you/tool", ".default_branch") is None
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        "not json",
+        "[]",
+        '{"s1": []}',
+        '{"s1": {"you/tool": []}}',
+        '{"s1": {"you/tool": {"default": "main", "branches": []}}}',
+    ],
+)
+def test_broken_cache_is_replaced(
+    make_repo: Callable[..., Path], config: Path, gh_log: Path, tmp_path: Path, content: str
+) -> None:
+    """A cache file that isn't what the gate wrote is ignored and rewritten."""
+    path = tmp_path / "state" / "profile-gate-branches.json"
+    path.parent.mkdir()
+    path.write_text(content, encoding="utf-8")
+    repo = make_repo(origin=ORIGIN)
+    assert run("git push origin HEAD:staging", repo, config) is None
+    cached = json.loads(path.read_text(encoding="utf-8"))
+    assert cached["s1"]["you/tool"]["branches"] == {"staging": False}
+
+
+def test_cache_keeps_the_latest_sessions(
+    make_repo: Callable[..., Path], config: Path, gh_log: Path, tmp_path: Path
+) -> None:
+    """Old sessions drop out of the cache."""
+    path = tmp_path / "state" / "profile-gate-branches.json"
+    path.parent.mkdir()
+    path.write_text(json.dumps({f"old{i}": {} for i in range(pg.MAX_SESSIONS)}))
+    repo = make_repo(origin=ORIGIN)
+    assert run("git push origin HEAD:staging", repo, config) is None
+    cached = json.loads(path.read_text(encoding="utf-8"))
+    assert len(cached) == pg.MAX_SESSIONS
+    assert "old0" not in cached
+    assert list(cached)[-1] == "s1"
+
+
+def test_unwritable_cache_is_skipped(
+    make_repo: Callable[..., Path], config: Path, gh_log: Path, tmp_path: Path
+) -> None:
+    """A cache that can't be written doesn't stop the check."""
+    state = tmp_path / "state"
+    state.write_text("a file, not a folder", encoding="utf-8")
+    repo = make_repo(origin=ORIGIN)
+    assert run("git push origin HEAD:staging", repo, config) is None
+    assert verdict(run("git push origin HEAD:main", repo, config)) == "deny"
