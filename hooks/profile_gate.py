@@ -1312,11 +1312,11 @@ def push_action(args: Sequence[str], git_opts: Sequence[str], ctx: Context) -> l
 
 
 @dataclass(frozen=True)
-class GitPush(Action):
-    """A ``git push``, with the branches it updates on the remote.
+class BranchUpdate(Action):
+    """An action that creates, updates or deletes branches on a remote.
 
     Attributes:
-        branches: The remote branches the push creates, updates or deletes
+        branches: The remote branches the action creates, updates or deletes
             (names without ``refs/heads/``); empty if it updates no branch
             (e.g. only tags), None if the gate can't tell.
         remote_head: The remote's default branch as the local clone knows it
@@ -1325,6 +1325,25 @@ class GitPush(Action):
 
     branches: tuple[str, ...] | None = ()
     remote_head: str | None = None
+
+
+@dataclass(frozen=True)
+class GitPush(BranchUpdate):
+    """A ``git push``, with the branches it updates on the remote."""
+
+
+@dataclass(frozen=True)
+class ApiBranchWrite(BranchUpdate):
+    """A ``gh api`` call that writes a branch: a ``git/refs`` or ``contents`` write.
+
+    Attributes:
+        default: Whether the call writes the repository's default branch,
+            whatever its name (a contents write without ``branch``).
+        unclear: Why the gate can't tell the branch, if ``branches`` is None.
+    """
+
+    default: bool = False
+    unclear: str = ""
 
 
 def refspec_targets(
@@ -2042,7 +2061,12 @@ def gh_api(args: Sequence[str], ctx: Context) -> list[Action]:
     sets_base = any(k == "base" or "$" in k or "`" in k for k in keys) or any(
         input_sets_base(i, ctx) for i in inputs
     )
-    actions = [a for e in endpoints for a in gh_rest_actions(e, method, sets_base, ctx)]
+    raw = [(f, False) for f in option_values(options, "-f", "--raw-field")]
+    typed = [(f, True) for f in option_values(options, "-F", "--field")]
+    query = positionals[0].partition("#")[0].partition("?")[2]
+    params = tuple(urllib.parse.parse_qsl(query, keep_blank_values=True))
+    body = ApiBody(tuple(raw + typed), tuple(inputs), params)
+    actions = [a for e in endpoints for a in gh_rest_actions(e, method, sets_base, ctx, body)]
     return list(dict.fromkeys(actions))
 
 
@@ -2110,7 +2134,83 @@ def read_body(path: str, ctx: Context) -> str:
         raise GateError(f"cannot read {path!r}") from None
 
 
-def gh_rest_actions(endpoint: str, method: str, sets_base: bool, ctx: Context) -> list[Action]:
+@dataclass(frozen=True)
+class ApiBody:
+    """What a ``gh api`` call sends besides its endpoint's path.
+
+    Attributes:
+        fields: The ``-f``/``--raw-field`` and ``-F``/``--field`` values
+            (``key=value``), each with whether it is typed (``-F``: gh reads
+            ``@file`` values from the file and fills in ``{branch}``).
+        inputs: The ``--input`` files; with one, gh sends it as the body and
+            the fields as query parameters.
+        query: The ``key=value`` parameters of the endpoint's query string.
+    """
+
+    fields: tuple[tuple[str, bool], ...] = ()
+    inputs: tuple[str, ...] = ()
+    query: tuple[tuple[str, str], ...] = ()
+
+
+class JsonPairs(list[tuple[str, Any]]):
+    """A JSON object as its key-value pairs, duplicate keys included."""
+
+
+@dataclass(frozen=True)
+class BranchTarget:
+    """The branches a ``gh api`` ref update or contents write targets.
+
+    Attributes:
+        branches: The branches, or None if the gate can't tell them.
+        default: Whether the call writes the default branch, whatever its
+            name (a contents write without ``branch``).
+        unclear: Why the gate can't tell the branches; set if and only if
+            ``branches`` is None.
+    """
+
+    branches: tuple[str, ...] | None
+    default: bool = False
+    unclear: str = ""
+
+    @classmethod
+    def unknown(cls, why: str) -> BranchTarget:
+        """Make a target whose branches the gate can't tell.
+
+        Args:
+            why: Why the gate can't tell them.
+
+        Returns:
+            The target.
+        """
+        return cls(None, unclear=why)
+
+
+# gh fills these in with the current branch, in the endpoint and in -F values
+BRANCH_PLACEHOLDER = re.compile(r"\{branch\}|:branch\b")
+
+
+def fill_branch(text: str, ctx: Context) -> tuple[str, str]:
+    """Fill in gh's ``{branch}`` and ``:branch`` placeholders, as gh does.
+
+    Args:
+        text: An endpoint or a typed field value.
+        ctx: The command's context.
+
+    Returns:
+        The text with the current branch filled in, and an empty string; or
+        the text and why it can't be filled in (a detached HEAD).
+    """
+    if not BRANCH_PLACEHOLDER.search(text):
+        return text, ""
+    current = current_branch([], ctx)
+    if current is None:
+        return text, "{branch} on a detached HEAD"
+    return BRANCH_PLACEHOLDER.sub(lambda _: current, text), ""
+
+
+def gh_rest_actions(
+    endpoint: str, method: str, sets_base: bool, ctx: Context, body: ApiBody
+) -> list[Action]:
     """Turn one reading of a ``gh api`` REST endpoint into actions.
 
     Args:
@@ -2118,6 +2218,8 @@ def gh_rest_actions(endpoint: str, method: str, sets_base: bool, ctx: Context) -
         method: The HTTP method, upper case.
         sets_base: Whether the call's fields or body may set a PR's base.
         ctx: The command's context.
+        body: The call's fields, ``--input`` files and query parameters, for
+            the branch that a ref update or contents write targets.
 
     Returns:
         The gated actions: ref changes and merges.
@@ -2150,7 +2252,222 @@ def gh_rest_actions(endpoint: str, method: str, sets_base: bool, ctx: Context) -
         return [PullMerge(kind, repos, what, pr=pull[1] if pull else None)]
     if base_change:
         return [PullEdit(kind, repos, what)]
-    return [Action(kind, repos, what)]
+    target = api_branch_target(rest, method, body, ctx)
+    if target is None or not repos:
+        return [Action(kind, repos, what)]
+    return [
+        ApiBranchWrite(
+            kind,
+            (repo,),
+            what,
+            branches=target.branches,
+            remote_head=clone_head(repo, ctx),
+            default=target.default,
+            unclear=target.unclear,
+        )
+        for repo in repos
+    ]
+
+
+def api_branch_target(rest: str, method: str, body: ApiBody, ctx: Context) -> BranchTarget | None:
+    """Find the branches that a ``gh api`` ref update or contents write targets.
+
+    ``ref`` and ``branch`` parameters in the endpoint's query string count
+    too, in case GitHub reads them, but never stand in for a missing body key.
+
+    Args:
+        rest: The endpoint below ``repos/<owner>/<repo>/``.
+        method: The HTTP method, upper case.
+        body: The call's fields, ``--input`` files and query parameters.
+        ctx: The command's context.
+
+    Returns:
+        None for other routes, else the target.
+    """
+    query, unclear = query_branches(body, ctx)
+    if unclear:
+        return BranchTarget.unknown(unclear)
+    refs = re.match(r"^git/refs(?:/(.+))?$", rest, re.IGNORECASE)
+    if refs and refs[1] is None:
+        if method != "POST":
+            return BranchTarget.unknown("no ref in the endpoint")
+        values, _, unclear = body_values("ref", body, ctx)
+        if not unclear and not values:
+            unclear = "no ref field"
+        if unclear:
+            return BranchTarget.unknown(unclear)
+        found = [b for v in values for b in ref_branches(v)]
+        return BranchTarget(tuple(dict.fromkeys(found + query)))
+    if refs:
+        path, unclear = fill_branch(refs[1], ctx)
+        if unclear:
+            return BranchTarget.unknown(unclear)
+        return BranchTarget(tuple(dict.fromkeys(ref_branches(path) + query)))
+    if not re.match(r"^contents/", rest, re.IGNORECASE):
+        return None
+    values, missing, unclear = body_values("branch", body, ctx)
+    if unclear:
+        return BranchTarget.unknown(unclear)
+    # GitHub may read a full ref (refs/heads/main) in the branch field
+    found = [b for v in values for b in branch_names(v)]
+    return BranchTarget(tuple(dict.fromkeys(found + query)), default=missing)
+
+
+def query_branches(body: ApiBody, ctx: Context) -> tuple[list[str], str]:
+    """Read the branches named by ``ref`` and ``branch`` query parameters.
+
+    Args:
+        body: The call's fields, ``--input`` files and query parameters.
+        ctx: The command's context.
+
+    Returns:
+        The branches and an empty string, or none and why the gate can't
+        tell them (``{branch}`` on a detached HEAD).
+    """
+    found: list[str] = []
+    for key, value in body.query:
+        if key not in ("ref", "branch"):
+            continue
+        value, unclear = fill_branch(value, ctx)
+        if unclear:
+            return [], unclear
+        found += branch_names(value)
+    return found, ""
+
+
+def branch_names(value: str) -> list[str]:
+    """List the branches a ``branch`` value may name.
+
+    Args:
+        value: The value, a branch name or a full ref.
+
+    Returns:
+        The value itself and, for ``refs/heads/<b>`` or ``heads/<b>``, the
+        branch ``<b>``.
+    """
+    rest = value.removeprefix("refs/")
+    if rest.lower().startswith("heads/"):
+        return [value, rest[len("heads/") :]]
+    return [value]
+
+
+def ref_branches(ref: str) -> list[str]:
+    """Get the branch a ref names, as the git/refs API reads it.
+
+    Args:
+        ref: A ref, e.g. ``refs/heads/main`` (a ``ref`` field) or
+            ``heads/main`` (the endpoint after ``git/refs/``).
+
+    Returns:
+        The branch for ``heads/...``; none for tags and other ``refs/...``
+        namespaces; else the ref itself, which GitHub rejects, but which the
+        gate checks as a branch to be on the safe side.
+    """
+    rest = ref.removeprefix("refs/")
+    if rest.lower().startswith("heads/"):
+        return [rest[len("heads/") :]]
+    if rest != ref or rest.lower().startswith("tags/"):
+        return []
+    return [rest]
+
+
+def body_values(key: str, body: ApiBody, ctx: Context) -> tuple[list[str], bool, str]:
+    """Collect the values a ``gh api`` call sends for a top-level body key.
+
+    Fields count, and so does every ``--input`` file (with one, gh sends the
+    fields as query parameters, which the gate checks too).
+
+    Args:
+        key: The key, e.g. ``branch``.
+        body: The call's fields and ``--input`` files.
+        ctx: The command's context.
+
+    Returns:
+        The values; whether the body that gh sends lacks the key (the fields
+        without ``--input``, else an ``--input`` file); and why the values
+        can't be told (a field name or value that isn't expanded, an
+        ``--input`` file that can't be read or isn't a JSON object, a value
+        that isn't a string), or an empty string.
+    """
+    values: list[str] = []
+    for item, typed in body.fields:
+        name, _, value = item.partition("=")
+        if "$" in name or "`" in name:
+            return [], False, f"field {item!r} isn't expanded"
+        if name != key:
+            continue
+        value, unclear = field_value(value, typed, ctx)
+        if unclear:
+            return [], False, unclear
+        values.append(value)
+    missing = not values and not body.inputs
+    for path in body.inputs:
+        try:
+            data = json.loads(read_body(path, ctx), object_pairs_hook=JsonPairs)
+        except GateError as error:
+            return [], False, str(error)
+        except ValueError:
+            return [], False, f"{path!r} isn't JSON"
+        if not isinstance(data, JsonPairs):
+            return [], False, f"{path!r} isn't a JSON object"
+        found = [v for k, v in data if k == key]
+        if not all(isinstance(v, str) and v for v in found):
+            return [], False, f"{key} in {path!r} isn't a branch name"
+        missing = missing or not found
+        values += found
+    return values, missing, ""
+
+
+def field_value(value: str, typed: bool, ctx: Context) -> tuple[str, str]:
+    """Read a field's value as gh sends it.
+
+    Args:
+        value: The value after ``key=``.
+        typed: Whether the field is typed (``-F``/``--field``): gh reads
+            ``@file`` from the file, fills in ``{branch}`` and ``:branch``
+            and sends ``true``, ``false``, ``null`` and integers as JSON
+            values.
+        ctx: The command's context.
+
+    Returns:
+        The value and an empty string, or an empty value and why the gate
+        can't tell it (not expanded, an unreadable file, a JSON value that
+        isn't a string, ``{branch}`` on a detached HEAD).
+    """
+    # An empty value is what the tokenizer leaves of `...`
+    if not value or "$" in value or "`" in value:
+        return "", f"{value!r} isn't expanded"
+    if not typed:
+        return value, ""
+    if value.startswith("@"):
+        try:
+            return read_body(value[1:], ctx).strip(), ""
+        except GateError as error:
+            return "", str(error)
+    if value in ("true", "false", "null") or re.fullmatch(r"-?\d+", value):
+        return "", f"{value} isn't a branch name"
+    value, unclear = fill_branch(value, ctx)
+    return ("", unclear) if unclear else (value, "")
+
+
+def clone_head(repo: str, ctx: Context) -> str | None:
+    """Get a repository's default branch as the local clone records it.
+
+    Args:
+        repo: The repository.
+        ctx: The command's context.
+
+    Returns:
+        The branch from ``refs/remotes/<remote>/HEAD`` of the first remote
+        whose URL names the repository, or None.
+    """
+    for remote in (run_git(["remote"], ctx) or "").split():
+        url = run_git(["remote", "get-url", remote], ctx)
+        if url and repo_from_url(url) == repo:
+            head = remote_head(remote, [], ctx)
+            if head:
+                return head
+    return None
 
 
 def graphql_actions(fields: Sequence[str], ctx: Context) -> list[Action]:
@@ -3660,11 +3977,11 @@ def github_protection(name: str, branch: str, cached: dict[str, Any]) -> bool | 
     return bool(branches[branch])
 
 
-def protected_branches(action: GitPush, repo: str, session: str) -> list[str]:
-    """Find the protected branches among those a push updates.
+def protected_branches(action: BranchUpdate, repo: str, session: str) -> list[str]:
+    """Find the protected branches among those a push or API write updates.
 
     Args:
-        action: The push, with known branches.
+        action: The push or API write, with known branches.
         repo: The repository.
         session: The session ID, for the cache.
 
@@ -3701,16 +4018,24 @@ def branch_decision(action: Action, repo: str, session: str) -> Decision | None:
     """Deny a push to a repository's default branch or a protected branch.
 
     Args:
-        action: The action; only ``git push`` is checked.
+        action: The action; ``git push`` and ``gh api`` ref updates and
+            contents writes are checked.
         repo: The repository.
         session: The session ID, for the cache of lookups.
 
     Returns:
         A ``deny`` for a protected target, an ``ask`` if the gate can't tell
-        which branches the push updates, else None.
+        which branches the action updates, else None.
     """
-    if not isinstance(action, GitPush):
+    if not isinstance(action, BranchUpdate):
         return None
+    if action.branches is None and isinstance(action, ApiBranchWrite):
+        return Decision(
+            "ask",
+            f"cannot tell which branch {action.what} in {repo} writes ({action.unclear}); "
+            "name it in a field (-f ref=refs/heads/<branch>, -f branch=<branch>) or in a "
+            "JSON --input file",
+        )
     if action.branches is None:
         return Decision(
             "ask",
@@ -3719,6 +4044,8 @@ def branch_decision(action: Action, repo: str, session: str) -> Decision | None:
             "`git push -u origin HEAD` on a feature branch",
         )
     hits = protected_branches(action, repo, session)
+    if isinstance(action, ApiBranchWrite) and action.default:
+        hits.insert(0, "the default branch (no branch given)")
     if not hits:
         return None
     return Decision(

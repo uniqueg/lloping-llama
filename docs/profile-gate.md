@@ -71,7 +71,8 @@ Everything else passes: other `git`, `gh` and `glab` commands, reads through `gh
 `glab api`, and commands without `git`, `gh` or `glab`. A `gh api` or `glab api` call with a word
 the gate can't expand (an unknown variable, a command substitution) asks, reads included, because
 the word may turn into a flag, method or endpoint; values of fields (`-f`, `-F`), headers, `--jq`,
-`--template` and `--input` don't count (for `glab`, see [GitLab](#gitlab)). GraphQL calls
+`--template` and `--input` don't count (for `glab`, see [GitLab](#gitlab)), except the `ref` and
+`branch` fields and bodies of branch writes (see [API writes](#api-writes)). GraphQL calls
 (`gh api graphql`) that run a merging or ref-changing mutation (e.g. `mergePullRequest`,
 `enqueuePullRequest`, `createRef`, `createLinkedBranch`, `updatePullRequestBranch`), in a `query`
 field or an `--input` file, always ask, because they name their target by node ID. A JSON body is
@@ -128,12 +129,12 @@ protected branch (any)     deny: never push there       -
 unknown repository         ask once per session: record its profile in profiles.yaml
 ```
 
-`-` means no objection; a force push and a `git push` to the default branch or another protected
-branch are denied in every profile (see [Force pushes](#force-pushes) and
-[Protected branches](#protected-branches)). Where a
-command holds several gated actions, the strictest verdict counts (`deny` over `ask`), with the
-reasons of all actions that led to it. `unknown: deny` in `profiles.yaml` denies gated actions on
-unknown repositories instead of asking.
+`-` means no objection; a force push, and a `git push` or `gh api` ref update or contents write to
+the default branch or another protected branch, are denied in every profile (see
+[Force pushes](#force-pushes) and [Protected branches](#protected-branches)). Where a command holds
+several gated actions, the strictest verdict counts (`deny` over `ask`), with the reasons of all
+actions that led to it. `unknown: deny` in `profiles.yaml` denies gated actions on unknown
+repositories instead of asking.
 
 ### Allowing an action
 
@@ -187,12 +188,12 @@ change before it merges, when the same command also pushes or changes a PR's bas
 at 3000 listed names (GitHub lists no more files; old names of renamed files count too).
 
 The prompt goes to whoever runs the session; answer it only as the person `who` names. Guarded
-paths gate merges only. A `git push` to the default branch is denied anyway (see
-[Protected branches](#protected-branches)), but other ways to change it (`gh api` ref updates)
-aren't, so still protect that branch with a ruleset. Changes from another session between the file
-list and the merge, and base changes through GraphQL (`updatePullRequest`), aren't seen; pass
-`--match-head-commit <sha>` to `gh pr merge` to pin the merge to the commit you checked, and merge
-in a command of its own.
+paths gate merges only. A `git push`, `gh api` ref update or contents write to the default branch
+is denied anyway (see [Protected branches](#protected-branches)), but other ways to change it
+(`glab`, a script) aren't, so still protect that branch with a ruleset. Changes from another
+session between the file list and the merge, and base changes through GraphQL
+(`updatePullRequest`), aren't seen; pass `--match-head-commit <sha>` to `gh pr merge` to pin the
+merge to the commit you checked, and merge in a command of its own.
 
 ### Unknown repositories
 
@@ -397,10 +398,11 @@ settings, which match only the command forms they spell out.
 
 ## Protected branches
 
-A `git push` that creates, updates or deletes the remote's default branch or another protected
-branch is denied in every profile, `owner-sole` included ("never push to these; push a feature
-branch and open a PR"). It backs up rulesets, which a repository may lack or which an admin may
-bypass. The standard workflow, `git push -u origin HEAD` on a feature branch, passes.
+A `git push` or `gh api` write (see [API writes](#api-writes)) that creates, updates or deletes
+the remote's default branch or another protected branch is denied in every profile, `owner-sole`
+included ("never push to these; push a feature branch and open a PR"). It backs up rulesets, which
+a repository may lack or which an admin may bypass. The standard workflow, `git push -u origin
+HEAD` on a feature branch, passes.
 
 The gate works out the remote branches a push updates:
 
@@ -448,11 +450,57 @@ There is no opt-out: the kit's rules never push to these branches, whatever the 
 The lookups of a session are cached in `profile-gate-branches.json` next to
 `profile-gate-asked.json` (see [Unknown repositories](#unknown-repositories)) for the rest of the
 session and aren't refreshed, so a protection added during a session counts only in the next one;
-failed lookups aren't cached. The gate doesn't see other ways to change a branch, such as `gh api` ref updates,
-`glab` commands or a push from a script; rely on rulesets and protected branches for these.
+failed lookups aren't cached. The gate doesn't see other ways to change a branch, such as `glab`
+commands or a push from a script; rely on rulesets and protected branches for these.
 
 Changed in 0.7.0: before, pushes to the default branch and to protected branches passed in every
 profile except `contributor`, and were left to rulesets.
+
+### API writes
+
+The same check applies to `gh api` calls that write a branch, with the same lookups, fallback list
+and cache:
+
+```text
+Call                                         Branches
+-------------------------------------------  ----------------------------------------------------
+PATCH, DELETE repos/<o>/<r>/git/refs/<ref>   the ref in the endpoint: heads/<branch> is the
+                                             branch; tags/... and other refs are none
+POST repos/<o>/<r>/git/refs                  the ref field (-f ref=refs/heads/<branch>) or the
+                                             ref key of the --input body: refs/heads/<branch>
+                                             is the branch; refs/tags/... and other refs/...
+                                             are none
+PUT, DELETE repos/<o>/<r>/contents/<path>    the branch field (-f branch=<branch>) or the branch
+                                             key of the --input body; without one, the call
+                                             writes the default branch, which is always denied
+```
+
+Methods count in every spelling the gate reads elsewhere (`-X PATCH`, `-XPATCH`, `--method
+PATCH`, `--method=patch`; a call with fields or `--input` and no method is a `POST`), and so do
+`-f`, `--raw-field`, `-F` and `--field`. For `-F`, gh reads `@<file>` values from the file (the
+gate does too, without surrounding whitespace) and fills in `{branch}` and its older spelling
+`:branch` (a whole word: `:branches` isn't it) with the current branch, as in the endpoint. With
+`--input`, gh sends the file as the body and the fields as query parameters: the gate checks both,
+and a body without the key counts as missing it. `ref` and `branch` parameters in the endpoint's
+own query string (`contents/<path>?branch=main`) are checked too, but never stand in for a missing
+body key: a contents write with `?branch=feat` and no `branch` field still writes the default
+branch. Several values (a field given twice, a duplicate JSON key) are all checked. A `branch`
+value given as a full ref (`refs/heads/main`, `heads/main`) counts as that branch. A ref that names
+neither `heads/` nor another `refs/` namespace (`ref=main`, which GitHub rejects) is checked as a
+branch. `{owner}/{repo}`
+resolve as for other calls; the clone's `refs/remotes/<remote>/HEAD` counts for the remote whose URL
+names the repository.
+
+Where the gate can't tell the branch, it asks, as for unclear push targets: an `--input` file it
+can't read (missing, stdin, not a regular file, larger than 1 MB, not UTF-8), that isn't a JSON
+object or whose `ref` or `branch` isn't a non-empty string; a field name or value that isn't
+expanded (`-f branch="$B"`, `` -f branch=`...` ``, `-f "$K=main"`); an empty value; a typed `-F`
+value gh sends as JSON `true`, `false`, `null` or a number; `-F branch=@<file>` that can't be read;
+`{branch}` on a detached HEAD; a `POST git/refs` without a ref, and `PATCH` or `DELETE` on
+`git/refs` without one in the endpoint. Calls to `repositories/<id>/...` routes ask as before.
+
+Changed in 0.7.1: before, `gh api` ref updates (`git/refs`) and contents writes passed in every
+profile except `contributor`, also to the default branch and to protected branches.
 
 ## Limits
 

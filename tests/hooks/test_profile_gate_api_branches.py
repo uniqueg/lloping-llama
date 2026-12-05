@@ -1,0 +1,354 @@
+"""Tests of the profile gate's protected-branch check for ``gh api`` writes.
+
+Ref updates (``git/refs``) and contents writes (``contents/<path>``) to a
+repository's default branch or a protected branch are denied in every
+profile, as ``git push`` is. Most tests run with the GitHub lookup failing
+(see conftest), so the fallback branches (``main``, ``master``, ``dev``,
+``release/*``) count as protected; the lookup tests replace ``gh_read`` with
+a fake, so no test calls gh or the network.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from pathlib import Path
+
+import pytest
+from conftest import git
+from test_profile_gate_branches import PROFILES, commit, run, verdict
+
+import profile_gate as pg
+
+REFS = "repos/you/tool/git/refs"
+CONTENTS = "repos/you/tool/contents/README.md"
+ORIGIN = "git@github.com:you/tool.git"
+
+
+@pytest.fixture
+def config(tmp_path: Path) -> Path:
+    """Write the profiles file of these tests.
+
+    Args:
+        tmp_path: The test's directory.
+
+    Returns:
+        The file's path.
+    """
+    path = tmp_path / "profiles.yaml"
+    path.write_text(PROFILES, encoding="utf-8")
+    return path
+
+
+def write(directory: Path, name: str, text: str) -> None:
+    """Write a body file for ``--input``.
+
+    Args:
+        directory: The working directory of the command.
+        name: The file name.
+        text: The file's content.
+    """
+    (directory / name).write_text(text, encoding="utf-8")
+
+
+# git/refs
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        f"-X PATCH {REFS}/heads/main -f sha=abc",
+        f"-XPATCH {REFS}/heads/main -f sha=abc",
+        f"--method PATCH {REFS}/heads/dev -F sha=abc -F force=true",
+        f"--method=patch {REFS}/heads/release/1.0 --raw-field sha=abc",
+        f"-X PATCH /{REFS}/heads/main/ -f sha=abc",
+        f"-X PATCH {REFS}/heads/ma%69n -f sha=abc",
+        f"-X PATCH {REFS}/HEADS/master -f sha=abc",
+        f"-X PATCH {REFS}/heads/main --input sha.json",
+        f"-X DELETE {REFS}/heads/main",
+        f"-X DELETE https://api.github.com/{REFS}/heads/dev",
+        f"{REFS} -f ref=refs/heads/main -f sha=abc",
+        f"-X POST {REFS} --raw-field ref=refs/heads/master --raw-field sha=abc",
+        f"{REFS} --field ref=refs/heads/main -F sha=abc",
+        f"{REFS} -f ref=refs/heads/feat -f ref=refs/heads/main -f sha=abc",
+        f"{REFS} -f ref=heads/main -f sha=abc",
+        f"{REFS} -f ref=main -f sha=abc",
+        f"{REFS} --input ref-main.json",
+        f"{REFS} -f ref=refs/heads/feat --input ref-main.json",
+        f"{REFS} -F ref=@ref.txt -f sha=abc",
+    ],
+)
+def test_ref_updates_of_protected_branches_are_denied(
+    tmp_path: Path, config: Path, args: str
+) -> None:
+    """Creating, moving or deleting a protected branch through git/refs is denied."""
+    write(tmp_path, "sha.json", '{"sha": "abc"}')
+    write(tmp_path, "ref-main.json", '{"ref": "refs/heads/main", "sha": "abc"}')
+    write(tmp_path, "ref.txt", "refs/heads/main\n")
+    result = run(f"gh api {args}", tmp_path, config)
+    assert verdict(result) == "deny", args
+    assert result is not None
+    assert "never" in result[1], args
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        f"-X PATCH {REFS}/heads/feat -f sha=abc",
+        f"-X PATCH {REFS}/heads/feat --input sha.json",
+        f"-X DELETE {REFS}/heads/feat",
+        f"-X DELETE {REFS}/tags/v1",
+        f"{REFS} -f ref=refs/heads/feat -f sha=abc",
+        f"{REFS} -f ref=refs/tags/main -f sha=abc",
+        f"{REFS} -f ref=refs/notes/main -f sha=abc",
+        f"{REFS} --input ref-feat.json",
+        f"{REFS}/heads/main",
+        f"-X GET {REFS}/heads/main",
+    ],
+)
+def test_ref_updates_of_other_branches_pass(tmp_path: Path, config: Path, args: str) -> None:
+    """Feature branches, tags, other refs and reads pass."""
+    write(tmp_path, "sha.json", '{"sha": "abc"}')
+    write(tmp_path, "ref-feat.json", '{"ref": "refs/heads/feat", "sha": "abc"}')
+    assert run(f"gh api {args}", tmp_path, config) is None, args
+
+
+def test_deny_names_the_branch(tmp_path: Path, config: Path) -> None:
+    """The reason names the call, the branch and what to do instead."""
+    assert run(f"gh api -X DELETE {REFS}/heads/main", tmp_path, config) == (
+        "deny",
+        f"profile-gate: gh api DELETE {REFS}/heads/main to you/tool updates main, the default "
+        "branch or a protected branch: never push to these; push a feature branch and open a PR",
+    )
+
+
+# contents
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        f"-X PUT {CONTENTS} -f message=x -f content=eA==",
+        f"--method PUT {CONTENTS} -f message=x -f content=eA== -f branch=main",
+        f"-XPUT {CONTENTS} -F branch=dev -f message=x",
+        f"-X PUT {CONTENTS} --raw-field branch=release/2 -f message=x",
+        f"-X PUT {CONTENTS} --field branch=master -f message=x",
+        f"-X PUT {CONTENTS} -f branch=feat -f branch=main -f message=x",
+        f"-X DELETE {CONTENTS} -f message=x -f sha=abc",
+        f"-X DELETE {CONTENTS} -f message=x -f sha=abc -f branch=main",
+        f"-X PUT {CONTENTS} --input put.json",
+        f"-X PUT {CONTENTS} --input put-main.json",
+        f"-X PUT {CONTENTS} --input put-twice.json",
+        f"-X DELETE {CONTENTS} --input put.json",
+        # With --input, gh sends the fields as query parameters: the body counts
+        f"-X PUT {CONTENTS} -f branch=feat --input put.json",
+        f"-X PUT {CONTENTS} -F branch=@branch.txt -f message=x",
+        "-X PUT repos/you/tool/contents/docs/a/b.md -f message=x",
+    ],
+)
+def test_contents_writes_to_protected_branches_are_denied(
+    tmp_path: Path, config: Path, args: str
+) -> None:
+    """Contents writes without a branch (the default branch) or to a protected one are denied."""
+    write(tmp_path, "put.json", '{"message": "x", "content": "eA=="}')
+    write(tmp_path, "put-main.json", '{"message": "x", "branch": "main"}')
+    write(tmp_path, "put-twice.json", '{"branch": "feat", "branch": "main"}')
+    write(tmp_path, "branch.txt", "main\n")
+    result = run(f"gh api {args}", tmp_path, config)
+    assert verdict(result) == "deny", args
+
+
+def test_contents_without_branch_names_the_default_branch(tmp_path: Path, config: Path) -> None:
+    """A contents write without a branch says it writes to the default branch."""
+    result = run(f"gh api -X PUT {CONTENTS} -f message=x", tmp_path, config)
+    assert result is not None
+    assert "updates the default branch (no branch given)" in result[1]
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        f"-X PUT {CONTENTS} -f branch=feat -f message=x -f content=eA==",
+        f"-X DELETE {CONTENTS} -F branch=feat -f message=x -f sha=abc",
+        f"-X PUT {CONTENTS} --input put-feat.json",
+        f"-X PUT {CONTENTS} -F branch=@branch.txt -f message=x",
+        f"{CONTENTS}",
+        f"{CONTENTS} -X GET -f ref=main",
+    ],
+)
+def test_contents_writes_to_other_branches_pass(tmp_path: Path, config: Path, args: str) -> None:
+    """Contents writes to feature branches and reads pass."""
+    write(tmp_path, "put-feat.json", '{"message": "x", "branch": "feat"}')
+    write(tmp_path, "branch.txt", "feat\n")
+    assert run(f"gh api {args}", tmp_path, config) is None, args
+
+
+# Targets the gate can't read
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        f"-X PUT {CONTENTS} --input missing.json",
+        f"-X PUT {CONTENTS} --input -",
+        f"-X PUT {CONTENTS} --input list.json",
+        f"-X PUT {CONTENTS} --input broken.json",
+        f"-X PUT {CONTENTS} --input null-branch.json",
+        f'-X PUT {CONTENTS} -f branch="$B" -f message=x',
+        f"-X PUT {CONTENTS} -f branch= -f message=x",
+        f'-X PUT {CONTENTS} -f "$K=main" -f message=x',
+        f"-X PUT {CONTENTS} -F branch=@missing.txt",
+        f"-X PUT {CONTENTS} -F branch=null",
+        f"-X PUT {CONTENTS} -F branch=true",
+        f"-X PUT {CONTENTS} -F branch=12",
+        f"{REFS} -f sha=abc",
+        f'{REFS} -f ref="$REF" -f sha=abc',
+        f"{REFS} --input missing.json",
+        f"{REFS} --input null-branch.json",
+        f"-X PATCH {REFS} -f sha=abc",
+        f"-X DELETE {REFS}",
+    ],
+)
+def test_unreadable_targets_ask(tmp_path: Path, config: Path, args: str) -> None:
+    """A branch the gate can't read asks, like an unclear git push target."""
+    write(tmp_path, "list.json", "[1]")
+    write(tmp_path, "broken.json", "{")
+    write(tmp_path, "null-branch.json", '{"branch": null, "ref": 1}')
+    result = run(f"gh api {args}", tmp_path, config)
+    assert verdict(result) == "ask", args
+    assert result is not None
+    assert "cannot tell which branch" in result[1], args
+
+
+def test_contributors_keep_their_reason(tmp_path: Path, config: Path) -> None:
+    """In a contributor repository the profile's deny comes first."""
+    result = run("gh api -X DELETE repos/upstream-org/tool/git/refs/heads/main", tmp_path, config)
+    assert result is not None
+    assert result[0] == "deny"
+    assert "contributors push to their fork only" in result[1]
+
+
+# Placeholders and the clone
+
+
+def test_placeholders(make_repo: Callable[..., Path], config: Path) -> None:
+    """{owner}/{repo} resolve to the clone's repository, {branch} to its branch."""
+    repo = make_repo(origin=ORIGIN)
+    commit(repo)
+    endpoint = "repos/{owner}/{repo}/git/refs/heads"
+    assert verdict(run(f"gh api -X PATCH {endpoint}/main -f sha=a", repo, config)) == "deny"
+    assert run(f"gh api -X PATCH {endpoint}/{{branch}} -f sha=a", repo, config) is None
+    contents = "repos/{owner}/{repo}/contents/a"
+    assert run(f"gh api -X PUT {contents} -F branch={{branch}}", repo, config) is None
+    # -f sends {branch} as it is
+    result = run(f"gh api -X PUT {contents} -f branch={{branch}}", repo, config)
+    assert verdict(result) is None
+    git(repo, "checkout", "-q", "-b", "main")
+    assert verdict(run(f"gh api -X PATCH {endpoint}/{{branch}} -f sha=a", repo, config)) == "deny"
+    assert verdict(run(f"gh api -X PUT {contents} -F branch={{branch}}", repo, config)) == "deny"
+    git(repo, "checkout", "-q", "--detach")
+    result = run(f"gh api -X PATCH {endpoint}/{{branch}} -f sha=a", repo, config)
+    assert verdict(result) == "ask"
+    result = run(f"gh api -X PUT {contents} -F branch={{branch}}", repo, config)
+    assert verdict(result) == "ask"
+
+
+def test_remote_head_of_the_clone_counts(make_repo: Callable[..., Path], config: Path) -> None:
+    """The default branch the clone records for the repository's remote is protected."""
+    repo = make_repo(fork="git@github.com:me/tool.git", origin=ORIGIN)
+    commit(repo)
+    git(repo, "update-ref", "refs/remotes/origin/trunk", "HEAD")
+    git(repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk")
+    assert verdict(run(f"gh api -X DELETE {REFS}/heads/trunk", repo, config)) == "deny"
+    # Another repository's call doesn't see this clone's HEAD
+    other = "repos/you/other/git/refs/heads/trunk"
+    assert run(f"gh api -X DELETE {other}", repo, config) is None
+
+
+# GitHub lookups
+
+
+def test_github_lookup_counts(
+    tmp_path: Path, config: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The API's default branch and protection count, as for git push."""
+
+    def gh_read(endpoint: str, jq: str) -> tuple[bool, str]:
+        if endpoint == "repos/you/tool":
+            return True, "trunk"
+        if endpoint.endswith("/rules/branches/stable"):
+            return True, "pull_request"
+        if "/rules/branches/" in endpoint:
+            return True, ""
+        return True, "false"
+
+    monkeypatch.setattr(pg, "gh_read", gh_read)
+    assert verdict(run(f"gh api -X DELETE {REFS}/heads/trunk", tmp_path, config)) == "deny"
+    command = f"gh api {REFS} -f ref=refs/heads/stable -f sha=a"
+    assert verdict(run(command, tmp_path, config)) == "deny"
+    # The lookup works, so the fallback names don't count
+    assert run(f"gh api -X PUT {CONTENTS} -f branch=main", tmp_path, config) is None
+
+
+def test_by_id_routes_ask(tmp_path: Path, config: Path) -> None:
+    """repositories/<id>/... names no repository: it asks, as before."""
+    result = run("gh api -X DELETE repositories/1/git/refs/heads/feat", tmp_path, config)
+    assert verdict(result) == "ask"
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        f"-X PATCH {REFS}/heads/:branch -f sha=a",
+        "-X PATCH repos/:owner/:repo/git/refs/heads/:branch -f sha=a",
+        f"{REFS} -F ref=refs/heads/:branch -f sha=a",
+        f"-X PUT {CONTENTS} -F branch=:branch -f message=m",
+    ],
+)
+def test_legacy_branch_placeholder(make_repo: Callable[..., Path], config: Path, args: str) -> None:
+    """Gh fills in :branch like {branch}, in the endpoint and in -F values."""
+    repo = make_repo(origin=ORIGIN, initial="main")
+    commit(repo)
+    assert verdict(run(f"gh api {args}", repo, config)) == "deny", args
+    git(repo, "checkout", "-q", "-b", "feat")
+    assert run(f"gh api {args}", repo, config) is None, args
+
+
+def test_legacy_placeholder_is_a_whole_word(make_repo: Callable[..., Path], config: Path) -> None:
+    """:branches isn't the placeholder :branch."""
+    repo = make_repo(origin=ORIGIN, initial="main")
+    commit(repo)
+    assert run(f"gh api -X PATCH {REFS}/heads/:branches -f sha=a", repo, config) is None
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        f"-X PUT '{CONTENTS}?branch=main' -f branch=feat -f message=x",
+        f"-X PUT '{CONTENTS}?ref=dev' -f branch=feat -f message=x",
+        f"-X PUT {CONTENTS} -f branch=refs/heads/main -f message=x",
+        f"-X PUT {CONTENTS} -f branch=heads/main -f message=x",
+        f"'{REFS}?ref=refs/heads/main' -f ref=refs/heads/feat -f sha=a",
+    ],
+)
+def test_query_strings_and_full_refs_count(tmp_path: Path, config: Path, args: str) -> None:
+    """Branches in the endpoint's query string and full refs in branch fields count."""
+    assert verdict(run(f"gh api {args}", tmp_path, config)) == "deny", args
+
+
+def test_query_string_placeholders(make_repo: Callable[..., Path], config: Path) -> None:
+    """Placeholders in the query string are filled in; other parameters don't count."""
+    repo = make_repo(origin=ORIGIN, initial="main")
+    commit(repo)
+    command = f"gh api -X PUT '{CONTENTS}?x=main&branch=:branch' -f branch=feat"
+    assert verdict(run(command, repo, config)) == "deny"
+    git(repo, "checkout", "-q", "-b", "feat")
+    assert run(command, repo, config) is None
+    git(repo, "checkout", "-q", "--detach")
+    assert verdict(run(command, repo, config)) == "ask"
+
+
+def test_query_string_branch_alone_still_writes_default(tmp_path: Path, config: Path) -> None:
+    """A branch in the query string doesn't stand in for the body's branch."""
+    result = run(f"gh api -X PUT '{CONTENTS}?branch=feat' -f message=x", tmp_path, config)
+    assert result is not None
+    assert "the default branch (no branch given)" in result[1]
