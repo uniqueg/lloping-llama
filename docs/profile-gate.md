@@ -465,8 +465,8 @@ and cache:
 ```text
 Call                                         Branches
 -------------------------------------------  ----------------------------------------------------
-PATCH, DELETE repos/<o>/<r>/git/refs/<ref>   the ref in the endpoint: heads/<branch> is the
-                                             branch; tags/... and other refs are none
+POST, PATCH, DELETE                          the ref in the endpoint: heads/<branch> is the
+repos/<o>/<r>/git/refs/<ref>                 branch; tags/... and other refs are none
 POST repos/<o>/<r>/git/refs                  the ref field (-f ref=refs/heads/<branch>) or the
                                              ref key of the --input body: refs/heads/<branch>
                                              is the branch; refs/tags/... and other refs/...
@@ -486,33 +486,45 @@ These are all the `gh api` REST calls the check covers. Other calls that change 
 (see [What it checks](#what-it-checks)); `PUT pulls/<n>/merge` is a PR merge, which GitHub applies
 to the PR's base under its rulesets.
 
-Methods count in every spelling the gate reads elsewhere (`-X PATCH`, `-XPATCH`, `--method
-PATCH`, `--method=patch`; a call with fields or `--input` and no method is a `POST`), and so do
-`-f`, `--raw-field`, `-F` and `--field`. For `-F`, gh reads `@<file>` values from the file (the
-gate does too, without surrounding whitespace) and fills in `{branch}` and its older spelling
-`:branch` (a whole word: `:branches` isn't it) with the current branch, as in the endpoint. With
-`--input`, gh sends the file as the body and the fields as query parameters: the gate checks both,
-and a body without the key counts as missing it. `ref` and `branch` parameters in the endpoint's
-own query string (`contents/<path>?branch=main`) are checked too, but never stand in for a missing
-body key: a contents write with `?branch=feat` and no `branch` field still writes the default
-branch. Several values (a field given twice, a duplicate JSON key) are all checked. A `branch`
-value given as a full ref (`refs/heads/main`, `heads/main`) counts as that branch. A ref that names
-neither `heads/` nor another `refs/` namespace (`ref=main`, which GitHub rejects) is checked as a
-branch. `{owner}/{repo}`
-resolve as for other calls; the clone's `refs/remotes/<remote>/HEAD` counts for the remote whose URL
-names the repository.
+How the gate reads a call:
 
-Where the gate can't tell the branch, it asks, as for unclear push targets: an `--input` file it
-can't read (missing, stdin, not a regular file, larger than 1 MB, not UTF-8), that isn't a JSON
-object or whose `ref` or `branch` isn't a non-empty string; a field name or value that isn't
-expanded (`-f branch="$B"`, `` -f branch=`...` ``, `-f "$K=main"`); an empty value; a typed `-F`
-value gh sends as JSON `true`, `false`, `null` or a number; `-F branch=@<file>` that can't be read;
-`{branch}` on a detached HEAD; a `POST git/refs` without a ref, and `PATCH` or `DELETE` on
-`git/refs` without one in the endpoint; a `merges`, `merge-upstream` or `rename` call without its
-`base`, `branch` or `new_name`. Calls to `repositories/<id>/...` routes ask as before.
+- Methods count in every spelling the gate reads elsewhere (`-X PATCH`, `-XPATCH`, `--method
+  PATCH`, `--method=patch`); a call with fields or `--input` and no method is a `POST`.
+- Fields count in every spelling: `-f`, `--raw-field`, `-F` and `--field`. For `-F`, gh reads
+  `@<file>` values from the file (the gate does too, without surrounding whitespace) and fills in
+  `{branch}` and its older spelling `:branch` (a whole word: `:branches` isn't it) with the
+  current branch, as in the endpoint.
+- With `--input`, gh sends the file as the body and the fields as query parameters: the gate checks
+  both, and a body without the key counts as missing it.
+- `ref` and `branch` parameters in the endpoint's own query string (`contents/<path>?branch=main`)
+  are checked too, but never stand in for a missing body key: a contents write with `?branch=feat`
+  and no `branch` field still writes the default branch.
+- Several values (a field given twice, a duplicate JSON key) are all checked.
+- A `branch` value given as a full ref (`refs/heads/main`, `heads/main`) counts as that branch. A
+  ref that names neither `heads/` nor another `refs/` namespace (`ref=main`, which GitHub rejects)
+  is checked as a branch.
+- Case variants are read as follows: `refs/` case-sensitively, `heads/` and `tags/` in any case,
+  branch names as written. Unverified against GitHub: whether the API reads variants such as
+  `REFS/heads/main` in a `ref` field or `heads/Main` in a `git/refs` path as the protected branch.
+- `{owner}/{repo}` resolve as for other calls; the clone's `refs/remotes/<remote>/HEAD` counts for
+  the remote whose URL names the repository.
 
-It also asks, unless a branch it reads is protected anyway (then it denies), where the branch gh
-sends may differ from the one the gate reads:
+It asks because it can't tell the branch, as for unclear push targets:
+
+- an `--input` file it can't read (missing, stdin, not a regular file, larger than 1 MB, not
+  UTF-8), that isn't a JSON object or whose `ref` or `branch` isn't a non-empty string;
+- a field name or value that isn't expanded (`-f branch="$B"`, `` -f branch=`...` ``, `-f
+  "$K=main"`), or an empty value;
+- a typed `-F` value gh sends as JSON `true`, `false`, `null` or a number, or `-F
+  branch=@<file>` that can't be read;
+- `{branch}` on a detached HEAD;
+- a `POST git/refs` without a ref, and `PATCH` or `DELETE` on `git/refs` without one in the
+  endpoint;
+- a `merges`, `merge-upstream` or `rename` call without its `base`, `branch` or `new_name`;
+- calls to `repositories/<id>/...` routes, as before.
+
+It asks because the branch gh sends may differ from the one it reads at hook time, unless a branch
+it reads is protected anyway (then it denies):
 
 - the shell may expand a word: a brace expansion in any field or in the endpoint
   (`-fbranch={feat,main}`, `-f{message=m,branch=main}`), a glob character (`*`, `?`, `[`) in a
@@ -522,9 +534,10 @@ sends may differ from the one the gate reads:
   so this asks also for quoted ones;
 - the branch comes from a file (an `--input` body, `-F branch=@<file>`) or from the current branch
   (`{branch}`, `:branch`), and the command line runs other commands too (a list, a pipeline, a
-  command substitution): an earlier command may change the file or switch the branch before gh
-  runs (`printf main > b.txt && gh api ... -F branch=@b.txt`, `git switch -c main; gh api ... -F
-  branch={branch}`). Run such a call in a command of its own.
+  command substitution, several commands in `bash -c` or a loop body): an earlier command may
+  change the file or switch the branch before gh runs (`printf main > b.txt && gh api ... -F
+  branch=@b.txt`, `git switch -c main; gh api ... -F branch={branch}`). Run such a call in a
+  command of its own.
 
 Changed in 0.7.1: before, `gh api` ref updates (`git/refs`), contents writes, branch merges
 (`merges`), fork syncs (`merge-upstream`) and renames passed in every profile except
@@ -553,13 +566,9 @@ past the quotes (`<<E"OF"`), or a missing delimiter line leaves the command as i
 
 The gate reads files and the current branch when the hook runs, before any command of the line.
 For `gh api` branch writes it asks where an earlier command may change them (see [API
-writes](#api-writes)). `git push` has the same gap and isn't covered yet: `git checkout -B main &&
-git push origin HEAD` is read with the branch checked out before the line runs.
-
-Unverified against GitHub: whether the API reads case variants of refs and branch names
-(`REFS/heads/main` in a `ref` field, `heads/Main` in a `git/refs` path) as the protected branch.
-The gate reads `refs/` case-sensitively, `heads/` and `tags/` in any case, and compares branch
-names as written.
+writes](#api-writes)). `git push` has the same gap and isn't covered yet
+([#93](https://github.com/uniqueg/lloping-llama/issues/93)): `git checkout -B main && git push
+origin HEAD` is read with the branch checked out before the line runs.
 
 ## Development
 
