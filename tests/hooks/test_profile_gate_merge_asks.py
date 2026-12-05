@@ -254,7 +254,7 @@ def test_api_merges(
     assert "#3" in result[1]
     files(monkeypatch, "README.md")
     assert run("gh api -X PUT repos/you/kit/pulls/3/merge", tmp_path, config) is None
-    result = run("gh api repos/you/kit/merges -f base=main -f head=x", tmp_path, config)
+    result = run("gh api repos/you/kit/merges -f base=feat -f head=x", tmp_path, config)
     assert result is not None
     assert "cannot tell which PR" in result[1]
 

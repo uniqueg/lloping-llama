@@ -29,7 +29,9 @@ which repository a gated action targets.
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import functools
+import glob
 import itertools
 import json
 import os
@@ -256,6 +258,8 @@ FALSE_VALUES = frozenset({"false", "no", "off", "0"})
 CONTINUATIONS = ("|", "&&", "||", "|&", "\\")
 # A brace expansion ({a,b}, {1..3}), which may turn into a forced refspec
 BRACE_EXPANSION = re.compile(r"\{[^{}]*(?:,|\.\.)[^{}]*\}")
+# Characters that make a word a glob, which the shell may expand to file names
+GLOB_CHARS = frozenset("*?[")
 GITHUB_HOSTS = frozenset({"github.com", "www.github.com"})
 # Hosts that an SSH alias of GitHub resolves to
 GITHUB_SSH_HOSTS = frozenset({"github.com", "ssh.github.com"})
@@ -546,6 +550,10 @@ class Shell:
             commands after it see in their environment.
         unrolled: How many commands unrolling ``for`` loops has added so far,
             limited to ``MAX_LOOP_COMMANDS`` for the whole command line.
+        compound: Whether the command line runs more than one simple command
+            (a list, a pipeline, a substitution, a shell string with several),
+            so that another command may change a file or the current branch
+            before a gated command reads it.
     """
 
     variables: dict[str, str] = field(default_factory=dict)
@@ -554,6 +562,7 @@ class Shell:
     alias_config: bool = False
     exported: set[str] = field(default_factory=set)
     unrolled: int = 0
+    compound: bool = False
 
 
 @dataclass
@@ -1334,16 +1343,23 @@ class GitPush(BranchUpdate):
 
 @dataclass(frozen=True)
 class ApiBranchWrite(BranchUpdate):
-    """A ``gh api`` call that writes a branch: a ``git/refs`` or ``contents`` write.
+    """A ``gh api`` call that writes a branch.
+
+    A ``git/refs`` or ``contents`` write, a branch merge (``merges``), a
+    fork sync (``merge-upstream``) or a rename (``branches/<b>/rename``).
 
     Attributes:
         default: Whether the call writes the repository's default branch,
             whatever its name (a contents write without ``branch``).
         unclear: Why the gate can't tell the branch, if ``branches`` is None.
+        doubt: Why the branches the gate read may not be the ones gh sends
+            (a word the shell expands, a file or the current branch that an
+            earlier command may change), or an empty string.
     """
 
     default: bool = False
     unclear: str = ""
+    doubt: str = ""
 
 
 def refspec_targets(
@@ -2065,7 +2081,7 @@ def gh_api(args: Sequence[str], ctx: Context) -> list[Action]:
     typed = [(f, True) for f in option_values(options, "-F", "--field")]
     query = positionals[0].partition("#")[0].partition("?")[2]
     params = tuple(urllib.parse.parse_qsl(query, keep_blank_values=True))
-    body = ApiBody(tuple(raw + typed), tuple(inputs), params)
+    body = ApiBody(tuple(raw + typed), tuple(inputs), params, positionals[0])
     actions = [a for e in endpoints for a in gh_rest_actions(e, method, sets_base, ctx, body)]
     return list(dict.fromkeys(actions))
 
@@ -2145,11 +2161,13 @@ class ApiBody:
         inputs: The ``--input`` files; with one, gh sends it as the body and
             the fields as query parameters.
         query: The ``key=value`` parameters of the endpoint's query string.
+        endpoint: The endpoint as given, before the shell expands it.
     """
 
     fields: tuple[tuple[str, bool], ...] = ()
     inputs: tuple[str, ...] = ()
     query: tuple[tuple[str, str], ...] = ()
+    endpoint: str = ""
 
 
 class JsonPairs(list[tuple[str, Any]]):
@@ -2166,11 +2184,14 @@ class BranchTarget:
             name (a contents write without ``branch``).
         unclear: Why the gate can't tell the branches; set if and only if
             ``branches`` is None.
+        doubt: Why the branches may not be the ones gh sends, or an empty
+            string.
     """
 
     branches: tuple[str, ...] | None
     default: bool = False
     unclear: str = ""
+    doubt: str = ""
 
     @classmethod
     def unknown(cls, why: str) -> BranchTarget:
@@ -2247,9 +2268,9 @@ def gh_rest_actions(
     else:
         repo = normalise_repo("github.com", f"{owner}/{name}")
         repos = (repo,) if repo else ()
-    if kind == "merge":
-        pull = re.match(r"^pulls/(\d+)/merge$", rest, re.IGNORECASE)
-        return [PullMerge(kind, repos, what, pr=pull[1] if pull else None)]
+    pull = re.match(r"^pulls/(\d+)/merge$", rest, re.IGNORECASE)
+    if pull:
+        return [PullMerge(kind, repos, what, pr=pull[1])]
     if base_change:
         return [PullEdit(kind, repos, what)]
     target = api_branch_target(rest, method, body, ctx)
@@ -2264,16 +2285,21 @@ def gh_rest_actions(
             remote_head=clone_head(repo, ctx),
             default=target.default,
             unclear=target.unclear,
+            doubt=target.doubt,
         )
         for repo in repos
     ]
 
 
 def api_branch_target(rest: str, method: str, body: ApiBody, ctx: Context) -> BranchTarget | None:
-    """Find the branches that a ``gh api`` ref update or contents write targets.
+    """Find the branches that a ``gh api`` call writes.
 
-    ``ref`` and ``branch`` parameters in the endpoint's query string count
-    too, in case GitHub reads them, but never stand in for a missing body key.
+    The routes: ``git/refs`` (the ref in the path, or the ``ref`` field of a
+    POST), ``contents/<path>`` (``branch``, else the default branch),
+    ``merges`` (``base``), ``merge-upstream`` (``branch``) and
+    ``branches/<b>/rename`` (``<b>`` and ``new_name``). ``ref`` and
+    ``branch`` parameters in the endpoint's query string count too, in case
+    GitHub reads them, but never stand in for a missing body key.
 
     Args:
         rest: The endpoint below ``repos/<owner>/<repo>/``.
@@ -2284,33 +2310,151 @@ def api_branch_target(rest: str, method: str, body: ApiBody, ctx: Context) -> Br
     Returns:
         None for other routes, else the target.
     """
-    query, unclear = query_branches(body, ctx)
-    if unclear:
-        return BranchTarget.unknown(unclear)
     refs = re.match(r"^git/refs(?:/(.+))?$", rest, re.IGNORECASE)
-    if refs and refs[1] is None:
-        if method != "POST":
-            return BranchTarget.unknown("no ref in the endpoint")
-        values, _, unclear = body_values("ref", body, ctx)
-        if not unclear and not values:
-            unclear = "no ref field"
-        if unclear:
-            return BranchTarget.unknown(unclear)
-        found = [b for v in values for b in ref_branches(v)]
-        return BranchTarget(tuple(dict.fromkeys(found + query)))
-    if refs:
-        path, unclear = fill_branch(refs[1], ctx)
-        if unclear:
-            return BranchTarget.unknown(unclear)
-        return BranchTarget(tuple(dict.fromkeys(ref_branches(path) + query)))
-    if not re.match(r"^contents/", rest, re.IGNORECASE):
+    rename = re.match(r"^branches/([^/]+)/rename$", rest, re.IGNORECASE)
+    if refs and refs[1] is not None:
+        target = ref_path_target(refs[1], body, ctx)
+        if target.branches is None:
+            return target
+        doubt = late_doubt(None, refs[1], body, ctx) or expansion_doubt(None, body, ctx)
+        return dataclasses.replace(target, doubt=doubt)
+    if refs and method != "POST":
+        return BranchTarget.unknown("no ref in the endpoint")
+    path = rename[1] if rename else None
+    keys = (
+        (refs, "ref"),
+        (rename, "new_name"),
+        (re.match(r"^contents/", rest, re.IGNORECASE), "branch"),
+        (re.match(r"^merges$", rest, re.IGNORECASE), "base"),
+        (re.match(r"^merge-upstream$", rest, re.IGNORECASE), "branch"),
+    )
+    key = next((k for matched, k in keys if matched), None)
+    if key is None:
         return None
-    values, missing, unclear = body_values("branch", body, ctx)
+    target = read_target(rest, key, path, body, ctx)
+    if target.branches is None:
+        return target
+    doubt = late_doubt(key, path, body, ctx) or expansion_doubt(key, body, ctx)
+    return dataclasses.replace(target, doubt=doubt)
+
+
+def ref_path_target(path: str, body: ApiBody, ctx: Context) -> BranchTarget:
+    """Read the branch of a ``git/refs/<ref>`` update or deletion.
+
+    Args:
+        path: The ref in the endpoint, after ``git/refs/``.
+        body: The call's query parameters.
+        ctx: The command's context.
+
+    Returns:
+        The target.
+    """
+    found, unclear = query_branches(body, ctx)
+    if not unclear:
+        path, unclear = fill_branch(path, ctx)
     if unclear:
         return BranchTarget.unknown(unclear)
-    # GitHub may read a full ref (refs/heads/main) in the branch field
-    found = [b for v in values for b in branch_names(v)]
-    return BranchTarget(tuple(dict.fromkeys(found + query)), default=missing)
+    return BranchTarget(tuple(dict.fromkeys(ref_branches(path) + found)))
+
+
+def read_target(rest: str, key: str, path: str | None, body: ApiBody, ctx: Context) -> BranchTarget:
+    """Read the branches of a branch-writing ``gh api`` route with a body key.
+
+    Args:
+        rest: The endpoint below ``repos/<owner>/<repo>/``.
+        key: The body key that names a branch.
+        path: The branch in the endpoint (``branches/<b>/rename``), if any.
+        body: The call's fields, ``--input`` files and query parameters.
+        ctx: The command's context.
+
+    Returns:
+        The target.
+    """
+    found, unclear = query_branches(body, ctx)
+    if path is not None and not unclear:
+        path, unclear = fill_branch(path, ctx)
+    if unclear:
+        return BranchTarget.unknown(unclear)
+    if path is not None:
+        # A branches/<b>/rename path may encode slashes (release%2F1)
+        found += [path, urllib.parse.unquote(path)]
+    values, missing, unclear = body_values(key, body, ctx)
+    # Only a contents write has a default (the default branch)
+    if not unclear and not values and not re.match(r"^contents/", rest, re.IGNORECASE):
+        unclear = f"no {key} field"
+    if unclear:
+        return BranchTarget.unknown(unclear)
+    if key == "ref":
+        named = [b for v in values for b in ref_branches(v)]
+    else:
+        # GitHub may read a full ref (refs/heads/main) in a branch field
+        named = [b for v in values for b in branch_names(v)]
+    return BranchTarget(tuple(dict.fromkeys(named + found)), default=missing)
+
+
+def expansion_doubt(key: str | None, body: ApiBody, ctx: Context) -> str:
+    """Tell whether the shell may expand a word that names the branch.
+
+    The gate reads the words as written; the shell expands brace
+    expansions (``-fbranch={feat,main}``, also into more fields) and globs
+    that match file names (``-f branch=ma?n``) first. Quoting would stop it,
+    but the gate can't tell quoted from unquoted words.
+
+    Args:
+        key: The body key that names a branch, if the route has one.
+        body: The call's fields and its endpoint as given.
+        ctx: The command's context.
+
+    Returns:
+        Why the branches may differ, or an empty string.
+    """
+    for item, _ in body.fields:
+        name, _, value = item.partition("=")
+        if BRACE_EXPANSION.search(item) or GLOB_CHARS & set(name):
+            return f"the shell may expand {item!r}"
+        if name == key and GLOB_CHARS & set(value):
+            return f"the shell may expand {item!r}"
+    endpoint = body.endpoint
+    if BRACE_EXPANSION.search(endpoint) or set("*[") & set(endpoint):
+        return f"the shell may expand {endpoint!r}"
+    # A ? usually starts the query string; it expands only if a file matches
+    if "?" in endpoint and (
+        ctx.cwd is None or ctx.shell.compound or glob.glob(endpoint, root_dir=ctx.cwd)
+    ):
+        return f"the shell may expand {endpoint!r}"
+    return ""
+
+
+def late_doubt(key: str | None, path: str | None, body: ApiBody, ctx: Context) -> str:
+    """Tell whether an earlier command may change what names the branch.
+
+    The gate reads ``--input`` files, ``-F key=@file`` files and the current
+    branch (``{branch}``, ``:branch``) when the hook runs, but the commands
+    before gh in the same line run first and may change them.
+
+    Args:
+        key: The body key that names a branch, if the route has one.
+        path: The branch or ref in the endpoint, if the route has one.
+        body: The call's fields, ``--input`` files and endpoint as given.
+        ctx: The command's context.
+
+    Returns:
+        Why the branches may differ, or an empty string.
+    """
+    if not ctx.shell.compound:
+        return ""
+    if key is not None and body.inputs:
+        return "an earlier command in the same line may change the --input file"
+    for item, typed in body.fields:
+        name, _, value = item.partition("=")
+        if typed and name == key and value.startswith("@"):
+            return f"an earlier command in the same line may change {value[1:]!r}"
+        if typed and name == key and BRANCH_PLACEHOLDER.search(value):
+            return "an earlier command in the same line may change the current branch"
+    query = body.endpoint.partition("?")[2]
+    if BRANCH_PLACEHOLDER.search(path or "") or BRANCH_PLACEHOLDER.search(query):
+        return "an earlier command in the same line may change the current branch"
+    return ""
 
 
 def query_branches(body: ApiBody, ctx: Context) -> tuple[list[str], str]:
@@ -3414,6 +3558,10 @@ def actions_in(
             raise GateError("cannot parse the command") from None
         return []
     actions: list[Action] = []
+    commands = command_list(tokens)
+    simple = [c for c in commands if c[0] not in (["("], [")"])]
+    if len(simple) > 1 or SUBSTITUTION.search(masked):
+        shell.compound = True
     # Command and process substitutions, also inside double quotes, where the
     # tokenizer keeps them in one word; not inside single quotes
     for m in SUBSTITUTION.finditer(masked):
@@ -3425,7 +3573,6 @@ def actions_in(
         if body_is_code(doc.line):
             actions += actions_in(doc.body, cwd, depth + 1, shell)
     stack: list[Path | None] = []
-    commands = command_list(tokens)
     unrolled = unroll_loops(commands)
     shell.unrolled += len(unrolled) - len(commands)
     if shell.unrolled > MAX_LOOP_COMMANDS:
@@ -4046,6 +4193,12 @@ def branch_decision(action: Action, repo: str, session: str) -> Decision | None:
     hits = protected_branches(action, repo, session)
     if isinstance(action, ApiBranchWrite) and action.default:
         hits.insert(0, "the default branch (no branch given)")
+    if not hits and isinstance(action, ApiBranchWrite) and action.doubt:
+        return Decision(
+            "ask",
+            f"cannot be sure which branch {action.what} in {repo} writes ({action.doubt}); "
+            "name the branch literally, in a command of its own",
+        )
     if not hits:
         return None
     return Decision(

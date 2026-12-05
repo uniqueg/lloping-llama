@@ -352,3 +352,215 @@ def test_query_string_branch_alone_still_writes_default(tmp_path: Path, config: 
     result = run(f"gh api -X PUT '{CONTENTS}?branch=feat' -f message=x", tmp_path, config)
     assert result is not None
     assert "the default branch (no branch given)" in result[1]
+
+
+# Words the shell expands
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        f"-X PUT {CONTENTS} -f message=m -f content=Zg== -fbranch={{feat,main}}",
+        f"-X POST {REFS} -f sha=abc -fref=refs/heads/{{feat,main}}",
+        f"-X PUT {CONTENTS} -f branch=feat -f{{message=m,branch=main}}",
+        f"-X PUT {CONTENTS} -f message=m -f branch=ma?n",
+        f"-X PUT {CONTENTS} -f message=m -f branch=ma*",
+        f"-X PUT {CONTENTS} -f message=m -f branch=[m]ain",
+        f"-X PUT {CONTENTS} -f branch=feat -f bra?ch=main",
+        f"-X PATCH {REFS}/heads/{{feat,main}} -f sha=abc",
+        f"-X PATCH {REFS}/heads/ma* -f sha=abc",
+        f"-X PATCH {REFS}/heads/ma[i]n -f sha=abc",
+        "-X POST repos/you/tool/merges -f head=x -f base=ma?n",
+    ],
+)
+def test_shell_expansions_ask(tmp_path: Path, config: Path, args: str) -> None:
+    """Brace expansions and globs that may name another branch ask."""
+    result = run(f"gh api {args}", tmp_path, config)
+    assert verdict(result) == "ask", args
+    assert result is not None
+    assert "the shell may expand" in result[1], args
+
+
+def test_endpoint_glob_that_matches_a_file_asks(tmp_path: Path, config: Path) -> None:
+    """A ? in the endpoint is a query unless the shell finds a file it matches."""
+    command = f"gh api -X PATCH {REFS}/heads/ma?n -f sha=abc"
+    assert run(command, tmp_path, config) is None
+    target = tmp_path / REFS / "heads" / "main"
+    target.parent.mkdir(parents=True)
+    target.touch()
+    result = run(command, tmp_path, config)
+    assert verdict(result) == "ask"
+    assert result is not None
+    assert "the shell may expand" in result[1]
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        f"-X PUT {CONTENTS} -f branch=feat -f message=why?",
+        f"-X PUT {CONTENTS} -f branch=feat -f message=a*b",
+        f"-X PUT '{CONTENTS}?x=1' -f branch=feat -f message=m",
+    ],
+)
+def test_globs_in_other_values_pass(tmp_path: Path, config: Path, args: str) -> None:
+    """Globs in values that name no branch, and query strings, pass."""
+    assert run(f"gh api {args}", tmp_path, config) is None, args
+
+
+def test_expansions_still_deny_protected_branches(tmp_path: Path, config: Path) -> None:
+    """A protected branch the gate can read still denies."""
+    command = f"gh api -X PUT {CONTENTS} -f branch=main -f branch=ma?n -f message=m"
+    assert verdict(run(command, tmp_path, config)) == "deny"
+
+
+# Earlier commands of the same line
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        f"cp other.json f.json && gh api -X PUT {CONTENTS} --input f.json",
+        f"ln -sf other.json f.json; gh api -X PUT {CONTENTS} --input f.json",
+        f"printf main > b.txt && gh api -X PUT {CONTENTS} -F branch=@b.txt -f message=m",
+        f"cat other.json | gh api -X PUT {CONTENTS} --input f.json",
+        f"gh api -X PUT {CONTENTS} --input f.json -f x=$(cp other.json f.json)",
+        f"gh api {REFS} --input ref.json && true",
+    ],
+)
+def test_files_after_earlier_commands_ask(tmp_path: Path, config: Path, command: str) -> None:
+    """A branch read from a file that an earlier command may change asks."""
+    write(tmp_path, "f.json", '{"message": "x", "branch": "feat"}')
+    write(tmp_path, "other.json", '{"message": "x", "branch": "main"}')
+    write(tmp_path, "ref.json", '{"ref": "refs/heads/feat", "sha": "abc"}')
+    write(tmp_path, "b.txt", "feat\n")
+    result = run(command, tmp_path, config)
+    assert verdict(result) == "ask", command
+    assert result is not None
+    assert "an earlier command" in result[1], command
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        f"gh api -X PUT {CONTENTS} --input f.json",
+        f"git status; gh api -X PUT {CONTENTS} -f branch=feat -f message=m",
+        f"git status; gh api -X PATCH {REFS}/heads/feat --input f.json",
+    ],
+)
+def test_literal_targets_after_earlier_commands_pass(
+    tmp_path: Path, config: Path, command: str
+) -> None:
+    """Branches named literally, or files that name no branch, pass."""
+    write(tmp_path, "f.json", '{"message": "x", "branch": "feat"}')
+    assert run(command, tmp_path, config) is None, command
+
+
+def test_file_naming_a_protected_branch_denies_after_earlier_commands(
+    tmp_path: Path, config: Path
+) -> None:
+    """What the file names now still counts."""
+    write(tmp_path, "f.json", '{"message": "x", "branch": "main"}')
+    command = f"git status && gh api -X PUT {CONTENTS} --input f.json"
+    assert verdict(run(command, tmp_path, config)) == "deny"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git checkout -q -B main && "
+        "gh api -X PATCH 'repos/{owner}/{repo}/git/refs/heads/{branch}' -f sha=a",
+        "git switch -c main; gh api -X PUT repos/{owner}/{repo}/contents/a -F 'branch={branch}'",
+        "git switch -c main; gh api -X PUT repos/{owner}/{repo}/contents/a -F branch=:branch",
+        "git switch -c main; gh api -X PUT 'repos/{owner}/{repo}/contents/a?branch=:branch' "
+        "-f branch=feat",
+    ],
+)
+def test_current_branch_after_earlier_commands_asks(
+    make_repo: Callable[..., Path], config: Path, command: str
+) -> None:
+    """The current branch may change before gh fills it in."""
+    repo = make_repo(origin=ORIGIN)
+    commit(repo)
+    git(repo, "checkout", "-q", "-b", "feat")
+    result = run(command, repo, config)
+    assert verdict(result) == "ask", command
+    assert result is not None
+    assert "an earlier command" in result[1], command
+
+
+# Merges, fork syncs and renames
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        "-X POST repos/you/tool/merges -f base=main -f head=feat",
+        "repos/you/tool/merges -f base=dev -f head=feat",
+        "repos/you/tool/merges -f base=refs/heads/main -f head=feat",
+        "repos/you/tool/merges --input merge-main.json",
+        "-X POST repos/you/tool/merge-upstream -f branch=main",
+        "repos/you/tool/merge-upstream -F branch=master",
+        "-X POST repos/you/tool/branches/main/rename -f new_name=x",
+        "-X POST repos/you/tool/branches/feat/rename -f new_name=main",
+        "-X POST repos/you/tool/branches/release%2F1/rename -f new_name=x",
+    ],
+)
+def test_merges_syncs_and_renames_of_protected_branches_are_denied(
+    tmp_path: Path, config: Path, args: str
+) -> None:
+    """Merges into, fork syncs of and renames from or to a protected branch are denied."""
+    write(tmp_path, "merge-main.json", '{"base": "main", "head": "feat"}')
+    result = run(f"gh api {args}", tmp_path, config)
+    assert verdict(result) == "deny", args
+    assert result is not None
+    assert "never push to these" in result[1], args
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        "repos/you/tool/merges -f base=feat -f head=other",
+        "-X POST repos/you/tool/merge-upstream -f branch=feat",
+        "-X POST repos/you/tool/branches/feat/rename -f new_name=feat2",
+    ],
+)
+def test_merges_syncs_and_renames_of_other_branches_pass(
+    tmp_path: Path, config: Path, args: str
+) -> None:
+    """Merges, syncs and renames of feature branches pass in owner-sole repositories."""
+    assert run(f"gh api {args}", tmp_path, config) is None, args
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        "repos/you/tool/merges -f head=feat",
+        "-X POST repos/you/tool/merge-upstream",
+        "-X POST repos/you/tool/branches/feat/rename",
+    ],
+)
+def test_merges_syncs_and_renames_without_a_branch_ask(
+    tmp_path: Path, config: Path, args: str
+) -> None:
+    """Without the field that names the branch, the gate asks."""
+    result = run(f"gh api {args}", tmp_path, config)
+    assert verdict(result) == "ask", args
+    assert result is not None
+    assert "cannot tell which branch" in result[1], args
+
+
+def test_renames_and_query_placeholders_on_a_detached_head_ask(
+    make_repo: Callable[..., Path], config: Path
+) -> None:
+    """{branch} in a rename path or a ref update's query on a detached HEAD asks."""
+    repo = make_repo(origin=ORIGIN)
+    commit(repo)
+    git(repo, "checkout", "-q", "-b", "feat")
+    rename = "gh api -X POST repos/you/tool/branches/{branch}/rename -f new_name=feat2"
+    assert run(rename, repo, config) is None
+    git(repo, "checkout", "-q", "--detach")
+    for command in [rename, f"gh api -X PATCH '{REFS}/heads/feat?ref={{branch}}' -f sha=a"]:
+        result = run(command, repo, config)
+        assert verdict(result) == "ask", command
+        assert result is not None
+        assert "detached HEAD" in result[1], command
