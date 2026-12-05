@@ -293,3 +293,62 @@ def test_by_id_routes_ask(tmp_path: Path, config: Path) -> None:
     """repositories/<id>/... names no repository: it asks, as before."""
     result = run("gh api -X DELETE repositories/1/git/refs/heads/feat", tmp_path, config)
     assert verdict(result) == "ask"
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        f"-X PATCH {REFS}/heads/:branch -f sha=a",
+        "-X PATCH repos/:owner/:repo/git/refs/heads/:branch -f sha=a",
+        f"{REFS} -F ref=refs/heads/:branch -f sha=a",
+        f"-X PUT {CONTENTS} -F branch=:branch -f message=m",
+    ],
+)
+def test_legacy_branch_placeholder(make_repo: Callable[..., Path], config: Path, args: str) -> None:
+    """Gh fills in :branch like {branch}, in the endpoint and in -F values."""
+    repo = make_repo(origin=ORIGIN, initial="main")
+    commit(repo)
+    assert verdict(run(f"gh api {args}", repo, config)) == "deny", args
+    git(repo, "checkout", "-q", "-b", "feat")
+    assert run(f"gh api {args}", repo, config) is None, args
+
+
+def test_legacy_placeholder_is_a_whole_word(make_repo: Callable[..., Path], config: Path) -> None:
+    """:branches isn't the placeholder :branch."""
+    repo = make_repo(origin=ORIGIN, initial="main")
+    commit(repo)
+    assert run(f"gh api -X PATCH {REFS}/heads/:branches -f sha=a", repo, config) is None
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        f"-X PUT '{CONTENTS}?branch=main' -f branch=feat -f message=x",
+        f"-X PUT '{CONTENTS}?ref=dev' -f branch=feat -f message=x",
+        f"-X PUT {CONTENTS} -f branch=refs/heads/main -f message=x",
+        f"-X PUT {CONTENTS} -f branch=heads/main -f message=x",
+        f"'{REFS}?ref=refs/heads/main' -f ref=refs/heads/feat -f sha=a",
+    ],
+)
+def test_query_strings_and_full_refs_count(tmp_path: Path, config: Path, args: str) -> None:
+    """Branches in the endpoint's query string and full refs in branch fields count."""
+    assert verdict(run(f"gh api {args}", tmp_path, config)) == "deny", args
+
+
+def test_query_string_placeholders(make_repo: Callable[..., Path], config: Path) -> None:
+    """Placeholders in the query string are filled in; other parameters don't count."""
+    repo = make_repo(origin=ORIGIN, initial="main")
+    commit(repo)
+    command = f"gh api -X PUT '{CONTENTS}?x=main&branch=:branch' -f branch=feat"
+    assert verdict(run(command, repo, config)) == "deny"
+    git(repo, "checkout", "-q", "-b", "feat")
+    assert run(command, repo, config) is None
+    git(repo, "checkout", "-q", "--detach")
+    assert verdict(run(command, repo, config)) == "ask"
+
+
+def test_query_string_branch_alone_still_writes_default(tmp_path: Path, config: Path) -> None:
+    """A branch in the query string doesn't stand in for the body's branch."""
+    result = run(f"gh api -X PUT '{CONTENTS}?branch=feat' -f message=x", tmp_path, config)
+    assert result is not None
+    assert "the default branch (no branch given)" in result[1]

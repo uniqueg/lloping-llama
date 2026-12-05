@@ -71,7 +71,8 @@ Everything else passes: other `git`, `gh` and `glab` commands, reads through `gh
 `glab api`, and commands without `git`, `gh` or `glab`. A `gh api` or `glab api` call with a word
 the gate can't expand (an unknown variable, a command substitution) asks, reads included, because
 the word may turn into a flag, method or endpoint; values of fields (`-f`, `-F`), headers, `--jq`,
-`--template` and `--input` don't count (for `glab`, see [GitLab](#gitlab)). GraphQL calls
+`--template` and `--input` don't count (for `glab`, see [GitLab](#gitlab)), except the `ref` and
+`branch` fields and bodies of branch writes (see [API writes](#api-writes)). GraphQL calls
 (`gh api graphql`) that run a merging or ref-changing mutation (e.g. `mergePullRequest`,
 `enqueuePullRequest`, `createRef`, `createLinkedBranch`, `updatePullRequestBranch`), in a `query`
 field or an `--input` file, always ask, because they name their target by node ID. A JSON body is
@@ -452,6 +453,9 @@ session and aren't refreshed, so a protection added during a session counts only
 failed lookups aren't cached. The gate doesn't see other ways to change a branch, such as `glab`
 commands or a push from a script; rely on rulesets and protected branches for these.
 
+Changed in 0.7.0: before, pushes to the default branch and to protected branches passed in every
+profile except `contributor`, and were left to rulesets.
+
 ### API writes
 
 The same check applies to `gh api` calls that write a branch, with the same lookups, fallback list
@@ -474,11 +478,16 @@ PUT, DELETE repos/<o>/<r>/contents/<path>    the branch field (-f branch=<branch
 Methods count in every spelling the gate reads elsewhere (`-X PATCH`, `-XPATCH`, `--method
 PATCH`, `--method=patch`; a call with fields or `--input` and no method is a `POST`), and so do
 `-f`, `--raw-field`, `-F` and `--field`. For `-F`, gh reads `@<file>` values from the file (the
-gate does too, without surrounding whitespace) and fills in `{branch}` with the current branch, as
-in the endpoint. With `--input`, gh sends the file as the body and the fields as query parameters:
-the gate checks both, and a body without the key counts as missing it. Several values (a field
-given twice, a duplicate JSON key) are all checked. A ref that names neither `heads/` nor another
-`refs/` namespace (`ref=main`, which GitHub rejects) is checked as a branch. `{owner}/{repo}`
+gate does too, without surrounding whitespace) and fills in `{branch}` and its older spelling
+`:branch` (a whole word: `:branches` isn't it) with the current branch, as in the endpoint. With
+`--input`, gh sends the file as the body and the fields as query parameters: the gate checks both,
+and a body without the key counts as missing it. `ref` and `branch` parameters in the endpoint's
+own query string (`contents/<path>?branch=main`) are checked too, but never stand in for a missing
+body key: a contents write with `?branch=feat` and no `branch` field still writes the default
+branch. Several values (a field given twice, a duplicate JSON key) are all checked. A `branch`
+value given as a full ref (`refs/heads/main`, `heads/main`) counts as that branch. A ref that names
+neither `heads/` nor another `refs/` namespace (`ref=main`, which GitHub rejects) is checked as a
+branch. `{owner}/{repo}`
 resolve as for other calls; the clone's `refs/remotes/<remote>/HEAD` counts for the remote whose URL
 names the repository.
 
@@ -489,9 +498,6 @@ expanded (`-f branch="$B"`, `` -f branch=`...` ``, `-f "$K=main"`); an empty val
 value gh sends as JSON `true`, `false`, `null` or a number; `-F branch=@<file>` that can't be read;
 `{branch}` on a detached HEAD; a `POST git/refs` without a ref, and `PATCH` or `DELETE` on
 `git/refs` without one in the endpoint. Calls to `repositories/<id>/...` routes ask as before.
-
-Changed in 0.7.0: before, pushes to the default branch and to protected branches passed in every
-profile except `contributor`, and were left to rulesets.
 
 Changed in 0.7.1: before, `gh api` ref updates (`git/refs`) and contents writes passed in every
 profile except `contributor`, also to the default branch and to protected branches.
