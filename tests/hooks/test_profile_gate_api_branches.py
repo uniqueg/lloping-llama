@@ -76,6 +76,27 @@ def write(directory: Path, name: str, text: str) -> None:
         f"{REFS} -f ref=refs/heads/feat --input ref-main.json",
         f"{REFS} -F ref=@ref.txt -f sha=abc",
     ],
+    ids=[
+        "patch",
+        "patch-cluster",
+        "method-dev",
+        "method-eq-release",
+        "trailing-slash",
+        "percent-encoded",
+        "heads-upper",
+        "patch-input",
+        "delete",
+        "delete-url",
+        "post-ref",
+        "post-raw-field",
+        "post-field",
+        "post-two-refs",
+        "post-heads-ref",
+        "post-bare-ref",
+        "post-input",
+        "post-field-and-input",
+        "post-ref-file",
+    ],
 )
 def test_ref_updates_of_protected_branches_are_denied(
     tmp_path: Path, config: Path, args: str
@@ -144,6 +165,23 @@ def test_deny_names_the_branch(tmp_path: Path, config: Path) -> None:
         f"-X PUT {CONTENTS} -F branch=@branch.txt -f message=x",
         "-X PUT repos/you/tool/contents/docs/a/b.md -f message=x",
     ],
+    ids=[
+        "put-no-branch",
+        "put-main",
+        "put-cluster-dev",
+        "put-raw-release",
+        "put-field-master",
+        "put-two-branches",
+        "delete-no-branch",
+        "delete-main",
+        "input-no-branch",
+        "input-main",
+        "input-duplicate-key",
+        "delete-input-no-branch",
+        "field-and-input-no-branch",
+        "branch-file",
+        "nested-path",
+    ],
 )
 def test_contents_writes_to_protected_branches_are_denied(
     tmp_path: Path, config: Path, args: str
@@ -186,30 +224,64 @@ def test_contents_writes_to_other_branches_pass(tmp_path: Path, config: Path, ar
 
 
 @pytest.mark.parametrize(
-    "args",
+    ("args", "why"),
     [
-        f"-X PUT {CONTENTS} --input missing.json",
-        f"-X PUT {CONTENTS} --input -",
-        f"-X PUT {CONTENTS} --input list.json",
-        f"-X PUT {CONTENTS} --input broken.json",
-        f"-X PUT {CONTENTS} --input null-branch.json",
-        f'-X PUT {CONTENTS} -f branch="$B" -f message=x',
-        f"-X PUT {CONTENTS} -f branch= -f message=x",
-        f'-X PUT {CONTENTS} -f "$K=main" -f message=x',
-        f"-X PUT {CONTENTS} -F branch=@missing.txt",
-        f"-X PUT {CONTENTS} -F branch=null",
-        f"-X PUT {CONTENTS} -F branch=true",
-        f"-X PUT {CONTENTS} -F branch=12",
-        f"{REFS} -f sha=abc",
-        f'{REFS} -f ref="$REF" -f sha=abc',
-        f"{REFS} --input missing.json",
-        f"{REFS} --input null-branch.json",
-        f"-X PATCH {REFS} -f sha=abc",
-        f"-X DELETE {REFS}",
+        pytest.param(
+            f"-X PUT {CONTENTS} --input missing.json", "isn't a regular file", id="missing-input"
+        ),
+        pytest.param(f"-X PUT {CONTENTS} --input -", "from stdin", id="stdin"),
+        pytest.param(f"-X PUT {CONTENTS} --input list.json", "isn't a JSON object", id="json-list"),
+        pytest.param(f"-X PUT {CONTENTS} --input broken.json", "isn't JSON", id="broken-json"),
+        pytest.param(
+            f"-X PUT {CONTENTS} --input null-branch.json",
+            "branch in 'null-branch.json' isn't a branch name",
+            id="null-branch",
+        ),
+        pytest.param(
+            f'-X PUT {CONTENTS} -f branch="$B" -f message=x',
+            "'$B' isn't expanded",
+            id="variable-value",
+        ),
+        pytest.param(
+            f"-X PUT {CONTENTS} -f branch= -f message=x", "'' isn't expanded", id="empty-value"
+        ),
+        pytest.param(
+            f'-X PUT {CONTENTS} -f "$K=main" -f message=x',
+            "field '$K=main' isn't expanded",
+            id="variable-name",
+        ),
+        pytest.param(
+            f"-X PUT {CONTENTS} -F branch=@missing.txt",
+            "cannot read 'missing.txt'",
+            id="missing-file-value",
+        ),
+        pytest.param(
+            f"-X PUT {CONTENTS} -F branch=null", "null isn't a branch name", id="json-null"
+        ),
+        pytest.param(
+            f"-X PUT {CONTENTS} -F branch=true", "true isn't a branch name", id="json-true"
+        ),
+        pytest.param(f"-X PUT {CONTENTS} -F branch=12", "12 isn't a branch name", id="json-number"),
+        pytest.param(f"{REFS} -f sha=abc", "no ref field", id="post-without-ref"),
+        pytest.param(
+            f'{REFS} -f ref="$REF" -f sha=abc', "'$REF' isn't expanded", id="variable-ref"
+        ),
+        pytest.param(
+            f"{REFS} --input missing.json", "isn't a regular file", id="refs-missing-input"
+        ),
+        pytest.param(
+            f"{REFS} --input null-branch.json",
+            "ref in 'null-branch.json' isn't a branch name",
+            id="null-ref",
+        ),
+        pytest.param(
+            f"-X PATCH {REFS} -f sha=abc", "no ref in the endpoint", id="patch-without-ref"
+        ),
+        pytest.param(f"-X DELETE {REFS}", "no ref in the endpoint", id="delete-without-ref"),
     ],
 )
-def test_unreadable_targets_ask(tmp_path: Path, config: Path, args: str) -> None:
-    """A branch the gate can't read asks, like an unclear git push target."""
+def test_unreadable_targets_ask(tmp_path: Path, config: Path, args: str, why: str) -> None:
+    """A branch the gate can't read asks, like an unclear git push target, and says why."""
     write(tmp_path, "list.json", "[1]")
     write(tmp_path, "broken.json", "{")
     write(tmp_path, "null-branch.json", '{"branch": null, "ref": 1}')
@@ -217,6 +289,7 @@ def test_unreadable_targets_ask(tmp_path: Path, config: Path, args: str) -> None
     assert verdict(result) == "ask", args
     assert result is not None
     assert "cannot tell which branch" in result[1], args
+    assert why in result[1], args
 
 
 def test_contributors_keep_their_reason(tmp_path: Path, config: Path) -> None:
@@ -372,6 +445,19 @@ def test_query_string_branch_alone_still_writes_default(tmp_path: Path, config: 
         f"-X PATCH {REFS}/heads/ma[i]n -f sha=abc",
         "-X POST repos/you/tool/merges -f head=x -f base=ma?n",
     ],
+    ids=[
+        "brace-branch",
+        "brace-ref",
+        "brace-fields",
+        "glob-question",
+        "glob-star",
+        "glob-bracket",
+        "glob-in-name",
+        "brace-endpoint",
+        "star-endpoint",
+        "bracket-endpoint",
+        "glob-base",
+    ],
 )
 def test_shell_expansions_ask(tmp_path: Path, config: Path, args: str) -> None:
     """Brace expansions and globs that may name another branch ask."""
@@ -504,6 +590,17 @@ def test_current_branch_after_earlier_commands_asks(
         "-X POST repos/you/tool/branches/feat/rename -f new_name=main",
         "-X POST repos/you/tool/branches/release%2F1/rename -f new_name=x",
     ],
+    ids=[
+        "merge-main",
+        "merge-dev-implied-post",
+        "merge-full-ref",
+        "merge-input",
+        "sync-main",
+        "sync-master-field",
+        "rename-from-main",
+        "rename-to-main",
+        "rename-encoded-release",
+    ],
 )
 def test_merges_syncs_and_renames_of_protected_branches_are_denied(
     tmp_path: Path, config: Path, args: str
@@ -564,3 +661,43 @@ def test_renames_and_query_placeholders_on_a_detached_head_ask(
         assert verdict(result) == "ask", command
         assert result is not None
         assert "detached HEAD" in result[1], command
+
+
+@pytest.mark.parametrize(
+    ("command", "compound"),
+    [
+        pytest.param("gh api repos/you/tool", False, id="single"),
+        pytest.param("bash -c 'gh api repos/you/tool'", False, id="single-shell-string"),
+        pytest.param("bash -c 'git status; gh api repos/you/tool'", True, id="shell-string"),
+        pytest.param("for b in a; do gh api repos/you/tool; done", True, id="loop-body"),
+        pytest.param("gh api repos/you/tool | cat", True, id="pipeline"),
+        pytest.param("gh api repos/you/tool -f x=$(true)", True, id="substitution"),
+    ],
+)
+def test_shell_compound(tmp_path: Path, command: str, compound: bool) -> None:
+    """Shell.compound records whether the line runs more than one simple command."""
+    shell = pg.Shell()
+    pg.actions_in(command, tmp_path, shell=shell)
+    assert shell.compound is compound
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        pytest.param(
+            f"bash -c 'git status; gh api -X PUT {CONTENTS} --input f.json'", id="shell-string"
+        ),
+        pytest.param(
+            f"for f in f.json; do gh api -X PUT {CONTENTS} --input f.json; done", id="loop-body"
+        ),
+    ],
+)
+def test_files_in_compound_shell_strings_and_loops_ask(
+    tmp_path: Path, config: Path, command: str
+) -> None:
+    """Several commands in a shell string or a loop body count as earlier commands."""
+    write(tmp_path, "f.json", '{"message": "x", "branch": "feat"}')
+    result = run(command, tmp_path, config)
+    assert verdict(result) == "ask", command
+    assert result is not None
+    assert "an earlier command" in result[1], command

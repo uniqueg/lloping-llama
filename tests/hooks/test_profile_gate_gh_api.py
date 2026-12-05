@@ -157,6 +157,7 @@ def test_unreadable_graphql_queries_ask(tmp_path: Path, profiles_list: Path, com
 def test_file_named_graphql_body_is_checked(tmp_path: Path, profiles_list: Path) -> None:
     """A write to a file named graphql has its body checked as a query too."""
     endpoint = "repos/you/kit/contents/graphql"
+    # On feat: without a branch the write goes to the default branch, denied
     command = f"gh api -X PUT {endpoint} -f branch=feat -f content=x"
     assert run(command, tmp_path, profiles_list) is None
     result = run(f"gh api -X PUT {endpoint} --input missing.json", tmp_path, profiles_list)
