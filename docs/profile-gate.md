@@ -71,8 +71,9 @@ Everything else passes: other `git`, `gh` and `glab` commands, reads through `gh
 `glab api`, and commands without `git`, `gh` or `glab`. A `gh api` or `glab api` call with a word
 the gate can't expand (an unknown variable, a command substitution) asks, reads included, because
 the word may turn into a flag, method or endpoint; values of fields (`-f`, `-F`), headers, `--jq`,
-`--template` and `--input` don't count (for `glab`, see [GitLab](#gitlab)), except the `ref` and
-`branch` fields and bodies of branch writes (see [API writes](#api-writes)). GraphQL calls
+`--template` and `--input` don't count (for `glab`, see [GitLab](#gitlab)), except the fields and
+bodies that name a branch in the branch writes listed under [API writes](#api-writes) (`ref`,
+`branch`, `base`, `new_name`); there, an unexpanded field name in any field asks too. GraphQL calls
 (`gh api graphql`) that run a merging or ref-changing mutation (e.g. `mergePullRequest`,
 `enqueuePullRequest`, `createRef`, `createLinkedBranch`, `updatePullRequestBranch`), in a `query`
 field or an `--input` file, always ask, because they name their target by node ID. A JSON body is
@@ -512,9 +513,10 @@ How the gate reads a call:
 It asks because it can't tell the branch, as for unclear push targets:
 
 - an `--input` file it can't read (missing, stdin, not a regular file, larger than 1 MB, not
-  UTF-8), that isn't a JSON object or whose `ref` or `branch` isn't a non-empty string;
-- a field name or value that isn't expanded (`-f branch="$B"`, `` -f branch=`...` ``, `-f
-  "$K=main"`), or an empty value;
+  UTF-8), that isn't a JSON object or whose `ref`, `branch`, `base` or `new_name` isn't a
+  non-empty string;
+- an unexpanded name of any field (`-f "$K=main"`), or an unexpanded or empty value of the field
+  that names the branch (`-f branch="$B"`, `` -f branch=`...` ``, `-f branch=`);
 - a typed `-F` value gh sends as JSON `true`, `false`, `null` or a number, or `-F
   branch=@<file>` that can't be read;
 - `{branch}` on a detached HEAD;
@@ -522,6 +524,10 @@ It asks because it can't tell the branch, as for unclear push targets:
   endpoint;
 - a `merges`, `merge-upstream` or `rename` call without its `base`, `branch` or `new_name`;
 - calls to `repositories/<id>/...` routes, as before.
+
+The ask names the field the route reads (`-f base=<branch>` for `merges`, `-f new_name=<branch>`
+for a rename). Only a contents write without its `branch` writes the default branch; for the other
+routes a body without the key reads the fields given, or asks if there are none.
 
 It asks because the branch gh sends may differ from the one it reads at hook time, unless a branch
 it reads is protected anyway (then it denies):
