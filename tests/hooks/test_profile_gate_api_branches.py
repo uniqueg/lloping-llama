@@ -701,3 +701,50 @@ def test_files_in_compound_shell_strings_and_loops_ask(
     assert verdict(result) == "ask", command
     assert result is not None
     assert "an earlier command" in result[1], command
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        pytest.param("repos/you/tool/merges -f base=feat --input b.json", id="merge"),
+        pytest.param(
+            "-X POST repos/you/tool/merge-upstream -f branch=feat --input b.json", id="sync"
+        ),
+        pytest.param(
+            "-X POST repos/you/tool/branches/feat/rename --input b.json -f new_name=feat2",
+            id="rename",
+        ),
+    ],
+)
+def test_routes_without_a_default_never_write_the_default_branch(
+    tmp_path: Path, config: Path, args: str
+) -> None:
+    """A body without the key writes no default branch where the route has none."""
+    write(tmp_path, "b.json", '{"head": "other"}')
+    assert run(f"gh api {args}", tmp_path, config) is None, args
+    write(tmp_path, "b.json", '{"head": "main", "base": "main", "branch": "main"}')
+    result = run(f"gh api {args.replace('feat2', 'main')}", tmp_path, config)
+    assert verdict(result) == "deny", args
+    assert result is not None
+    assert "the default branch (no branch given)" not in result[1], args
+
+
+@pytest.mark.parametrize(
+    ("args", "hint"),
+    [
+        pytest.param("repos/you/tool/merges -f head=feat", "-f base=<branch>", id="merge"),
+        pytest.param("-X POST repos/you/tool/merge-upstream", "-f branch=<branch>", id="sync"),
+        pytest.param(
+            "-X POST repos/you/tool/branches/feat/rename", "-f new_name=<branch>", id="rename"
+        ),
+        pytest.param(f"-X PUT {CONTENTS} -F branch=null", "-f branch=<branch>", id="contents"),
+        pytest.param(f"{REFS} -f sha=abc", "-f ref=refs/heads/<branch>", id="refs-post"),
+        pytest.param(f"-X DELETE {REFS}", "git/refs/heads/<branch>", id="refs-path"),
+    ],
+)
+def test_ask_names_the_route_field(tmp_path: Path, config: Path, args: str, hint: str) -> None:
+    """The ask says which field names the branch for the route."""
+    result = run(f"gh api {args}", tmp_path, config)
+    assert verdict(result) == "ask", args
+    assert result is not None
+    assert hint in result[1], args

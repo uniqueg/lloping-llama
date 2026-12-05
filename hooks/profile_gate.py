@@ -1372,11 +1372,13 @@ class ApiBranchWrite(BranchUpdate):
         doubt: Why the branches the gate read may not be the ones gh sends
             (a word the shell expands, a file or the current branch that an
             earlier command may change), or an empty string.
+        hint: How to name the branch for the route, for an ``ask``.
     """
 
     default: bool = False
     unclear: str = ""
     doubt: str = ""
+    hint: str = ""
 
 
 def refspec_targets(
@@ -2326,6 +2328,12 @@ def api_branch_write(
     if route is None or m is None:
         return None
     path = m[1] if route.pattern.groups else None
+    hint = (
+        "git/refs/heads/<branch> in the endpoint, or -f ref=refs/heads/<branch> for a POST"
+        if route.refs
+        else f"-f {route.key}=<branch>"
+    )
+    write = dataclasses.replace(write, hint=hint)
     if route.key and method not in route.key_methods:
         return dataclasses.replace(write, branches=None, unclear=f"no {route.key} in the endpoint")
     branches, default, unclear = read_branches(route, path, body, ctx)
@@ -2368,7 +2376,8 @@ def read_branches(
         if unclear:
             return None, False, unclear
         found = [b for v in values for b in names(v)] + found
-    return tuple(dict.fromkeys(found)), missing, ""
+    # Only a route with a default (contents) writes it when the body lacks the key
+    return tuple(dict.fromkeys(found)), missing and route.default, ""
 
 
 def expansion_doubt(key: str | None, body: ApiBody, ctx: Context) -> str:
@@ -4172,8 +4181,7 @@ def branch_decision(action: Action, repo: str, session: str) -> Decision | None:
         return Decision(
             "ask",
             f"cannot tell which branch {action.what} in {repo} writes ({action.unclear}); "
-            "name it in a field (-f ref=refs/heads/<branch>, -f branch=<branch>) or in a "
-            "JSON --input file",
+            f"name it literally ({action.hint}) or in a JSON --input file",
         )
     if action.branches is None:
         return Decision(
