@@ -237,6 +237,9 @@ BLOCK_OPENERS = frozenset({"if", "while", "until", "for", "select", "case"})
 BLOCK_CLOSERS = frozenset({"fi", "done", "esac"})
 # Variables that decide which repository and settings git reads; the
 # GIT_CONFIG prefix covers GIT_CONFIG, GIT_CONFIG_GLOBAL, GIT_CONFIG_COUNT, ...
+# A deliberate, best-effort subset: others that change what git reads
+# (GIT_OBJECT_DIRECTORY, GIT_CEILING_DIRECTORIES, PATH, GIT_EXEC_PATH, ...)
+# aren't checked; the docs' Limits say so
 GIT_ENV_NAMES = frozenset(
     {"GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_NAMESPACE", "HOME"}
     | {"XDG_CONFIG_HOME"}
@@ -599,11 +602,15 @@ class Context:
             (e.g. after ``cd -``).
         env: Variables set for the command (``VAR=value`` prefixes).
         shell: State from earlier commands of the command line.
+        env_unset: Whether the command runs under ``env -u``, ``env -i`` or
+            ``env -``, which unset variables or start from an empty
+            environment (set by ``strip_wrappers``).
     """
 
     cwd: Path | None
     env: dict[str, str] = field(default_factory=dict)
     shell: Shell = field(default_factory=Shell)
+    env_unset: bool = False
 
 
 @dataclass(frozen=True)
@@ -1195,6 +1202,12 @@ def strip_wrappers(words: list[str], ctx: Context) -> list[str]:
             if arg == "--":
                 i += 1
                 break
+            if name == "env" and env_option_unsets(arg):
+                ctx.env_unset = True
+            if name == "env" and arg == "-":
+                # env - is env -i
+                i += 1
+                continue
             if arg.startswith("-") and arg != "-":
                 if name == "xargs":
                     replace = xargs_replace(arg, words[i + 1 : i + 2]) or replace
@@ -1208,6 +1221,41 @@ def strip_wrappers(words: list[str], ctx: Context) -> list[str]:
             # xargs fills its input in for the replace string: the gate can't read it
             words = words[:i] + [w.replace(replace, XARGS_INPUT) for w in words[i:]]
     return words[i:]
+
+
+def env_option_unsets(arg: str) -> bool:
+    """Tell whether an option of ``env`` unsets variables.
+
+    Args:
+        arg: One word after ``env``.
+
+    Returns:
+        True for ``-u``, ``--unset``, ``-i``, ``--ignore-environment`` and
+        ``-``, also in a cluster of short options (``-vi``) before an
+        option that takes the rest as its value (``-C``, ``-S``).
+    """
+    if arg == "-" or arg.partition("=")[0] in ("--unset", "--ignore-environment"):
+        return True
+    if not arg.startswith("-") or arg.startswith("--"):
+        return False
+    for char in arg[1:]:
+        if char in "iu":
+            return True
+        if char in "CS":
+            return False
+    return False
+
+
+def is_comment(words: Sequence[str]) -> bool:
+    """Tell whether a command stands in a comment (see ``command_items``).
+
+    Args:
+        words: The words of a simple command.
+
+    Returns:
+        Whether they start with ``COMMENT``.
+    """
+    return words[:1] == [COMMENT]
 
 
 def xargs_replace(arg: str, rest: Sequence[str]) -> str:
@@ -1584,7 +1632,11 @@ def symref_target(src: str, git_opts: Sequence[str], ctx: Context) -> list[str]:
     """Find the branch that a local branch points to as a symbolic ref.
 
     git pushes a symbolic branch ref (``refs/heads/feat`` pointing to
-    ``refs/heads/main``) like ``HEAD``: to the branch it points to.
+    ``refs/heads/main``) like ``HEAD``: to the branch it points to. The
+    lookup runs for every refspec without destination, also in a push of
+    its own, because the symbolic ref may exist before the line runs (no
+    earlier command needed), and a push of ``feat`` would then update a
+    protected ``main`` unseen.
 
     Args:
         src: The source of a refspec without destination.
@@ -3537,7 +3589,7 @@ def body_is_code(line: str) -> bool:
         return True
     for words in commands:
         # A comment counts too, in case the gate misread it
-        words = words[1:] if words[:1] == [COMMENT] else words
+        words = words[1:] if is_comment(words) else words
         # xargs is also a wrapper: look at the words before and after unwrapping
         if any(os.path.basename(w) == "xargs" for w in words):
             return True
@@ -3748,24 +3800,7 @@ def actions_in(
         return []
     actions: list[Action] = []
     commands = command_list(tokens)
-    simple = [c for c in commands if c[0] not in (["("], [")"]) and c[0][:1] != [COMMENT]]
-    # Commands of a pipeline or in the background run alongside each other,
-    # a loop's commands before its next round, a substitution before the
-    # command that holds it: for these, every command of the line counts
-    items = command_items(tokens)
-    together = any(isinstance(i, str) and i in PIPES for i in items)
-    loops = any(block_word(c[0]) in LOOP_OPENERS for c in commands)
-    # Here-document bodies are checked before the commands: where the line
-    # has others, they may run before the body's
-    docs = any(
-        body_is_code(d.line) or (d.expands and SUBSTITUTION.search(d.body)) for d in heredocs
-    )
-    if (len(simple) > 1 and (together or loops or docs)) or SUBSTITUTION.search(masked):
-        shell.compound = True
-    if docs and shell.compound:
-        # Nor has the loop seen the line's changes of git's environment yet;
-        # any command of the line counts, also one after the body's owner
-        shell.env_change = shell.env_change or any(changes_env(c[0]) for c in simple)
+    whole_line(commands, tokens, masked, heredocs, shell)
     # Command and process substitutions, also inside double quotes, where the
     # tokenizer keeps them in one word; not inside single quotes
     for m in SUBSTITUTION.finditer(masked):
@@ -3791,7 +3826,7 @@ def actions_in(
         if words == [")"]:
             cwd = stack.pop() if stack else cwd
             continue
-        commented = words[:1] == [COMMENT]
+        commented = is_comment(words)
         if commented:
             # A command in a comment doesn't run; but if the gate misread
             # the comment, it may: its gated commands are still checked, and
@@ -3810,7 +3845,7 @@ def actions_in(
             uncertain, cwd = enter_blocks(words, steady, blocks, cwd)
         # A comment isn't a command; the commands checked before this one
         # run before it (a shell string's own commands run inside it)
-        counts = not commented and not words[0].startswith("#")
+        counts = not commented
         shell.compound = shell.compound or (counts and shell.ran)
         shell.env_change = shell.env_change or changes_env(words)
         ctx = Context(cwd, shell=shell)
@@ -3867,17 +3902,61 @@ def actions_in(
     return actions
 
 
+def whole_line(
+    commands: Sequence[Command],
+    tokens: Sequence[str],
+    masked: str,
+    heredocs: Sequence[Heredoc],
+    shell: Shell,
+) -> None:
+    """Mark the commands that every other command of the line may run before.
+
+    A gated command reads local state (files, the current branch, git's
+    settings and environment) when the hook runs, so the gate asks where
+    another command runs before it or alongside it (``Shell.compound``).
+    ``actions_in`` marks the commands after another one as it goes; this
+    marks the cases where any command of the line counts, if it has more
+    than one: a pipeline or ``&`` (their commands run alongside each
+    other), a loop (its commands run before its next round) and a
+    here-document body read as commands (checked before the line's
+    commands). A command substitution counts on its own (it runs before
+    the command that holds it). Comments aren't commands.
+
+    For here-document bodies, the line's changes of git's environment
+    (``changes_env``) count too, since the commands that make them are
+    checked only after the bodies.
+
+    Args:
+        commands: Output of ``command_list``.
+        tokens: Output of ``tokenize``.
+        masked: The command line with quoted text masked (``split_heredocs``).
+        heredocs: The line's here-documents.
+        shell: The shell state, updated in place.
+    """
+    simple = [c for c, _, _ in commands if c not in (["("], [")"]) and not is_comment(c)]
+    together = any(isinstance(i, str) and i in PIPES for i in command_items(tokens))
+    loops = any(block_word(c) in LOOP_OPENERS for c, _, _ in commands)
+    docs = any(
+        body_is_code(d.line) or (d.expands and SUBSTITUTION.search(d.body)) for d in heredocs
+    )
+    if (len(simple) > 1 and (together or loops or docs)) or SUBSTITUTION.search(masked):
+        shell.compound = True
+    if docs and shell.compound:
+        shell.env_change = shell.env_change or any(changes_env(c) for c in simple)
+
+
 def changes_env(words: Sequence[str]) -> bool:
     """Tell whether a command changes git's environment for later commands.
 
     Counted: an assignment on its own, ``export``, ``declare``, ``typeset``,
     ``local``, ``readonly`` or ``unset`` of a name in ``GIT_ENV_NAMES`` (or
-    starting with ``GIT_CONFIG``), in any form (``export -n``,
-    ``declare +x``); ``env -u`` and ``env -i``, also as a wrapper of the
-    command itself; ``set -a`` and ``set -o allexport``, after which plain
-    assignments are exported. ``VAR=value`` prefixes of another command
-    don't count: they last only for that command, and the gate reads them
-    for the command they belong to.
+    starting with ``GIT_ENV_PREFIXES``), in any form (``export -n``,
+    ``declare +x``); ``env -u``, ``env -i`` and ``env -`` among the
+    command's wrappers, also on the gated command itself; ``set -a`` and
+    ``set -o allexport``, after which plain assignments are exported.
+    ``VAR=value`` prefixes of a command don't count: they last only for
+    that command, and the gate reads them for the command they belong to.
+    The names are a deliberate, best-effort subset (see ``GIT_ENV_NAMES``).
 
     Args:
         words: The words of a simple command, assignments and wrappers
@@ -3886,55 +3965,34 @@ def changes_env(words: Sequence[str]) -> bool:
     Returns:
         Whether the command makes such a change.
     """
-
-    def git_name(word: str) -> bool:
-        name = word.partition("=")[0]
-        return name in GIT_ENV_NAMES or name.startswith(GIT_ENV_PREFIXES)
-
-    if env_unsets(words):
+    ctx = Context(None)
+    rest = strip_wrappers(list(words), ctx)
+    if ctx.env_unset:
         return True
-    name = os.path.basename(words[0])
-    if all(ASSIGNMENT.match(w) for w in words):
-        return any(git_name(w) for w in words)
+    if not rest:
+        return any(git_env_name(n) for n in ctx.env)
+    name = os.path.basename(rest[0])
     if name in ("export", "declare", "typeset", "local", "readonly", "unset"):
-        return any(git_name(w) for w in words[1:] if not w.startswith(("-", "+")))
+        return any(
+            git_env_name(w.partition("=")[0]) for w in rest[1:] if not w.startswith(("-", "+"))
+        )
     if name == "set":
-        return any(re.fullmatch(r"-[a-zA-Z]*a[a-zA-Z]*", w) for w in words[1:]) or (
-            "allexport" in words
+        return any(re.fullmatch(r"-[a-zA-Z]*a[a-zA-Z]*", w) for w in rest[1:]) or (
+            "allexport" in rest
         )
     return False
 
 
-def env_unsets(words: Sequence[str]) -> bool:
-    """Tell whether a command runs under ``env -u`` or ``env -i``.
+def git_env_name(name: str) -> bool:
+    """Tell whether a variable decides which repository or settings git reads.
 
     Args:
-        words: The words of a simple command.
+        name: The variable's name.
 
     Returns:
-        Whether an ``env`` among its leading wrappers (after assignments,
-        other wrappers and their options or numbers) unsets variables or
-        starts from an empty environment.
+        Whether it is in ``GIT_ENV_NAMES`` or starts with ``GIT_ENV_PREFIXES``.
     """
-    words = list(words)
-    while words and (
-        ASSIGNMENT.match(words[0])
-        or words[0] in KEYWORDS
-        or (os.path.basename(words[0]) in WRAPPERS and os.path.basename(words[0]) != "env")
-        or words[0].startswith("-")
-        or words[0].replace(".", "").isdigit()
-    ):
-        words.pop(0)
-    if not words or os.path.basename(words[0]) != "env":
-        return False
-    for arg in words[1:]:
-        if ASSIGNMENT.match(arg):
-            continue
-        if not arg.startswith("-"):
-            break
-        if re.fullmatch(r"-[a-zA-Z0-9]*[iu].*|--(ignore-environment|unset)(=.*)?|-", arg):
-            return True
-    return False
+    return name in GIT_ENV_NAMES or name.startswith(GIT_ENV_PREFIXES)
 
 
 def enter_blocks(
@@ -4478,8 +4536,8 @@ def branch_decision(action: Action, repo: str, session: str) -> Decision | None:
     if not hits and action.doubt:
         return Decision(
             "ask",
-            f"cannot be sure which branches {action.what} to {repo} updates ({action.doubt}); "
-            f"{action.remedy}",
+            f"cannot be sure which branches {action.what} to {repo} updates "
+            f"({action.doubt}); {action.remedy}",
         )
     if not hits:
         return None
