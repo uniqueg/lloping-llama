@@ -650,6 +650,42 @@ def test_git_environment_changes_ask(
 
 
 @pytest.mark.parametrize(
+    "owner",
+    [
+        pytest.param("export GIT_DIR={decoy}; bash <<'EOF'", id="export"),
+        pytest.param("GIT_CONFIG_GLOBAL=/x; bash <<'EOF'", id="assignment"),
+        pytest.param("git status; env -u GIT_DIR bash <<'EOF'", id="env-u-owner"),
+        pytest.param("set -a; GIT_DIR={decoy}; bash <<'EOF'", id="set-a"),
+        pytest.param("export GIT_DIR={decoy}; cat <<EOF", id="substitution"),
+    ],
+)
+@pytest.mark.parametrize(
+    "body",
+    [
+        pytest.param("git push origin feat:feat", id="push"),
+        pytest.param(
+            "gh api -X PATCH repos/{{owner}}/{{repo}}/git/refs/heads/{{branch}} -f sha=abc",
+            id="gh-api",
+        ),
+    ],
+)
+def test_git_environment_changes_before_heredoc_bodies_ask(
+    make_repo: Callable[..., Path], config: Path, owner: str, body: str
+) -> None:
+    """Here-document bodies see the environment changes of the commands before their owner."""
+    decoy = make_repo("decoy", origin="../nowhere.git")
+    commit(decoy)
+    repo = make_repo(origin=ORIGIN)
+    commit(repo)
+    line = f"$({body})" if owner.endswith("cat <<EOF") else body
+    text = f"{owner}\n{line}\nEOF".format(decoy=decoy / ".git")
+    result = run(text, repo, config)
+    assert verdict(result) == "ask", text
+    assert result is not None
+    assert "git's environment" in result[1], text
+
+
+@pytest.mark.parametrize(
     "command",
     [
         pytest.param("export FOO=1; git push origin feat:feat", id="other-variable"),
