@@ -685,6 +685,18 @@ def test_git_environment_changes_before_heredoc_bodies_ask(
     assert "git's environment" in result[1], text
 
 
+def test_git_environment_changes_before_substitutions_ask(
+    make_repo: Callable[..., Path], config: Path
+) -> None:
+    """Command substitutions, checked before the line's commands, see its changes too."""
+    repo = make_repo(origin=ORIGIN)
+    commit(repo)
+    result = run("export GIT_DIR=/x/.git; echo $(git push origin feat:feat)", repo, config)
+    assert verdict(result) == "ask"
+    assert result is not None
+    assert "git's environment" in result[1]
+
+
 @pytest.mark.parametrize(
     "command",
     [

@@ -3762,6 +3762,10 @@ def actions_in(
     )
     if (len(simple) > 1 and (together or loops or docs)) or SUBSTITUTION.search(masked):
         shell.compound = True
+    if docs and shell.compound:
+        # Nor has the loop seen the line's changes of git's environment yet;
+        # any command of the line counts, also one after the body's owner
+        shell.env_change = shell.env_change or any(changes_env(c[0]) for c in simple)
     # Command and process substitutions, also inside double quotes, where the
     # tokenizer keeps them in one word; not inside single quotes
     for m in SUBSTITUTION.finditer(masked):
