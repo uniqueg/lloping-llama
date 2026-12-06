@@ -226,19 +226,21 @@ gh api         repos/<owner>/<repo>/... in the endpoint; {owner}/{repo} as for g
 the same command (not out of a subshell); after `popd` the directory counts as unknown.
 
 A `cd` or `pushd` counts only where it runs whenever the commands after it run: first in an
-`&&`/`||` chain (`cd ~/clone && git push origin HEAD:feat`, `cd ~/clone || exit 1; git push origin
-HEAD:feat`) or in a plain sequence (`cd ~/clone; git push origin HEAD:feat`), also in a `{ }` group
-that stands there. Where it may not run, the directory counts as unknown from there on, so a later
-push asks: after `&&` or `||` (also with a newline or a comment in between: `test -d x && cd x; git
-push`), after fish's `and` or `or`, in a pipeline, in the background or in a coprocess (`cd x |
-cat`, `cd x &`, `coproc cd x`), and in an `if`, `while`, `until` or `case` block (also after
-`time`), a loop that isn't unrolled (see below), a function body (`f() { cd x; }`, `function f { cd
-x; }`) or a `{ }` group (fish: `begin`) after `&&` or `||`, the block's condition included (`if cd
-x; then ...`). Use `git -C <dir>` there instead. A `{ }` group or block in a pipeline or in the
-background (`{ cd x; } | cat`) runs in a subshell, so the directory after it is the one before it. A
-push after a `cd` or any other command still asks where its branch comes from the checkout (see
-[Pushes after other commands](#pushes-after-other-commands)): name the destination (`git push origin
-HEAD:<branch>`), or run `git -C <dir> push ...` as a command of its own.
+`&&`/`||` chain (`cd ~/clone && git push origin HEAD:feat`, `cd ~/clone || exit 1; git push
+origin HEAD:feat`) or in a plain sequence (`cd ~/clone; git push origin HEAD:feat`), also in a `{ }`
+group that stands there. Where it may not run, the
+directory counts as unknown from there on, so a later push asks: after `&&` or `||` (also with a
+newline or a comment in between: `test -d x && cd x; git push`), after fish's `and` or `or`, in a
+pipeline, in the background or in a coprocess (`cd x | cat`, `cd x &`, `coproc cd x`), and in an
+`if`, `while`, `until` or `case` block (also after `time`), a loop that isn't unrolled (see below),
+a function body (`f() { cd x; }`, `function f { cd x; }`) or a `{ }` group (fish: `begin`)
+after `&&` or `||`, the block's condition
+included (`if cd x; then ...`). Use `git -C <dir>` there instead. A `{ }` group or block in a
+pipeline or in the background (`{ cd x; } | cat`) runs in a subshell, so the directory after it is
+the one before it. A push after a `cd` or any other command still asks where its branch comes from
+the checkout (see [Pushes after other commands](#pushes-after-other-commands)): name the
+destination (`git push origin HEAD:<branch>`), or run `git -C <dir> push ...` as a command of its
+own.
 
 A comment runs from a `#` at the start of a word to the end of the line. A quoted or escaped `#`
 (`git commit -m '#1'`, `"a#b"`, `\#`), a `#` inside a word (`x#y`, `${x#y}`, `Fix\ #1`, `x\` and
@@ -263,7 +265,11 @@ Variables assigned or exported earlier in the same command
 (`S=/tmp/x; git -C $S/work push origin HEAD:feat`) are expanded, also from the hook's
 environment. A variable counts as unknown when it is set by `read`, `unset` or a command
 substitution, or where the assignment may not run in the command's own shell: after `&&` or `||`,
-in a pipeline, a subshell, a conditional or a loop.
+in a pipeline, a subshell, a conditional, a loop, a function body or a coprocess. In a function
+body, every variable counts as unknown, since the body expands them where the function is called.
+A variable that a `trap` string assigns counts as unknown for the rest of the line, and so does
+the directory if the string may change it (see
+[Pushes after other commands](#pushes-after-other-commands)).
 
 A `for` loop over a literal list (`for r in a b; do gh pr merge 1 --repo org/$r; done`) is checked
 once per value, with the loop variable set to that value, and the strictest verdict counts: the
@@ -471,22 +477,27 @@ profile except `contributor`, and were left to rulesets.
 
 ### Pushes after other commands
 
-The gate reads the current branch, the local branches, the push settings and upstreams when the hook
-runs, before any command of the line. Where another command runs before the push or alongside it, it
-may change them (`git checkout -B main && git push origin HEAD` pushes `main`). Such commands are:
-earlier commands of a list (`&&`, `||`, `;`, newlines) or of a `bash -c` string, `cd` and
-assignments included; every other command of the line if it holds a pipeline (`|`, also `2>&1 | tail
--5`), a background command (`&`) or a coprocess (`coproc`), a command substitution, a loop or a
-here-document body that the gate reads as commands (`bash <<EOF`, `$(...)` in a body); and the
-commands before a git `!` alias. Commands in a function body (`f() { ...; }`, `function f { ...; }`,
-also when the line never calls it) and in a `trap` string (`trap '...' EXIT`, any signal) are
-checked like those of a `bash -c` string, and always count as running after other commands: they run
-wherever the function is called, or when the signal comes. A `trap` string is checked where it is
-set, and again with the directory and the variables the line ends with, where an `EXIT` trap runs.
-Traps that run nothing (`trap - EXIT`, `trap EXIT`, `trap -p`, `trap -l`, `trap '' INT`) change
-nothing. Commands after the push (`git push -u origin HEAD && echo done`) and comments don't count.
-Then a push asks where a refspec has no destination, because git decides where it goes from that
-state:
+The gate reads the current branch, the local branches, the push settings and upstreams when the
+hook runs, before any command of the line. Where another command runs before the push or alongside
+it, it may change them (`git checkout -B main && git push origin HEAD` pushes `main`). Such commands
+are: earlier commands of a list (`&&`, `||`, `;`, newlines) or of a `bash -c` string, `cd` and
+assignments included; every other command of the line if it holds a pipeline (`|`, also
+`2>&1 | tail -5`), a background command (`&`) or a coprocess (`coproc`), a command substitution,
+a loop or a here-document body that the gate reads as commands (`bash <<EOF`, `$(...)` in a body);
+and the commands before a git `!` alias. Commands in a function body (`f() { ...; }`, `function f
+{ ...; }`, zsh's `function f g { ...; }`, also when the line never calls it) and in a `trap`
+string (`trap '...' EXIT`, any signal) are checked like those of a `bash -c` string, and always
+count as running after other commands: they run wherever the function is called, or when the
+signal comes. Every `trap` string is checked where it is set, and again with the directory and the
+variables the line ends with, where an `EXIT` trap runs. `DEBUG`, `ERR` and `RETURN` traps run
+between the line's commands, so a `trap` string that changes the directory (`cd`, `pushd`,
+`popd`) leaves it unknown for the rest of the line, and the variables it assigns stay unknown,
+whatever the signal. Traps that reset, print or ignore signals (`trap - EXIT`, `trap EXIT`,
+`trap -p`, `trap -l`, `trap '' INT`) run no commands of their own; like any other command, they
+still count before a push. Commands after the push
+(`git push -u origin HEAD && echo done`) and comments don't
+count. Then a push asks where a refspec has no destination, because git decides where it goes from
+that state:
 
 - `HEAD` or `@` (also `HEAD:`): the current branch;
 - a branch (`feat`): its upstream, `push.default`, the remote's stored refspecs or a symbolic ref
@@ -526,7 +537,11 @@ counted as commands; both pass.
 
 Changed in 0.7.3: before, commands in a function body defined with the keyword (`function f {
 git push origin HEAD:main; }`), in a coprocess (`coproc git push origin HEAD:main`) and in a `trap`
-string weren't checked, and a coprocess didn't count like `&`; all three are checked as above.
+string weren't checked, and a coprocess didn't count like `&`. All three are checked as above.
+Variables in a function body count as unknown, and assignments in one (`function f { B=main; }`)
+no longer count as set for the commands after it. Every `trap` string is checked again where the
+line ends, and a `trap` string that changes the directory or assigns variables leaves them unknown
+for the rest of the line.
 
 ### API writes
 
@@ -625,12 +640,15 @@ Changed in 0.7.1: before, `gh api` ref updates (`git/refs`), contents writes, br
 The gate guards against mistakes, not against a determined adversary. It reads the shell syntax that
 agents write: chains (`&&`, `||`, `;`, `|`, newlines), subshells, command and process substitution
 (also in double quotes), loops and conditionals (`do`, `then`, `{`, `!`, fish's `and`/`or`),
-function bodies, coprocesses, `trap` strings, `VAR=value` prefixes, wrappers such as `env`, `sudo`,
-`timeout` and `command`, `bash -c`, `eval`, redirections and git aliases. It does not see through
-scripts in files, functions defined elsewhere (a call of `f` alone), `xargs` input or gh and glab
-aliases (`gh alias set`, `glab alias set`); variables assigned in a `{ ...; }` group or a function
-body count as set. A function body is read with the directory and the variables where it is defined,
-not where the function is called. Words that hold the replace string of `xargs -I`, `-i` or
+function bodies, coprocesses, `trap` strings,
+`VAR=value` prefixes, wrappers such as `env`, `sudo`, `timeout` and `command`, `bash -c`, `eval`,
+redirections and git aliases. It does not see through scripts in files, functions defined
+elsewhere (a call of `f` alone), `xargs` input
+or gh and glab aliases (`gh alias set`, `glab alias set`); variables assigned in a `{ ...; }` group
+count as set. A function body is read where it is defined, with the variables unknown and the
+directory as unknown after a `cd` in it; where the function is called isn't followed. After a
+fish `function f` header or a body that isn't a `{ }` group (`f() ( ... )`), the rest of the line
+counts as the body. Words that hold the replace string of `xargs -I`, `-i` or
 `--replace` count as unexpanded, because xargs fills its input in there (`echo main | xargs -I@ gh
 api .../git/refs/heads/@` asks). A quoted argument made only of operator characters (e.g. `-o ";"`)
 splits the command there.
