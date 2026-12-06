@@ -620,6 +620,7 @@ def test_heredoc_bodies_after_other_commands_ask(
         pytest.param("declare -x GIT_DIR={decoy}; declare +x GIT_DIR; {push}", id="declare-plus-x"),
         pytest.param("export GIT_DIR={decoy}; env -u GIT_DIR {push}", id="env-u"),
         pytest.param("git status; env -i PATH=/usr/bin {push}", id="env-i"),
+        pytest.param("git status; timeout 5 env --unset=HOME {push}", id="env-unset-wrapped"),
         pytest.param("set -a; GIT_DIR={decoy}; {push}", id="set-a"),
         pytest.param("set -o allexport; GIT_DIR={decoy}; {push}", id="allexport"),
         pytest.param("unset XDG_CONFIG_HOME; {push}", id="unset"),
@@ -655,6 +656,9 @@ def test_git_environment_changes_ask(
         pytest.param("GIT_DIR=.git git push origin feat:feat", id="prefix"),
         pytest.param("git push origin feat:feat; export GIT_DIR=/x", id="after"),
         pytest.param("export GIT_DIR=.git", id="no-push"),
+        pytest.param("git status; env FOO=1 git push origin feat:feat", id="env-assignment"),
+        pytest.param("git status; env -v git push origin feat:feat", id="env-option"),
+        pytest.param("git status; env -v", id="env-alone"),
     ],
 )
 def test_other_environment_changes_pass(

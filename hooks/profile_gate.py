@@ -235,6 +235,13 @@ BODY_RUNNERS = frozenset({"source", ".", "eval"})
 # Shell keywords that open and close compound commands, whose parts may not run
 BLOCK_OPENERS = frozenset({"if", "while", "until", "for", "select", "case"})
 BLOCK_CLOSERS = frozenset({"fi", "done", "esac"})
+# Variables that decide which repository and settings git reads; the
+# GIT_CONFIG prefix covers GIT_CONFIG, GIT_CONFIG_GLOBAL, GIT_CONFIG_COUNT, ...
+GIT_ENV_NAMES = frozenset(
+    {"GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_NAMESPACE", "HOME"}
+    | {"XDG_CONFIG_HOME"}
+)
+GIT_ENV_PREFIXES = ("GIT_CONFIG",)
 # Openers of blocks that may run their commands more than once
 LOOP_OPENERS = frozenset({"while", "until", "for", "select"})
 # Reserved words of bash that may stand before a block's opener or closer
@@ -552,24 +559,22 @@ class Shell:
             or ``url.*`` keys, so that git's answers may be outdated.
         alias_config: Whether an earlier ``git config`` wrote ``alias.*``
             keys, which can't be looked up before the command runs.
-        push_config: Whether an earlier ``git config`` wrote ``push.*`` or
-            ``branch.*`` keys, which may decide where git pushes a refspec
-            without destination. A heuristic: other ways to set an upstream
-            (``git branch -u``, ``git push -u``) aren't recorded; a push
-            checks the upstreams that exist when the hook runs instead.
-        ref_change: Whether an earlier command ran ``git symbolic-ref`` or
-            ``git update-ref``, which may turn a branch into a symbolic
-            ref to another one.
+        env_change: Whether a command changed git's environment so far
+            (``GIT_ENV_NAMES``): assigned, exported, un-exported or unset
+            such a variable, ran ``env -u`` or ``env -i``, or turned on
+            ``set -a``, so that the gate's git calls may read another
+            repository or other settings than git does.
         exported: Variables exported earlier in the command line, which the
             commands after it see in their environment.
         unrolled: How many commands unrolling ``for`` loops has added so far,
             limited to ``MAX_LOOP_COMMANDS`` for the whole command line.
         compound: Whether another command runs before the current one or
             alongside it (an earlier command of a list or a shell string, a
-            pipeline or ``&`` in the line, a substitution, a loop with other
-            commands), so that it may change a file, the current branch or
-            other local state before a gated command reads it. Commands
-            after it don't count; comments aren't commands.
+            pipeline or ``&`` in the line, a substitution, a loop or a
+            here-document body read as commands, with other commands), so
+            that it may change a file, the current branch or other local
+            state before a gated command reads it. Commands after it don't
+            count; comments aren't commands.
         ran: Whether a command of the line was checked already, so that
             the commands after it count as compound.
     """
@@ -578,8 +583,7 @@ class Shell:
     remotes: dict[str, list[str]] = field(default_factory=dict)
     remote_config: bool = False
     alias_config: bool = False
-    push_config: bool = False
-    ref_change: bool = False
+    env_change: bool = False
     exported: set[str] = field(default_factory=set)
     unrolled: int = 0
     compound: bool = False
@@ -1322,6 +1326,7 @@ def push_action(args: Sequence[str], git_opts: Sequence[str], ctx: Context) -> l
     Raises:
         GateError: If the target repository can't be determined.
     """
+    check_env(ctx, "`git push`")
     remote: str | None = None
     positionals: list[str] = []
     force = False
@@ -1385,37 +1390,47 @@ def push_action(args: Sequence[str], git_opts: Sequence[str], ctx: Context) -> l
             force,
             branches=None if branches is None else tuple(dict.fromkeys(branches)),
             remote_head=remote_head(remote, git_opts, ctx),
-            doubt=push_doubt(positionals, every_branch, tags, git_opts, ctx),
+            doubt=push_doubt(positionals, every_branch, tags, ctx),
             remedy="run it in a command of its own, or name the remote and the destination "
             "literally (`git push origin HEAD:<branch>`)",
         )
     ]
 
 
-def push_doubt(
-    positionals: Sequence[str],
-    every_branch: bool,
-    tags: bool,
-    git_opts: Sequence[str],
-    ctx: Context,
-) -> str:
+def check_env(ctx: Context, what: str) -> None:
+    """Refuse to read git's state after an earlier change of its environment.
+
+    Args:
+        ctx: The command's context.
+        what: The gated command, for the message.
+
+    Raises:
+        GateError: If another command runs before the gated one or alongside
+            it and the line changed git's environment so far.
+    """
+    if ctx.shell.compound and ctx.shell.env_change:
+        raise GateError(
+            f"cannot tell what {what} updates: an earlier command in the same line changes "
+            "git's environment (GIT_DIR, GIT_CONFIG*, HOME, ...); run it in a command of its own"
+        )
+
+
+def push_doubt(positionals: Sequence[str], every_branch: bool, tags: bool, ctx: Context) -> str:
     """Tell whether an earlier command may change what a push updates.
 
     The gate reads the current branch, the local branches and the push
     settings when the hook runs, but the commands before ``git push`` in the
     same line run first and may change them (``git checkout -B main && git
-    push origin HEAD``). A destination named literally (``HEAD:feat``,
-    ``feat:feat``) doesn't depend on them; a branch named without one
-    (``feat``) does where git may push it elsewhere: after ``git config``
-    writes of push or branch settings, ``git symbolic-ref`` or ``git
-    update-ref``, under ``push.default=upstream``, or where the branch has
-    an upstream of another name.
+    push origin HEAD``). Only a destination named literally (``HEAD:feat``,
+    ``feat:feat``) doesn't depend on them: git may push a refspec without
+    one elsewhere, through its upstream, ``push.default``, the remote's
+    stored refspecs or a symbolic ref, which commands the gate doesn't
+    follow can change (another tool writing ``.git``, a git ``!`` alias).
 
     Args:
         positionals: The remote and the refspecs, as given.
         every_branch: Whether the push names ``--all`` or ``--branches``.
         tags: Whether the push names ``--tags``.
-        git_opts: Global git options of the command.
         ctx: The command's context.
 
     Returns:
@@ -1432,8 +1447,6 @@ def push_doubt(
     refspecs = positionals[1:]
     if not refspecs and not tags:
         return changed("the current branch or the push settings")
-    # Read once, on the first refspec without destination that needs it
-    upstream_mode: bool | None = None
     for spec in refspecs:
         src, colon, dst = spec.removeprefix("+").partition(":")
         if dst:
@@ -1442,19 +1455,7 @@ def push_doubt(
             return changed("the local branches")
         if src in ("HEAD", "@"):
             return changed("the current branch")
-        if ctx.shell.push_config:
-            return changed("the push settings")
-        if ctx.shell.ref_change:
-            return changed(f"what {src!r} points to")
-        if upstream_mode is None:
-            upstream_mode = push_renames(positionals[0], git_opts, ctx)[1]
-        local = src.removeprefix("refs/heads/").removeprefix("heads/")
-        upstream = run_git([*git_opts, "config", "--get", f"branch.{local}.merge"], ctx)
-        # push.default may also be set where the gate doesn't look
-        # (GIT_CONFIG_* in the environment, include.path, an edited
-        # .git/config), so any upstream of another name counts
-        if upstream_mode or (upstream and upstream.removeprefix("refs/heads/") != local):
-            return changed(f"the upstream of {src!r}")
+        return changed(f"where git pushes {src!r}")
     return ""
 
 
@@ -1891,9 +1892,6 @@ def git_actions(words: Sequence[str], ctx: Context, depth: int) -> list[Action]:
         record_remote(args, ctx)
     if sub == "config":
         record_config(args, ctx)
-    if sub in ("symbolic-ref", "update-ref"):
-        # Reads count too: telling them apart isn't worth the risk
-        ctx.shell.ref_change = True
     if sub in GIT_BUILTINS:
         return []
     if ctx.shell.alias_config:
@@ -1903,17 +1901,13 @@ def git_actions(words: Sequence[str], ctx: Context, depth: int) -> list[Action]:
         return []
     if alias.startswith("!"):
         # The alias runs in a shell of its own, after the commands before it
-        shell = Shell(
-            compound=ctx.shell.compound,
-            push_config=ctx.shell.push_config,
-            ref_change=ctx.shell.ref_change,
-        )
+        shell = Shell(compound=ctx.shell.compound, env_change=ctx.shell.env_change)
         return actions_in(alias[1:] + " " + shlex.join(args), ctx.cwd, depth + 1, shell)
     return git_actions(["git", *git_opts, *shlex.split(alias), *args], ctx, depth + 1)
 
 
 def record_config(args: Sequence[str], ctx: Context) -> None:
-    """Note a ``git config`` call that changes remotes, aliases or push settings.
+    """Note a ``git config`` call that changes remotes or aliases.
 
     Reads (``--get``, ``--list``, ``get``, ``list``) change nothing.
 
@@ -1930,8 +1924,6 @@ def record_config(args: Sequence[str], ctx: Context) -> None:
         ctx.shell.remote_config = True
     if any(k.startswith("alias.") for k in keys):
         ctx.shell.alias_config = True
-    if any(k.startswith(("push.", "branch.")) for k in keys):
-        ctx.shell.push_config = True
 
 
 def record_remote(args: Sequence[str], ctx: Context) -> None:
@@ -2522,6 +2514,7 @@ def api_branch_write(
     route, m = next(((r, m) for r, m in matched if m), (None, None))
     if route is None or m is None:
         return None
+    check_env(ctx, write.what)
     path = m[1] if route.pattern.groups else None
     hint = (
         "git/refs/heads/<branch> in the endpoint, or -f ref=refs/heads/<branch> for a POST"
@@ -3762,7 +3755,12 @@ def actions_in(
     items = command_items(tokens)
     together = any(isinstance(i, str) and i in PIPES for i in items)
     loops = any(block_word(c[0]) in LOOP_OPENERS for c in commands)
-    if (len(simple) > 1 and (together or loops)) or SUBSTITUTION.search(masked):
+    # Here-document bodies are checked before the commands: where the line
+    # has others, they may run before the body's
+    docs = any(
+        body_is_code(d.line) or (d.expands and SUBSTITUTION.search(d.body)) for d in heredocs
+    )
+    if (len(simple) > 1 and (together or loops or docs)) or SUBSTITUTION.search(masked):
         shell.compound = True
     # Command and process substitutions, also inside double quotes, where the
     # tokenizer keeps them in one word; not inside single quotes
@@ -3810,6 +3808,7 @@ def actions_in(
         # run before it (a shell string's own commands run inside it)
         counts = not commented and not words[0].startswith("#")
         shell.compound = shell.compound or (counts and shell.ran)
+        shell.env_change = shell.env_change or changes_env(words)
         ctx = Context(cwd, shell=shell)
         words = strip_wrappers(words, ctx)
         if not words:
@@ -3862,6 +3861,76 @@ def actions_in(
             actions += glab_actions(words, ctx)
         shell.ran = shell.ran or counts
     return actions
+
+
+def changes_env(words: Sequence[str]) -> bool:
+    """Tell whether a command changes git's environment for later commands.
+
+    Counted: an assignment on its own, ``export``, ``declare``, ``typeset``,
+    ``local``, ``readonly`` or ``unset`` of a name in ``GIT_ENV_NAMES`` (or
+    starting with ``GIT_CONFIG``), in any form (``export -n``,
+    ``declare +x``); ``env -u`` and ``env -i``, also as a wrapper of the
+    command itself; ``set -a`` and ``set -o allexport``, after which plain
+    assignments are exported. ``VAR=value`` prefixes of another command
+    don't count: they last only for that command, and the gate reads them
+    for the command they belong to.
+
+    Args:
+        words: The words of a simple command, assignments and wrappers
+            included.
+
+    Returns:
+        Whether the command makes such a change.
+    """
+
+    def git_name(word: str) -> bool:
+        name = word.partition("=")[0]
+        return name in GIT_ENV_NAMES or name.startswith(GIT_ENV_PREFIXES)
+
+    if env_unsets(words):
+        return True
+    name = os.path.basename(words[0])
+    if all(ASSIGNMENT.match(w) for w in words):
+        return any(git_name(w) for w in words)
+    if name in ("export", "declare", "typeset", "local", "readonly", "unset"):
+        return any(git_name(w) for w in words[1:] if not w.startswith(("-", "+")))
+    if name == "set":
+        return any(re.fullmatch(r"-[a-zA-Z]*a[a-zA-Z]*", w) for w in words[1:]) or (
+            "allexport" in words
+        )
+    return False
+
+
+def env_unsets(words: Sequence[str]) -> bool:
+    """Tell whether a command runs under ``env -u`` or ``env -i``.
+
+    Args:
+        words: The words of a simple command.
+
+    Returns:
+        Whether an ``env`` among its leading wrappers (after assignments,
+        other wrappers and their options or numbers) unsets variables or
+        starts from an empty environment.
+    """
+    words = list(words)
+    while words and (
+        ASSIGNMENT.match(words[0])
+        or words[0] in KEYWORDS
+        or (os.path.basename(words[0]) in WRAPPERS and os.path.basename(words[0]) != "env")
+        or words[0].startswith("-")
+        or words[0].replace(".", "").isdigit()
+    ):
+        words.pop(0)
+    if not words or os.path.basename(words[0]) != "env":
+        return False
+    for arg in words[1:]:
+        if ASSIGNMENT.match(arg):
+            continue
+        if not arg.startswith("-"):
+            break
+        if re.fullmatch(r"-[a-zA-Z0-9]*[iu].*|--(ignore-environment|unset)(=.*)?|-", arg):
+            return True
+    return False
 
 
 def enter_blocks(

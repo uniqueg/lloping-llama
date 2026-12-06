@@ -16,10 +16,10 @@ import profile_gate as pg
 
 Result = tuple[str, str] | None
 
-# Remote and branch of the pushes that must pass after other commands: a bare
-# push or HEAD there asks, because an earlier command may switch the branch
-# (see test_profile_gate_branches.py)
-TARGET = "origin feature"
+# Remote and refspec of the pushes that must pass after other commands: a bare
+# push, HEAD or a branch without destination there asks, because an earlier
+# command may change where it goes (see test_profile_gate_branches.py)
+TARGET = "origin feature:feature"
 
 
 def run(
@@ -1255,7 +1255,7 @@ def test_reading_git_config_changes_nothing(
 ) -> None:
     """Reading remote settings or aliases earlier in the command doesn't make a push ask."""
     repo = make_repo(origin="git@github.com:you/tool.git")
-    command = "git config --get remote.origin.url; git config --get alias.x; git push origin x"
+    command = "git config --get remote.origin.url; git config --get alias.x; git push origin x:x"
     assert run(command, repo, profiles_list) is None
 
 
