@@ -46,7 +46,7 @@ import urllib.parse
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Literal, get_args
+from typing import Any, Literal, NamedTuple, get_args
 
 CONFIG_ENV = "LLOPING_LLAMA_PROFILES"
 STATE_ENV = "LLOPING_LLAMA_STATE_DIR"
@@ -267,6 +267,12 @@ GIT_PATH_OPTIONS = frozenset({"-C", "--git-dir", "--work-tree"})
 MAX_LOOP_COMMANDS = 256
 # Commands that change the working directory
 DIR_CHANGERS = frozenset({"cd", "pushd", "popd"})
+# Commands that assign the variables they name (best effort; any argument
+# that is a name counts)
+ASSIGNERS = frozenset(
+    {"export", "declare", "typeset", "local", "readonly", "read", "unset", "for", "select"}
+    | {"mapfile", "readarray", "printf", "getopts"}
+)
 IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 # Values that turn a boolean git setting off
 FALSE_VALUES = frozenset({"false", "no", "off", "0"})
@@ -584,6 +590,15 @@ class Shell:
             count; comments aren't commands.
         ran: Whether a command of the line was checked already, so that
             the commands after it count as compound.
+        opaque: Whether the commands checked now stand in a function body,
+            which expands its variables only where the function is called:
+            variables count as unknown there, and its assignments as not
+            set.
+        volatile: Variables that a ``trap`` string assigns: the trap may
+            run before any later command (``DEBUG``, ``ERR``, ``RETURN``),
+            so they count as unknown for the rest of the line.
+        lost_dir: Whether a ``trap`` string changes the directory, so that
+            it counts as unknown for the rest of the line.
     """
 
     variables: dict[str, str] = field(default_factory=dict)
@@ -595,6 +610,39 @@ class Shell:
     unrolled: int = 0
     compound: bool = False
     ran: bool = False
+    opaque: bool = False
+    volatile: set[str] = field(default_factory=set)
+    lost_dir: bool = False
+
+
+class Block(NamedTuple):
+    """An open block or ``{ }`` group (see ``enter_blocks``).
+
+    Attributes:
+        conditional: Whether its commands may not run.
+        cwd: The directory before it, or None if unknown.
+        function: Whether it is a function's body, which runs only where
+            the function is called.
+    """
+
+    conditional: bool
+    cwd: Path | None
+    function: bool = False
+
+
+class PendingTrap(NamedTuple):
+    """A ``trap`` string, checked again where the line ends (see ``recheck_traps``).
+
+    Attributes:
+        raw: The string as given; in single quotes, its variables expand
+            only when it runs.
+        checked: The string as checked where it was set.
+        cwd: The directory where it was set.
+    """
+
+    raw: str
+    checked: str
+    cwd: Path | None
 
 
 @dataclass
@@ -964,7 +1012,7 @@ def command_list(tokens: Sequence[str]) -> list[Command]:
         if head in BLOCK_OPENERS:
             block += 1
         # A coprocess runs alongside the line, in a subshell, like ``&``
-        coproc = coproc_index(item) is not None
+        coproc = is_coproc(item)
         sure = (
             depth <= 0
             and block == 0
@@ -1160,42 +1208,32 @@ def block_word(words: Sequence[str]) -> str | None:
         ``do if x``) and a ``coproc`` with its name (``while`` in ``coproc
         while x``), or None if there is none.
     """
-    start = coproc_index(words)
+    start = coproc_command(words)
     if start is None:
         start = leading(words, LEADING_KEYWORDS)
     return next(iter(words[start:]), None)
 
 
-def coproc_index(words: Sequence[str]) -> int | None:
+def coproc_command(words: Sequence[str], start: int = 0) -> int | None:
     """Find the command of a coprocess (``coproc [NAME] command``).
-
-    Args:
-        words: The words of a simple command.
-
-    Returns:
-        The index of the coprocess's command (after ``coproc`` and its
-        name), or None if the command starts no coprocess.
-    """
-    start = leading(words, LEADING_KEYWORDS)
-    if words[start : start + 1] != ["coproc"]:
-        return None
-    return coproc_skip(words, start)
-
-
-def coproc_skip(words: Sequence[str], index: int) -> int:
-    """Skip ``coproc`` and the coprocess's name.
 
     Bash takes the word after ``coproc`` for the name only if a compound
     command follows it (``coproc ship { ...; }``); otherwise it is the
-    command (``coproc git push``).
+    command (``coproc git push``). Keywords before ``coproc`` (``then``,
+    ``do``, ...) are skipped.
 
     Args:
         words: The words of a simple command.
-        index: The index of ``coproc``.
+        start: Where to look for ``coproc`` (after assignments and
+            wrappers, see ``strip_wrappers``).
 
     Returns:
-        The index of the coprocess's command.
+        The index of the coprocess's command (after ``coproc`` and its
+        name), or None if no coprocess starts there.
     """
+    index = start + leading(words[start:], LEADING_KEYWORDS)
+    if words[index : index + 1] != ["coproc"]:
+        return None
     index += 1
     name, following = words[index : index + 1], words[index + 1 : index + 2]
     if name and name[0] not in COMPOUND_STARTS and following and following[0] in COMPOUND_STARTS:
@@ -1203,26 +1241,46 @@ def coproc_skip(words: Sequence[str], index: int) -> int:
     return index
 
 
-def function_body(words: Sequence[str]) -> list[str] | None:
-    """Get the body of a function defined with the keyword (``function f { ...``).
-
-    The tokenizer keeps ``function f { git push`` in one simple command
-    (``function f() {`` splits at the parentheses). Nested definitions
-    (``function f { function g { ...``) give the innermost body.
+def is_coproc(words: Sequence[str]) -> bool:
+    """Tell whether a simple command starts a coprocess.
 
     Args:
         words: The words of a simple command.
 
     Returns:
-        The words of the body's first command, ``{`` included, or None if
-        the command defines no function with a body on the same line.
+        Whether ``coproc`` stands first, after keywords.
+    """
+    return coproc_command(words) is not None
+
+
+def function_body(words: Sequence[str]) -> list[str] | None:
+    """Get the body of a function defined with the keyword (``function f { ...``).
+
+    The tokenizer keeps ``function f { git push`` in one simple command
+    (``function f() {`` splits at the parentheses). zsh takes every word
+    up to the body for a name (``function f g { ...``), and runs an
+    anonymous ``function { ...`` at once. Nested definitions (``function f
+    { function g { ...``) give the innermost body.
+
+    Args:
+        words: The words of a simple command.
+
+    Returns:
+        The words of the body's first command, from the word that starts
+        it (``{``, ``if``, ...); an empty list for a header without body
+        (``function f``, ``function f()``, fish's ``function f -d x``),
+        whose body follows; None if the command defines no function.
     """
     body = None
     while True:
         start = leading(words, KEYWORDS)
-        if words[start : start + 1] != ["function"] or len(words) <= start + 2:
+        if words[start : start + 1] != ["function"]:
             return body
-        body = words = list(words[start + 2 :])
+        rest = words[start + 1 :]
+        end = next((i for i, w in enumerate(rest) if w in COMPOUND_STARTS), None)
+        if end is None:
+            return []
+        body = words = list(rest[end:])
 
 
 def leading(words: Sequence[str], keywords: frozenset[str]) -> int:
@@ -1267,8 +1325,9 @@ def strip_wrappers(words: list[str], ctx: Context) -> list[str]:
         if word in KEYWORDS:
             i += 1
             continue
-        if word == "coproc":
-            i = coproc_skip(words, i)
+        command = coproc_command(words, i)
+        if command is not None:
+            i = command
             continue
         name = os.path.basename(word)
         if name not in WRAPPERS:
@@ -3810,8 +3869,11 @@ def expand(word: str, shell: Shell) -> str:
         shell: The shell state.
 
     Returns:
-        The word with known variables replaced; unknown ones stay as they are.
+        The word with known variables replaced; unknown ones stay as they
+        are, and so do all in a function body (``Shell.opaque``).
     """
+    if shell.opaque:
+        return word
 
     def value(m: re.Match[str]) -> str:
         name = m[1] or m[2]
@@ -3825,7 +3887,9 @@ def remember(assignments: Mapping[str, str], shell: Shell) -> None:
 
     A value that still holds ``$`` or a backquote after expansion (e.g. one
     set by a command substitution) can't be told: the variable is forgotten,
-    so that a later ``$NAME`` stays unresolved.
+    so that a later ``$NAME`` stays unresolved. So are variables that a trap
+    assigns (``Shell.volatile``) and all assignments in a function body
+    (``Shell.opaque``).
 
     Args:
         assignments: Names and raw values.
@@ -3834,7 +3898,8 @@ def remember(assignments: Mapping[str, str], shell: Shell) -> None:
     for name, raw in assignments.items():
         value = expand(raw, shell)
         # "$NAME" marks the variable as unknown, also over the environment
-        shell.variables[name] = "$" + name if "$" in value or "`" in value else value
+        unknown = "$" in value or "`" in value or shell.opaque or name in shell.volatile
+        shell.variables[name] = "$" + name if unknown else value
 
 
 def forget(names: Iterable[str], shell: Shell) -> None:
@@ -3896,13 +3961,22 @@ def actions_in(
     shell.unrolled += len(unrolled) - len(commands)
     if shell.unrolled > MAX_LOOP_COMMANDS:
         raise GateError("the command's loops unroll into too many commands to check")
-    # Per open block or { } group: whether its commands may not run, and the
-    # directory before it
-    blocks: list[tuple[bool, Path | None]] = []
-    # Trap strings as given (single quotes keep variables for later), with
-    # the string as checked and the directory where they were set
-    traps: list[tuple[str, str, Path | None]] = []
+    blocks: list[Block] = []
+    traps: list[PendingTrap] = []
+    # A function header (``f()``, ``function f``) was the last command: its
+    # body follows. If that isn't a { } group (fish's ``function f``, ``f()
+    # ( ... )``), the rest of the line counts as the body
+    pending = loose = False
+    previous: list[str] = []
+    opaque = shell.opaque
     for words, sure, steady in unrolled:
+        header = words == [")"] and previous == ["("]
+        opens = False
+        if pending and words != ["("] and not header:
+            opens, pending = words[:1] == ["{"], False
+            loose = loose or not opens
+        pending = pending or header
+        previous = words
         if words == ["("]:
             stack.append(cwd)
             continue
@@ -3924,18 +3998,26 @@ def actions_in(
                 cwd = None
                 continue
             uncertain = True
-        else:
-            uncertain, cwd = enter_blocks(words, steady, blocks, cwd)
+        if shell.lost_dir:
+            cwd = None
+        body = function_body(words)
+        inside = loose or opens or body is not None or any(b.function for b in blocks)
+        if not commented:
+            uncertain, cwd = enter_blocks(words, steady, blocks, cwd, opens or bool(body))
         # A comment isn't a command; the commands checked before this one
         # run before it (a shell string's own commands run inside it)
         counts = not commented
         shell.compound = shell.compound or (counts and shell.ran)
-        body = function_body(words)
         if body is not None:
+            words = body
+            pending = pending or not body
+        if inside:
             # A function's body runs wherever the function is called: after
-            # or alongside other commands, never at its definition
-            words, sure = body, False
+            # or alongside other commands, never at its definition, with the
+            # variables and the directory there
+            sure, uncertain = False, True
             shell.compound = shell.compound or counts
+        shell.opaque = opaque or inside
         shell.env_change = shell.env_change or changes_env(words)
         ctx = Context(cwd, shell=shell)
         words = strip_wrappers(words, ctx)
@@ -3979,12 +4061,14 @@ def actions_in(
             if script is not None:
                 actions += actions_in(script, cwd, depth + 1, shell)
         elif name == "trap":
-            script = trap_script(words[1:])
+            script = trap_script(raw[1:])
             if script is not None:
                 # It runs later: on a signal, or where the line ends
                 shell.compound = shell.compound or counts
-                traps.append((trap_script(raw[1:]) or script, script, cwd))
-                actions += actions_in(script, cwd, depth + 1, copy.deepcopy(shell))
+                trap = PendingTrap(script, expand(script, shell), cwd)
+                traps.append(trap)
+                actions += actions_in(trap.checked, cwd, depth + 1, copy.deepcopy(shell))
+                cwd = trap_effects(script, shell, cwd)
         elif name == "git":
             actions += git_actions(words, ctx, depth)
         elif name == "gh":
@@ -3992,12 +4076,69 @@ def actions_in(
         elif name == "glab":
             actions += glab_actions(words, ctx)
         shell.ran = shell.ran or counts
-    for script, checked, where in traps:
-        # An EXIT trap runs in the directory the line ends in, and expands
-        # its variables there
-        if (expand(script, shell), cwd) != (checked, where):
-            actions += actions_in(script, cwd, depth + 1, copy.deepcopy(shell))
+    shell.opaque = opaque
+    return actions + recheck_traps(traps, None if shell.lost_dir else cwd, depth, shell)
+
+
+def recheck_traps(
+    traps: Sequence[PendingTrap], cwd: Path | None, depth: int, shell: Shell
+) -> list[Action]:
+    """Check trap strings again where the line ends, where an ``EXIT`` trap runs.
+
+    A string is checked again if the directory or the string with the
+    line's final variables differs from where it was set.
+
+    Args:
+        traps: The line's trap strings.
+        cwd: The directory the line ends in.
+        depth: The nesting depth of the line.
+        shell: The shell state where the line ends.
+
+    Returns:
+        The gated actions of the strings checked again.
+    """
+    actions: list[Action] = []
+    for trap in traps:
+        if (expand(trap.raw, shell), cwd) != (trap.checked, trap.cwd):
+            actions += actions_in(trap.raw, cwd, depth + 1, copy.deepcopy(shell))
     return actions
+
+
+def trap_effects(script: str, shell: Shell, cwd: Path | None) -> Path | None:
+    """Note what a trap string may change for the rest of the line.
+
+    ``DEBUG``, ``ERR`` and ``RETURN`` traps run between the line's commands,
+    in its shell. Whatever the signal, a string that may change the
+    directory (``cd``, ``pushd``, ``popd`` anywhere in it, or a string the
+    gate can't read) leaves it unknown for the rest of the line
+    (``Shell.lost_dir``), and the variables it may assign stay unknown
+    (``Shell.volatile``). Strings that do neither change nothing.
+
+    Args:
+        script: The trap string as given.
+        shell: The shell state, updated in place.
+        cwd: The directory before the trap.
+
+    Returns:
+        The directory after the trap: None if it may change.
+    """
+    try:
+        commands = simple_commands(tokenize(script))
+    except ValueError:
+        shell.lost_dir = True
+        return None
+    names: set[str] = set()
+    for words in commands:
+        shell.lost_dir = shell.lost_dir or any(os.path.basename(w) in DIR_CHANGERS for w in words)
+        ctx = Context(None)
+        rest = strip_wrappers(list(words), ctx)
+        names.update(ctx.env)
+        if rest and os.path.basename(rest[0]) in ASSIGNERS:
+            names.update(n for n, _, _ in (w.partition("=") for w in rest[1:]))
+    names = {n for n in names if IDENTIFIER.fullmatch(n)}
+    shell.volatile |= names
+    forget(names, shell)
+    return None if shell.lost_dir else cwd
 
 
 def whole_line(
@@ -4033,7 +4174,7 @@ def whole_line(
     """
     simple = [c for c, _, _ in commands if c not in (["("], [")"]) and not is_comment(c)]
     together = any(isinstance(i, str) and i in PIPES for i in command_items(tokens)) or any(
-        coproc_index(c) is not None for c in simple
+        is_coproc(c) for c in simple
     )
     loops = any(block_word(c) in LOOP_OPENERS for c, _, _ in commands)
     docs = any(
@@ -4096,49 +4237,59 @@ def git_env_name(name: str) -> bool:
 
 
 def enter_blocks(
-    words: Sequence[str], steady: bool, blocks: list[tuple[bool, Path | None]], cwd: Path | None
+    words: Sequence[str],
+    steady: bool,
+    blocks: list[Block],
+    cwd: Path | None,
+    function: bool = False,
 ) -> tuple[bool, Path | None]:
     """Tell whether a command may not run, and track the blocks it opens or closes.
 
     A block (``if``, loops, ``case``, a function body, a coprocess's
     group) may skip its commands, so they count as conditional. A ``{ }``
     group (fish: ``begin``) runs its commands whenever it runs, so it is
-    conditional only if its opening command isn't steady. The command's own words count
-    inside the blocks it opens (``if cd x``) and inside those it closes
-    (``done | cat``); unrolled ``for`` loops leave no block. A block or group
-    that ends in a pipeline or in the background (``} | cat``, ``fi &``)
-    ran in a subshell, so the directory goes back to the one before it.
-    Fish's ``end`` closes nothing, so fish blocks stay conditional.
+    conditional only if its opening command isn't steady. The command's
+    own words count inside the blocks it opens (``if cd x``) and inside
+    those it closes (``done | cat``); unrolled ``for`` loops leave no
+    block. A block or group that ends in a pipeline or in the background
+    (``} | cat``, ``fi &``) ran in a subshell, so the directory goes back
+    to the one before it. Fish's ``end`` closes nothing, so fish blocks
+    stay conditional.
 
     Args:
         words: The words of a simple command.
         steady: Whether the command is steady (see ``command_list``).
-        blocks: For each open block or group, whether its commands may not
-            run and the directory before it; updated in place.
+        blocks: The open blocks and groups; updated in place.
         cwd: The directory before the command.
+        function: Whether the command opens a function's body: the blocks
+            it opens count as conditional and as the body.
 
     Returns:
         Whether the command may not run whenever the commands before it at
         the top level ran (or may run in a subshell), and the directory
         after the blocks it closes.
     """
+    opened = len(blocks)
     groups = words[: leading(words, LEADING_KEYWORDS)].count("{")
-    blocks += [(not steady, cwd)] * groups
+    blocks += [Block(not steady, cwd)] * groups
     # Fish's begin and a { after and/or/not are commands in bash, so a later
     # } may close them instead of a real group: they count as conditional
     # and forget the directory, so that such a } can't restore a wrong one
     lead = words[: leading(words, GROUP_PREFIXES)]
-    blocks += [(True, None)] * (lead.count("{") + lead.count("begin") - groups)
-    if function_body(words) is not None:
-        blocks += [(True, cwd)] * words.count("{")
-    start = coproc_index(words)
+    blocks += [Block(True, None)] * (lead.count("{") + lead.count("begin") - groups)
+    if function_body(words):
+        # The groups of the definition and of nested ones
+        blocks += [Block(True, cwd)] * words.count("{")
+    start = coproc_command(words)
     if start is not None and words[start : start + 1] == ["{"]:
         # A coprocess's group runs in a subshell
-        blocks.append((True, None))
+        blocks.append(Block(True, None))
     head = block_word(words)
     if head in BLOCK_OPENERS:
-        blocks.append((True, cwd))
-    uncertain = not steady or any(cond for cond, _ in blocks)
+        blocks.append(Block(True, cwd))
+    if function:
+        blocks[opened:] = [Block(True, b.cwd, True) for b in blocks[opened:]]
+    uncertain = not steady or any(b.conditional for b in blocks)
     closers = len(list(itertools.takewhile(lambda w: w == "}", words)))
     closers = min(closers + (head in BLOCK_CLOSERS), len(blocks))
     if closers:
@@ -4147,7 +4298,7 @@ def enter_blocks(
         if not steady:
             # In a subshell: back to the directory before the outermost
             # block it closes
-            cwd = closed[0][1]
+            cwd = closed[0].cwd
     return uncertain, cwd
 
 

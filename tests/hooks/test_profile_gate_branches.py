@@ -986,6 +986,7 @@ def test_traps_are_checked_with_the_variables_the_line_ends_with(
         pytest.param("trap 'cd {up}' ERR; false; git push origin HEAD:feat", id="err"),
         pytest.param("trap 'pushd {up}' RETURN; git push origin HEAD:feat", id="return"),
         pytest.param("trap 'cd {up}' DEBUG; cd {repo}; git push origin HEAD:feat", id="cd-after"),
+        pytest.param("trap 'echo \"x' DEBUG; git push origin HEAD:feat", id="unreadable"),
     ],
 )
 def test_traps_that_change_the_directory_make_it_unknown(
