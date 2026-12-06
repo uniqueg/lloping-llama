@@ -435,6 +435,23 @@ as for the repository. Where the gate can't tell the branches, it asks: a detach
 push or `HEAD`, a refspec pattern (`refs/heads/*:refs/heads/*`), `HEAD` as destination, or a branch
 list git can't give.
 
+The gate reads the current branch, the local branches and the push settings when the hook runs,
+before any command of the line. So where the command line runs other commands too (a list, a
+pipeline, a command substitution, several commands in `bash -c`, a loop body, or other commands
+before a git `!` alias), a push whose branches come from that state asks, because an earlier command
+may change it (`git checkout -B main && git push origin HEAD`):
+
+- `HEAD` or `@` without destination (also `HEAD:`);
+- no refspec (`git push`, `git push origin`, `--repo origin`), or no remote (`git push --tags`);
+- `--all`, `--branches` or `:` (all local branches);
+- a refspec without destination (`feat`) after a `git config` write of `push.*` or `branch.*` keys,
+  or with `push.default=upstream` (or `tracking`), where git may push it to its upstream.
+
+A destination named literally (`HEAD:feat`, `@:refs/heads/fix`, `feat:feat`), a branch named without
+destination otherwise (`feat`) and tags are read as before, and a protected branch that the gate
+reads still denies. Run such a push in a command of its own, or name the remote and the destination
+(`git push origin HEAD:<branch>`).
+
 A branch is protected if it is:
 
 - the remote's default branch as the clone records it (`refs/remotes/<remote>/HEAD`, set by `git
@@ -460,6 +477,10 @@ commands or a push from a script; rely on rulesets and protected branches for th
 
 Changed in 0.7.0: before, pushes to the default branch and to protected branches passed in every
 profile except `contributor`, and were left to rulesets.
+
+Changed in 0.7.2: before, a push of the current branch or other local state after other commands
+of the same line was read with the state before the line ran, so `git checkout -B main && git push
+origin HEAD` on a feature branch passed and pushed to `main`.
 
 ### API writes
 
@@ -574,12 +595,6 @@ body with an unquoted delimiter (`<<EOF`) are checked, because they run. A `<<` 
 arithmetic (`$((1<<2))`) is no here-document. A delimiter that isn't a plain word, one that goes on
 past the quotes (`<<E"OF"`), or a missing delimiter line leaves the command as it is. Backquotes and
 `$(...)` inside single quotes (also `$'...'`) are text, not substitutions.
-
-The gate reads files and the current branch when the hook runs, before any command of the line.
-For `gh api` branch writes it asks where an earlier command may change them (see [API
-writes](#api-writes)). `git push` has the same gap and isn't covered yet
-([#93](https://github.com/uniqueg/lloping-llama/issues/93)): `git checkout -B main && git push
-origin HEAD` is read with the branch checked out before the line runs.
 
 ## Development
 
