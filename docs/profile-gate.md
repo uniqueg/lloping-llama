@@ -435,22 +435,8 @@ as for the repository. Where the gate can't tell the branches, it asks: a detach
 push or `HEAD`, a refspec pattern (`refs/heads/*:refs/heads/*`), `HEAD` as destination, or a branch
 list git can't give.
 
-The gate reads the current branch, the local branches and the push settings when the hook runs,
-before any command of the line. So where the command line runs other commands too (a list, a
-pipeline, a command substitution, several commands in `bash -c`, a loop body, or other commands
-before a git `!` alias), a push whose branches come from that state asks, because an earlier command
-may change it (`git checkout -B main && git push origin HEAD`):
-
-- `HEAD` or `@` without destination (also `HEAD:`);
-- no refspec (`git push`, `git push origin`, `--repo origin`), or no remote (`git push --tags`);
-- `--all`, `--branches` or `:` (all local branches);
-- a refspec without destination (`feat`) after a `git config` write of `push.*` or `branch.*` keys,
-  or with `push.default=upstream` (or `tracking`), where git may push it to its upstream.
-
-A destination named literally (`HEAD:feat`, `@:refs/heads/fix`, `feat:feat`), a branch named without
-destination otherwise (`feat`) and tags are read as before, and a protected branch that the gate
-reads still denies. Run such a push in a command of its own, or name the remote and the destination
-(`git push origin HEAD:<branch>`).
+A push can also ask because a command before it may change what it pushes (see [Pushes after
+other commands](#pushes-after-other-commands)).
 
 A branch is protected if it is:
 
@@ -478,9 +464,38 @@ commands or a push from a script; rely on rulesets and protected branches for th
 Changed in 0.7.0: before, pushes to the default branch and to protected branches passed in every
 profile except `contributor`, and were left to rulesets.
 
+### Pushes after other commands
+
+The gate reads the current branch, the local branches, the push settings and upstreams when the
+hook runs, before any command of the line. Where another command runs before the push or alongside
+it, it may change them (`git checkout -B main && git push origin HEAD` pushes `main`). Such commands
+are: earlier commands of a list (`&&`, `||`, `;`, newlines) or of a `bash -c` string, `cd` and
+assignments included; every other command of the line if it holds a pipeline (`|`, also
+`2>&1 | tail -5`), a background command (`&`), a command substitution or a loop; and the commands
+before a git `!` alias. Commands after the push (`git push -u origin HEAD && echo done`) and
+comments don't count. Then a push asks where its branches come from that state:
+
+- `HEAD` or `@` without destination (also `HEAD:`);
+- no refspec (`git push`, `git push origin`, `--repo origin`), or no remote (`git push --tags`);
+- `--all`, `--branches` or `:` (all local branches);
+- a branch without destination (`feat`) that has an upstream (`branch.feat.merge`) of another
+  name, because `push.default=upstream` may come from where the gate doesn't look (exported
+  `GIT_CONFIG_*`, `include.path`, an edited `.git/config`); also any such branch after a
+  `git config` write of `push.*` or `branch.*` keys, after `git symbolic-ref` or `git update-ref`,
+  or with `push.default=upstream` (or `tracking`).
+
+So `git commit -m ... && git push -u origin HEAD` now asks: push in a command of its own, as the
+kit's workflow does, or name the remote and the destination (`git push origin HEAD:<branch>`). A
+destination named literally (`HEAD:feat`, `@:refs/heads/fix`, `feat:feat`), a branch without
+destination otherwise (`feat`) and tags are read as before, and a protected branch that the gate
+reads still denies. Variables exported earlier in the line (`export GIT_CONFIG_COUNT=...`) reach
+the gate's git calls like `VAR=value` prefixes, unless their value comes from a command. A branch
+that is a symbolic ref to another (`git symbolic-ref refs/heads/feat refs/heads/main`) also counts
+the branch it points to, in every push.
+
 Changed in 0.7.2: before, a push of the current branch or other local state after other commands
 of the same line was read with the state before the line ran, so `git checkout -B main && git push
-origin HEAD` on a feature branch passed and pushed to `main`.
+origin HEAD` on a feature branch passed and pushed to `main`; now it asks.
 
 ### API writes
 
@@ -559,19 +574,21 @@ it reads is protected anyway (then it denies):
 - the shell may expand a word: a brace expansion in any field or in the endpoint
   (`-fbranch={feat,main}`, `-f{message=m,branch=main}`), a glob character (`*`, `?`, `[`) in a
   field name or in the value of the field that names the branch (`-f branch=ma?n`), `*` or `[` in
-  the endpoint, and `?` in the endpoint where a file matches it or other commands share the line
-  (a `?` otherwise starts the query string). The gate can't tell quoted words from unquoted ones,
-  so this asks also for quoted ones;
+  the endpoint, and `?` in the endpoint where a file matches it or another command runs before the
+  call or alongside it (a `?` otherwise starts the query string). The gate can't tell quoted words
+  from unquoted ones, so this asks also for quoted ones;
 - the branch comes from a file (an `--input` body, `-F branch=@<file>`) or from the current branch
-  (`{branch}`, `:branch`), and the command line runs other commands too (a list, a pipeline, a
-  command substitution, several commands in `bash -c`, a loop body, or other commands before a git
-  `!` alias): an earlier command may change the file or switch the branch before gh runs (`printf
-  main > b.txt && gh api ... -F branch=@b.txt`, `git switch -c main; gh api ... -F
-  branch={branch}`). Run such a call in a command of its own.
+  (`{branch}`, `:branch`), and another command runs before the call or alongside it, as for
+  [pushes](#pushes-after-other-commands): it may change the file or switch the branch before gh
+  runs (`printf main > b.txt && gh api ... -F branch=@b.txt`, `git switch -c main; gh api ... -F
+  branch={branch}`). Run such a call in a command of its own; commands after it don't count.
 
 Changed in 0.7.1: before, `gh api` ref updates (`git/refs`), contents writes, branch merges
 (`merges`), fork syncs (`merge-upstream`) and renames passed in every profile except
 `contributor`, also to the default branch and to protected branches.
+
+Changed in 0.7.2: before, such calls also asked where the other commands of the line ran only after
+them (`gh api ... --input f.json && echo done`).
 
 ## Limits
 
@@ -585,6 +602,11 @@ or a function body count as set. Words that hold the replace string of `xargs -I
 `--replace` count as unexpanded, because xargs fills its input in there (`echo main | xargs -I@ gh
 api .../git/refs/heads/@` asks). A quoted argument made only of operator characters (e.g. `-o ";"`)
 splits the command there.
+
+The gate reads files, the current branch and git settings when the hook runs, before any command of
+the line; `git push` and `gh api` branch writes ask where another command may change them first
+(see [Pushes after other commands](#pushes-after-other-commands) and [API writes](#api-writes)).
+Exported variables whose value comes from a command don't reach its git calls.
 
 Here-document bodies are data (a PR body, a Python script), so they are taken out before the
 command is read: their words neither make it unparsable nor count as commands. Two exceptions: when
