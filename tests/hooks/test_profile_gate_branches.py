@@ -621,6 +621,11 @@ def test_heredoc_bodies_after_other_commands_ask(
         pytest.param("export GIT_DIR={decoy}; env -u GIT_DIR {push}", id="env-u"),
         pytest.param("git status; env -i PATH=/usr/bin {push}", id="env-i"),
         pytest.param("git status; timeout 5 env --unset=HOME {push}", id="env-unset-wrapped"),
+        pytest.param("git status; env -C . -u GIT_DIR {push}", id="env-chdir-u"),
+        pytest.param("git status; nice -n 5 env -u GIT_DIR {push}", id="nice-env-u"),
+        pytest.param("git status; sudo -u x env -i {push}", id="sudo-env-i"),
+        pytest.param("git status; env -vi {push}", id="env-cluster"),
+        pytest.param("git status; env - {push}", id="env-dash"),
         pytest.param("set -a; GIT_DIR={decoy}; {push}", id="set-a"),
         pytest.param("set -o allexport; GIT_DIR={decoy}; {push}", id="allexport"),
         pytest.param("unset XDG_CONFIG_HOME; {push}", id="unset"),
@@ -707,6 +712,10 @@ def test_git_environment_changes_before_substitutions_ask(
         pytest.param("git status; env FOO=1 git push origin feat:feat", id="env-assignment"),
         pytest.param("git status; env -v git push origin feat:feat", id="env-option"),
         pytest.param("git status; env -v", id="env-alone"),
+        pytest.param("git status; env -Sxiu git push origin feat:feat", id="env-split-value"),
+        pytest.param("git status; env -Cdir_u git push origin feat:feat", id="env-chdir-value"),
+        pytest.param("git status; env -C dir_u git push origin feat:feat", id="env-chdir-word"),
+        pytest.param("env -u GIT_DIR git push origin HEAD", id="lone-env-u"),
     ],
 )
 def test_other_environment_changes_pass(
@@ -803,6 +812,25 @@ def test_protected_branch_after_other_commands_still_denies(
     commit(repo)
     assert verdict(run("git status && git push origin HEAD", repo, config)) == "deny"
     assert verdict(run("git status && git push origin feat:main", repo, config)) == "deny"
+
+
+def test_ask_reasons_after_other_commands(make_repo: Callable[..., Path], config: Path) -> None:
+    """The ask says what may change and what to do, for git push and gh api writes."""
+    repo = make_repo(origin=ORIGIN)
+    commit(repo)
+    assert run("git status; git push origin HEAD", repo, config) == (
+        "ask",
+        "profile-gate: cannot be sure which branches git push to you/tool updates (an earlier "
+        "command in the same line may change the current branch); run it in a command of its "
+        "own, or name the remote and the destination literally (`git push origin HEAD:<branch>`)",
+    )
+    endpoint = "repos/{owner}/{repo}/git/refs/heads/{branch}"
+    assert run(f"git status; gh api -X PATCH {endpoint} -f sha=abc", repo, config) == (
+        "ask",
+        f"profile-gate: cannot be sure which branches gh api PATCH {endpoint} to you/tool "
+        "updates (an earlier command in the same line may change the current branch); name the "
+        "branch literally, in a command of its own",
+    )
 
 
 # Profiles
