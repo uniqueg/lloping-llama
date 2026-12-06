@@ -277,8 +277,11 @@ def test_cd_is_followed(make_repo: Callable[..., Path], profiles_list: Path) -> 
     mine = make_repo("mine", origin="git@github.com:you/tool.git")
     assert run("cd ../up && git push", mine, profiles_list) is not None
     assert run("pushd -P ../up && git push", mine, profiles_list) is not None
-    assert run("(cd ../up && git status); git push", mine, profiles_list) is None
-    assert run("cd ../mine; git push", up, profiles_list) is None
+    # Passing pushes after other commands name the branch: a bare push or HEAD
+    # there asks, because an earlier command may switch the branch (see
+    # test_profile_gate_branches.py); the same holds for the tests below
+    assert run("(cd ../up && git status); git push origin feature", mine, profiles_list) is None
+    assert run("cd ../mine; git push origin feature", up, profiles_list) is None
     assert run(") git push", mine, profiles_list) is None
 
 
@@ -337,18 +340,18 @@ def test_conditional_cd_makes_the_directory_unknown(
 @pytest.mark.parametrize(
     "command",
     [
-        "cd ../mine && git push",
-        "cd ../mine; git push",
-        "cd ../mine\ngit push",
-        "{ cd ../mine; }; git push",
-        "{ cd ../mine; } && git push",
-        "! cd ../mine; git push",
-        "true && (cd ../up); cd ../mine; git push",
-        "sleep 1 & cd ../mine; git push",
-        "if true; then :; fi; cd ../mine; git push",
-        "cd ../mine || exit 1; git push",
-        "# note\ncd ../mine; git push",
-        "time cd ../mine; git push",
+        "cd ../mine && git push origin feature",
+        "cd ../mine; git push origin feature",
+        "cd ../mine\ngit push origin feature",
+        "{ cd ../mine; }; git push origin feature",
+        "{ cd ../mine; } && git push origin feature",
+        "! cd ../mine; git push origin feature",
+        "true && (cd ../up); cd ../mine; git push origin feature",
+        "sleep 1 & cd ../mine; git push origin feature",
+        "if true; then :; fi; cd ../mine; git push origin feature",
+        "cd ../mine || exit 1; git push origin feature",
+        "# note\ncd ../mine; git push origin feature",
+        "time cd ../mine; git push origin feature",
     ],
 )
 def test_unconditional_cd_is_followed(
@@ -414,15 +417,15 @@ def test_comments_set_no_directory(
 @pytest.mark.parametrize(
     "command",
     [
-        "git commit -m '#1'; cd ../mine; git push",
-        'git commit -m "#1"; cd ../mine; git push',
-        "echo x#y a#b; cd ../mine; git push",
-        "echo $'#' \\# \"a#b\"; cd ../mine; git push",
-        "echo ${x#y}; cd ../mine; git push",
-        "cd ../mine # note (see docs)\ngit push",
-        "# x; git status\ncd ../mine; git push",
-        "cd ../mine # ; git status\ngit push",
-        "cd ../mine # a \x00 b\ngit push",
+        "git commit -m '#1'; cd ../mine; git push origin feature",
+        'git commit -m "#1"; cd ../mine; git push origin feature',
+        "echo x#y a#b; cd ../mine; git push origin feature",
+        "echo $'#' \\# \"a#b\"; cd ../mine; git push origin feature",
+        "echo ${x#y}; cd ../mine; git push origin feature",
+        "cd ../mine # note (see docs)\ngit push origin feature",
+        "# x; git status\ncd ../mine; git push origin feature",
+        "cd ../mine # ; git status\ngit push origin feature",
+        "cd ../mine # a \x00 b\ngit push origin feature",
     ],
 )
 def test_quoted_hashes_and_closed_comments_keep_the_directory(
@@ -505,7 +508,7 @@ def test_cd_unknown_asks(
         assert result is not None, command
         assert result[0] == "ask", command
     monkeypatch.setenv("HOME", str(repo))
-    assert run("cd && git push", repo.parent, profiles_list) is None
+    assert run("cd && git push origin feature", repo.parent, profiles_list) is None
 
 
 def test_unparsable_command(tmp_path: Path, profiles_list: Path) -> None:
@@ -1357,9 +1360,9 @@ def test_tilde_in_assignments(
     make_repo("home/mine", origin="git@github.com:you/tool.git")
     make_repo("home/up", origin="git@github.com:upstream-org/tool.git")
     for command in [
-        "d=~/mine; git -C $d push",
-        "export d=~/mine; git -C $d push",
-        "d=~; git -C $d/mine push",
+        "d=~/mine; git -C $d push origin feature",
+        "export d=~/mine; git -C $d push origin feature",
+        "d=~; git -C $d/mine push origin feature",
         "GIT_DIR=~/mine/.git git push",
     ]:
         assert run(command, tmp_path, profiles_list) is None, command
@@ -1374,7 +1377,7 @@ def test_tilde_in_assignments(
         "for o in you example-org; do gh pr merge 1 --repo $o/tool; done",
         "for r in you/tool example-org/x\ndo\n  gh pr merge 1 --repo $r\ndone",
         "for o in you example-org; do for r in a b; do gh pr merge 1 --repo $o/$r; done; done",
-        "for d in ~/mine; do git -C $d push; done",
+        "for d in ~/mine; do git -C $d push origin feature; done",
         "for r in you/tool; do gh pr merge 1 --repo $r; done; git status",
     ],
 )

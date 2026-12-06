@@ -550,20 +550,24 @@ class Shell:
             or ``url.*`` keys, so that git's answers may be outdated.
         alias_config: Whether an earlier ``git config`` wrote ``alias.*``
             keys, which can't be looked up before the command runs.
+        push_config: Whether an earlier ``git config`` wrote ``push.*`` or
+            ``branch.*`` keys, which decide where git pushes a refspec
+            without destination.
         exported: Variables exported earlier in the command line, which the
             commands after it see in their environment.
         unrolled: How many commands unrolling ``for`` loops has added so far,
             limited to ``MAX_LOOP_COMMANDS`` for the whole command line.
         compound: Whether the command line runs more than one simple command
             (a list, a pipeline, a substitution, a shell string with several),
-            so that another command may change a file or the current branch
-            before a gated command reads it.
+            so that another command may change a file, the current branch or
+            other local state before a gated command reads it.
     """
 
     variables: dict[str, str] = field(default_factory=dict)
     remotes: dict[str, list[str]] = field(default_factory=dict)
     remote_config: bool = False
     alias_config: bool = False
+    push_config: bool = False
     exported: set[str] = field(default_factory=set)
     unrolled: int = 0
     compound: bool = False
@@ -1361,8 +1365,63 @@ def push_action(args: Sequence[str], git_opts: Sequence[str], ctx: Context) -> l
             force,
             branches=None if branches is None else tuple(dict.fromkeys(branches)),
             remote_head=remote_head(remote, git_opts, ctx),
+            doubt=push_doubt(positionals, every_branch, tags, git_opts, ctx),
         )
     ]
+
+
+def push_doubt(
+    positionals: Sequence[str],
+    every_branch: bool,
+    tags: bool,
+    git_opts: Sequence[str],
+    ctx: Context,
+) -> str:
+    """Tell whether an earlier command may change what a push updates.
+
+    The gate reads the current branch, the local branches and the push
+    settings when the hook runs, but the commands before ``git push`` in the
+    same line run first and may change them (``git checkout -B main && git
+    push origin HEAD``). A destination named literally (``HEAD:feat``,
+    ``feat:feat``) doesn't depend on them.
+
+    Args:
+        positionals: The remote and the refspecs, as given.
+        every_branch: Whether the push names ``--all`` or ``--branches``.
+        tags: Whether the push names ``--tags``.
+        git_opts: Global git options of the command.
+        ctx: The command's context.
+
+    Returns:
+        Why the branches may differ, or an empty string.
+    """
+    if not ctx.shell.compound:
+        return ""
+    changed = "an earlier command in the same line may change {}".format
+    if not positionals:
+        # The remote comes from the current branch's settings
+        return changed("the current branch")
+    if every_branch:
+        return changed("the local branches")
+    refspecs = positionals[1:]
+    if not refspecs and not tags:
+        return changed("the current branch or the push settings")
+    upstream_mode: bool | None = None
+    for spec in refspecs:
+        src, colon, dst = spec.removeprefix("+").partition(":")
+        if dst:
+            continue
+        if colon and not src:
+            return changed("the local branches")
+        if src in ("HEAD", "@"):
+            return changed("the current branch")
+        if ctx.shell.push_config:
+            return changed("the push settings")
+        if upstream_mode is None:
+            upstream_mode = push_renames(positionals[0], git_opts, ctx)[1]
+        if upstream_mode:
+            return changed(f"the upstream of {src!r}")
+    return ""
 
 
 @dataclass(frozen=True)
@@ -1375,10 +1434,15 @@ class BranchUpdate(Action):
             (e.g. only tags), None if the gate can't tell.
         remote_head: The remote's default branch as the local clone knows it
             (``refs/remotes/<remote>/HEAD``), or None.
+        doubt: Why the branches the gate read may not be the ones the action
+            updates (a word the shell expands, a file, the current branch or
+            other local state that an earlier command may change), or an
+            empty string.
     """
 
     branches: tuple[str, ...] | None = ()
     remote_head: str | None = None
+    doubt: str = ""
 
 
 @dataclass(frozen=True)
@@ -1397,15 +1461,11 @@ class ApiBranchWrite(BranchUpdate):
         default: Whether the call writes the repository's default branch,
             whatever its name (a contents write without ``branch``).
         unclear: Why the gate can't tell the branch, if ``branches`` is None.
-        doubt: Why the branches the gate read may not be the ones gh sends
-            (a word the shell expands, a file or the current branch that an
-            earlier command may change), or an empty string.
         hint: How to name the branch for the route, for an ``ask``.
     """
 
     default: bool = False
     unclear: str = ""
-    doubt: str = ""
     hint: str = ""
 
 
@@ -1784,7 +1844,7 @@ def git_actions(words: Sequence[str], ctx: Context, depth: int) -> list[Action]:
 
 
 def record_config(args: Sequence[str], ctx: Context) -> None:
-    """Note a ``git config`` call that changes remotes or aliases.
+    """Note a ``git config`` call that changes remotes, aliases or push settings.
 
     Reads (``--get``, ``--list``, ``get``, ``list``) change nothing.
 
@@ -1801,6 +1861,8 @@ def record_config(args: Sequence[str], ctx: Context) -> None:
         ctx.shell.remote_config = True
     if any(k.startswith("alias.") for k in keys):
         ctx.shell.alias_config = True
+    if any(k.startswith(("push.", "branch.")) for k in keys):
+        ctx.shell.push_config = True
 
 
 def record_remote(args: Sequence[str], ctx: Context) -> None:
@@ -4237,7 +4299,8 @@ def branch_decision(action: Action, repo: str, session: str) -> Decision | None:
 
     Returns:
         A ``deny`` for a protected target, an ``ask`` if the gate can't tell
-        which branches the action updates, else None.
+        which branches the action updates or an earlier command may change
+        them, else None.
     """
     if not isinstance(action, BranchUpdate):
         return None
@@ -4262,6 +4325,13 @@ def branch_decision(action: Action, repo: str, session: str) -> Decision | None:
             "ask",
             f"cannot be sure which branch {action.what} in {repo} writes ({action.doubt}); "
             "name the branch literally, in a command of its own",
+        )
+    if not hits and action.doubt:
+        return Decision(
+            "ask",
+            f"cannot be sure which branches {action.what} to {repo} updates ({action.doubt}); "
+            "run it in a command of its own, or name the remote and the destination literally "
+            "(`git push origin HEAD:<branch>`)",
         )
     if not hits:
         return None
