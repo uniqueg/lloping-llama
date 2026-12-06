@@ -494,6 +494,16 @@ def test_remote_head_of_the_clone_counts(make_repo: Callable[..., Path], config:
             "git config branch.feat.merge refs/heads/main && git push origin feat",
             id="branch-config",
         ),
+        pytest.param("cd . && git push", id="cd"),
+        pytest.param("git branch main & git push origin HEAD", id="background"),
+        pytest.param("git push -u origin HEAD 2>&1 | tail -5", id="pipeline-reader"),
+        pytest.param("git status; git push origin HEAD:feat HEAD", id="mixed-refspecs"),
+        pytest.param("git branch main; git push --all --tags origin", id="all-tags"),
+        pytest.param(
+            "git symbolic-ref refs/heads/feat refs/heads/main && git push origin feat",
+            id="symbolic-ref",
+        ),
+        pytest.param("git update-ref refs/heads/feat HEAD; git push origin feat", id="update-ref"),
     ],
 )
 def test_current_branch_after_other_commands_asks(
@@ -533,6 +543,98 @@ def test_upstream_renames_after_other_commands_ask(
     assert verdict(run(command, repo, config)) == "ask"
     # A literal destination doesn't read it
     assert run("git branch -q -u origin/main feat; git push origin feat:feat", repo, config) is None
+    # Only the refspecs without destination do, also after literal ones
+    assert verdict(run("git status; git push origin feat:feat feat", repo, config)) == "ask"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        pytest.param("git status; git push origin feat", id="list"),
+        pytest.param("git config include.path more.cfg && git push origin feat", id="include"),
+        pytest.param(
+            "printf '[push]\\n\\tdefault = upstream\\n' >> .git/config; git push origin feat",
+            id="append",
+        ),
+        pytest.param("cp more.cfg .git/config && git push origin feat", id="copy"),
+    ],
+)
+def test_upstreams_of_another_name_after_other_commands_ask(
+    make_repo: Callable[..., Path], config: Path, command: str
+) -> None:
+    """An upstream of another name asks: push.default may be set where the gate doesn't look."""
+    repo = make_repo(origin=ORIGIN)
+    commit(repo)
+    git(repo, "config", "branch.feat.merge", "refs/heads/main")
+    assert run("git push origin feat", repo, config) is None
+    result = run(command, repo, config)
+    assert verdict(result) == "ask", command
+    assert result is not None
+    assert "the upstream of 'feat'" in result[1], command
+
+
+def test_upstreams_of_the_same_name_pass(make_repo: Callable[..., Path], config: Path) -> None:
+    """An upstream of the branch's own name goes nowhere else."""
+    repo = make_repo(origin=ORIGIN)
+    commit(repo)
+    git(repo, "config", "branch.feat.merge", "refs/heads/feat")
+    assert run("git status; git push origin feat", repo, config) is None
+
+
+def test_exported_variables_reach_git(make_repo: Callable[..., Path], config: Path) -> None:
+    """Variables exported earlier in the line count for git's settings, like prefixes."""
+    repo = make_repo(origin=ORIGIN)
+    commit(repo)
+    git(repo, "config", "branch.feat.merge", "refs/heads/main")
+    export = "export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=push.default GIT_CONFIG_VALUE_0=upstream"
+    # push.default=upstream reaches git, so the gate reads main and denies
+    assert verdict(run(f"{export}; git push origin feat", repo, config)) == "deny"
+    # A value the gate can't tell is left out
+    unknown = "export GIT_CONFIG_COUNT=$(cat n) GIT_CONFIG_KEY_0=push.default"
+    assert verdict(run(f"{unknown}; git push origin feat:feat", repo, config)) is None
+
+
+def test_symbolic_branch_refs_count_their_target(
+    make_repo: Callable[..., Path], config: Path
+) -> None:
+    """A branch that is a symbolic ref to another pushes that one."""
+    repo = make_repo(origin=ORIGIN)
+    commit(repo)
+    git(repo, "symbolic-ref", "refs/heads/feat", "refs/heads/main")
+    assert verdict(run("git push origin feat", repo, config)) == "deny"
+    assert verdict(run("git push origin refs/heads/feat", repo, config)) == "deny"
+    git(repo, "symbolic-ref", "refs/heads/feat", "refs/remotes/origin/main")
+    assert run("git push origin feat", repo, config) is None
+
+
+def test_force_with_head_after_other_commands_is_denied(
+    make_repo: Callable[..., Path], config: Path
+) -> None:
+    """A + refspec stays a force push, whatever the line does before it."""
+    repo = make_repo(origin=ORIGIN)
+    commit(repo)
+    result = run("git checkout -q -B main && git push origin +HEAD", repo, config)
+    assert result is not None
+    assert "never force-push" in result[1]
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        pytest.param("git push -u origin HEAD && echo done", id="echo-after"),
+        pytest.param("git push origin HEAD; git status", id="status-after"),
+        pytest.param("git push origin HEAD && git checkout -q -B main", id="checkout-after"),
+        pytest.param("git push origin HEAD # ship it", id="comment"),
+        pytest.param("# ship it\ngit push origin HEAD", id="comment-before"),
+    ],
+)
+def test_commands_after_the_push_pass(
+    make_repo: Callable[..., Path], config: Path, command: str
+) -> None:
+    """Commands that run only after the push, and comments, change nothing it reads."""
+    repo = make_repo(origin=ORIGIN)
+    commit(repo)
+    assert run(command, repo, config) is None, command
 
 
 @pytest.mark.parametrize(

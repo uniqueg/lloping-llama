@@ -235,6 +235,8 @@ BODY_RUNNERS = frozenset({"source", ".", "eval"})
 # Shell keywords that open and close compound commands, whose parts may not run
 BLOCK_OPENERS = frozenset({"if", "while", "until", "for", "select", "case"})
 BLOCK_CLOSERS = frozenset({"fi", "done", "esac"})
+# Openers of blocks that may run their commands more than once
+LOOP_OPENERS = frozenset({"while", "until", "for", "select"})
 # Reserved words of bash that may stand before a block's opener or closer
 # (``do if ...``, ``then while ...``); fish's and/or/not are commands in bash,
 # so a ``done`` after them is an argument
@@ -551,16 +553,25 @@ class Shell:
         alias_config: Whether an earlier ``git config`` wrote ``alias.*``
             keys, which can't be looked up before the command runs.
         push_config: Whether an earlier ``git config`` wrote ``push.*`` or
-            ``branch.*`` keys, which decide where git pushes a refspec
-            without destination.
+            ``branch.*`` keys, which may decide where git pushes a refspec
+            without destination. A heuristic: other ways to set an upstream
+            (``git branch -u``, ``git push -u``) aren't recorded; a push
+            checks the upstreams that exist when the hook runs instead.
+        ref_change: Whether an earlier command ran ``git symbolic-ref`` or
+            ``git update-ref``, which may turn a branch into a symbolic
+            ref to another one.
         exported: Variables exported earlier in the command line, which the
             commands after it see in their environment.
         unrolled: How many commands unrolling ``for`` loops has added so far,
             limited to ``MAX_LOOP_COMMANDS`` for the whole command line.
-        compound: Whether the command line runs more than one simple command
-            (a list, a pipeline, a substitution, a shell string with several),
-            so that another command may change a file, the current branch or
-            other local state before a gated command reads it.
+        compound: Whether another command runs before the current one or
+            alongside it (an earlier command of a list or a shell string, a
+            pipeline or ``&`` in the line, a substitution, a loop with other
+            commands), so that it may change a file, the current branch or
+            other local state before a gated command reads it. Commands
+            after it don't count; comments aren't commands.
+        ran: Whether a command of the line was checked already, so that
+            the commands after it count as compound.
     """
 
     variables: dict[str, str] = field(default_factory=dict)
@@ -568,9 +579,11 @@ class Shell:
     remote_config: bool = False
     alias_config: bool = False
     push_config: bool = False
+    ref_change: bool = False
     exported: set[str] = field(default_factory=set)
     unrolled: int = 0
     compound: bool = False
+    ran: bool = False
 
 
 @dataclass
@@ -1225,7 +1238,14 @@ def run_git(args: Sequence[str], ctx: Context) -> str | None:
     """
     if ctx.cwd is None:
         return None
-    env = {**os.environ, **ctx.env, "GIT_TERMINAL_PROMPT": "0"}
+    # Variables exported earlier in the line reach git like prefixes do; a
+    # value the gate can't tell ($NAME) is left out
+    exported = {
+        name: value
+        for name, value in ctx.shell.variables.items()
+        if name in ctx.shell.exported and "$" not in value
+    }
+    env = {**os.environ, **exported, **ctx.env, "GIT_TERMINAL_PROMPT": "0"}
     try:
         result = subprocess.run(
             ["git", *args],
@@ -1366,6 +1386,8 @@ def push_action(args: Sequence[str], git_opts: Sequence[str], ctx: Context) -> l
             branches=None if branches is None else tuple(dict.fromkeys(branches)),
             remote_head=remote_head(remote, git_opts, ctx),
             doubt=push_doubt(positionals, every_branch, tags, git_opts, ctx),
+            remedy="run it in a command of its own, or name the remote and the destination "
+            "literally (`git push origin HEAD:<branch>`)",
         )
     ]
 
@@ -1383,7 +1405,11 @@ def push_doubt(
     settings when the hook runs, but the commands before ``git push`` in the
     same line run first and may change them (``git checkout -B main && git
     push origin HEAD``). A destination named literally (``HEAD:feat``,
-    ``feat:feat``) doesn't depend on them.
+    ``feat:feat``) doesn't depend on them; a branch named without one
+    (``feat``) does where git may push it elsewhere: after ``git config``
+    writes of push or branch settings, ``git symbolic-ref`` or ``git
+    update-ref``, under ``push.default=upstream``, or where the branch has
+    an upstream of another name.
 
     Args:
         positionals: The remote and the refspecs, as given.
@@ -1406,6 +1432,7 @@ def push_doubt(
     refspecs = positionals[1:]
     if not refspecs and not tags:
         return changed("the current branch or the push settings")
+    # Read once, on the first refspec without destination that needs it
     upstream_mode: bool | None = None
     for spec in refspecs:
         src, colon, dst = spec.removeprefix("+").partition(":")
@@ -1417,9 +1444,16 @@ def push_doubt(
             return changed("the current branch")
         if ctx.shell.push_config:
             return changed("the push settings")
+        if ctx.shell.ref_change:
+            return changed(f"what {src!r} points to")
         if upstream_mode is None:
             upstream_mode = push_renames(positionals[0], git_opts, ctx)[1]
-        if upstream_mode:
+        local = src.removeprefix("refs/heads/").removeprefix("heads/")
+        upstream = run_git([*git_opts, "config", "--get", f"branch.{local}.merge"], ctx)
+        # push.default may also be set where the gate doesn't look
+        # (GIT_CONFIG_* in the environment, include.path, an edited
+        # .git/config), so any upstream of another name counts
+        if upstream_mode or (upstream and upstream.removeprefix("refs/heads/") != local):
             return changed(f"the upstream of {src!r}")
     return ""
 
@@ -1438,11 +1472,13 @@ class BranchUpdate(Action):
             updates (a word the shell expands, a file, the current branch or
             other local state that an earlier command may change), or an
             empty string.
+        remedy: What to do instead, for the ``ask`` that a doubt brings.
     """
 
     branches: tuple[str, ...] | None = ()
     remote_head: str | None = None
     doubt: str = ""
+    remedy: str = "name the branch literally, in a command of its own"
 
 
 @dataclass(frozen=True)
@@ -1515,6 +1551,8 @@ def refspec_targets(
                 if current is None:
                     return None
                 dst = current
+            else:
+                found += symref_target(dst, git_opts, ctx)
         if renamed and remote is not None:
             if renames is None:
                 renames = push_renames(remote, git_opts, ctx)
@@ -1539,6 +1577,30 @@ def refspec_targets(
             dst = dst.removeprefix("heads/")
         found.append(dst)
     return found
+
+
+def symref_target(src: str, git_opts: Sequence[str], ctx: Context) -> list[str]:
+    """Find the branch that a local branch points to as a symbolic ref.
+
+    git pushes a symbolic branch ref (``refs/heads/feat`` pointing to
+    ``refs/heads/main``) like ``HEAD``: to the branch it points to.
+
+    Args:
+        src: The source of a refspec without destination.
+        git_opts: Global git options of the command.
+        ctx: The command's context.
+
+    Returns:
+        The target branch's name, or nothing if ``src`` is no symbolic ref
+        to a branch.
+    """
+    if src.startswith("refs/") and not src.startswith("refs/heads/"):
+        return []
+    local = src.removeprefix("refs/heads/").removeprefix("heads/")
+    target = run_git([*git_opts, "symbolic-ref", "-q", f"refs/heads/{local}"], ctx)
+    if not target or not target.startswith("refs/heads/"):
+        return []
+    return [target.removeprefix("refs/heads/")]
 
 
 def is_remote_name(remote: str, git_opts: Sequence[str], ctx: Context) -> bool:
@@ -1829,6 +1891,9 @@ def git_actions(words: Sequence[str], ctx: Context, depth: int) -> list[Action]:
         record_remote(args, ctx)
     if sub == "config":
         record_config(args, ctx)
+    if sub in ("symbolic-ref", "update-ref"):
+        # Reads count too: telling them apart isn't worth the risk
+        ctx.shell.ref_change = True
     if sub in GIT_BUILTINS:
         return []
     if ctx.shell.alias_config:
@@ -1838,7 +1903,11 @@ def git_actions(words: Sequence[str], ctx: Context, depth: int) -> list[Action]:
         return []
     if alias.startswith("!"):
         # The alias runs in a shell of its own, after the commands before it
-        shell = Shell(compound=ctx.shell.compound)
+        shell = Shell(
+            compound=ctx.shell.compound,
+            push_config=ctx.shell.push_config,
+            ref_change=ctx.shell.ref_change,
+        )
         return actions_in(alias[1:] + " " + shlex.join(args), ctx.cwd, depth + 1, shell)
     return git_actions(["git", *git_opts, *shlex.split(alias), *args], ctx, depth + 1)
 
@@ -3686,8 +3755,14 @@ def actions_in(
         return []
     actions: list[Action] = []
     commands = command_list(tokens)
-    simple = [c for c in commands if c[0] not in (["("], [")"])]
-    if len(simple) > 1 or SUBSTITUTION.search(masked):
+    simple = [c for c in commands if c[0] not in (["("], [")"]) and c[0][:1] != [COMMENT]]
+    # Commands of a pipeline or in the background run alongside each other,
+    # a loop's commands before its next round, a substitution before the
+    # command that holds it: for these, every command of the line counts
+    items = command_items(tokens)
+    together = any(isinstance(i, str) and i in PIPES for i in items)
+    loops = any(block_word(c[0]) in LOOP_OPENERS for c in commands)
+    if (len(simple) > 1 and (together or loops)) or SUBSTITUTION.search(masked):
         shell.compound = True
     # Command and process substitutions, also inside double quotes, where the
     # tokenizer keeps them in one word; not inside single quotes
@@ -3714,7 +3789,8 @@ def actions_in(
         if words == [")"]:
             cwd = stack.pop() if stack else cwd
             continue
-        if words[:1] == [COMMENT]:
+        commented = words[:1] == [COMMENT]
+        if commented:
             # A command in a comment doesn't run; but if the gate misread
             # the comment, it may: its gated commands are still checked, and
             # its cd or unbalanced parentheses make the directory unknown
@@ -3730,6 +3806,10 @@ def actions_in(
             uncertain = True
         else:
             uncertain, cwd = enter_blocks(words, steady, blocks, cwd)
+        # A comment isn't a command; the commands checked before this one
+        # run before it (a shell string's own commands run inside it)
+        counts = not commented and not words[0].startswith("#")
+        shell.compound = shell.compound or (counts and shell.ran)
         ctx = Context(cwd, shell=shell)
         words = strip_wrappers(words, ctx)
         if not words:
@@ -3739,6 +3819,7 @@ def actions_in(
                 remember(ctx.env, shell)
             else:
                 forget(ctx.env, shell)
+            shell.ran = shell.ran or counts
             continue
         words = [expand(word, shell) for word in words]
         name = os.path.basename(words[0]).removesuffix(".exe")
@@ -3779,6 +3860,7 @@ def actions_in(
             actions += gh_actions(words, ctx)
         elif name == "glab":
             actions += glab_actions(words, ctx)
+        shell.ran = shell.ran or counts
     return actions
 
 
@@ -4320,18 +4402,11 @@ def branch_decision(action: Action, repo: str, session: str) -> Decision | None:
     hits = protected_branches(action, repo, session)
     if isinstance(action, ApiBranchWrite) and action.default:
         hits.insert(0, "the default branch (no branch given)")
-    if not hits and isinstance(action, ApiBranchWrite) and action.doubt:
-        return Decision(
-            "ask",
-            f"cannot be sure which branch {action.what} in {repo} writes ({action.doubt}); "
-            "name the branch literally, in a command of its own",
-        )
     if not hits and action.doubt:
         return Decision(
             "ask",
             f"cannot be sure which branches {action.what} to {repo} updates ({action.doubt}); "
-            "run it in a command of its own, or name the remote and the destination literally "
-            "(`git push origin HEAD:<branch>`)",
+            f"{action.remedy}",
         )
     if not hits:
         return None
