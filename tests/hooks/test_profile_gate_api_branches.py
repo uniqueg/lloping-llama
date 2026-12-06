@@ -748,3 +748,126 @@ def test_ask_names_the_route_field(tmp_path: Path, config: Path, args: str, hint
     assert verdict(result) == "ask", args
     assert result is not None
     assert hint in result[1], args
+
+
+# Brace expansions and globs outside field values
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        pytest.param(f"-X{{PATCH,PATCH}} {REFS}/heads/main -f sha=a -f force=true", id="method"),
+        pytest.param(
+            f"--method={{PUT,PUT}} {CONTENTS} -f branch=main -f message=m", id="method-long"
+        ),
+        pytest.param(f"-X PU? {CONTENTS} -f branch=feat -f message=m", id="method-glob"),
+        pytest.param(
+            f"-X PUT {CONTENTS} -f message=m -f branch=feat {{-fbranch=main,-fx=y}}",
+            id="positional-fields",
+        ),
+        pytest.param(
+            f"-X PUT {CONTENTS} -f branch=feat {{--input,main.json}}", id="positional-input"
+        ),
+        pytest.param(
+            f"-X PUT {{{CONTENTS},-fbranch=main}} -f branch=feat -f message=m", id="endpoint-field"
+        ),
+        pytest.param(f"-X PUT {CONTENTS} -f branch=feat --input {{a,main}}.json", id="input"),
+        pytest.param("-X{PUT,PUT} repos/upstream-org/x/pulls/1/merge", id="pull-merge"),
+    ],
+)
+def test_expansions_outside_field_values_ask(tmp_path: Path, config: Path, args: str) -> None:
+    """A brace expansion in a method, option value, --input or positional asks."""
+    result = run(f"gh api {args}", tmp_path, config)
+    assert verdict(result) == "ask", args
+    assert result is not None
+    assert "may expand" in result[1], args
+
+
+def test_jq_and_header_braces_pass(tmp_path: Path, config: Path) -> None:
+    """Braces in text options such as --jq stay text."""
+    assert run("gh api repos/you/tool --jq '{a, b}' -H 'X-A: {1,2}'", tmp_path, config) is None
+
+
+# Git aliases and xargs
+
+
+@pytest.mark.parametrize(
+    ("prefix", "alias"),
+    [
+        pytest.param(
+            "git switch -q main && ",
+            "!gh api -X PUT repos/{owner}/{repo}/contents/a -F branch={branch} -f message=m",
+            id="current-branch",
+        ),
+        pytest.param(
+            "echo main > b.txt && ",
+            "!gh api -X PUT repos/you/tool/contents/a -F branch=@b.txt -f message=m",
+            id="file",
+        ),
+    ],
+)
+def test_shell_aliases_keep_earlier_commands(
+    make_repo: Callable[..., Path], config: Path, prefix: str, alias: str
+) -> None:
+    """A git ! alias after other commands of the line counts them as earlier commands."""
+    repo = make_repo(origin=ORIGIN)
+    commit(repo)
+    git(repo, "branch", "main")
+    git(repo, "checkout", "-q", "-b", "feat")
+    git(repo, "config", "alias.gapi", alias)
+    (repo / "b.txt").write_text("feat\n", encoding="utf-8")
+    assert run("git gapi", repo, config) is None
+    result = run(f"{prefix}git gapi", repo, config)
+    assert verdict(result) == "ask"
+    assert result is not None
+    assert "an earlier command" in result[1]
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        pytest.param(
+            f"echo main | xargs -I@ gh api -X PATCH {REFS}/heads/@ -f sha=abc", id="endpoint"
+        ),
+        pytest.param(
+            f"echo main | xargs -I BR gh api -X PUT {CONTENTS} -f branch=BR -f message=m",
+            id="field",
+        ),
+        pytest.param(
+            f"echo main | xargs -i gh api -X PUT {CONTENTS} -f branch={{}} -f message=m",
+            id="default-replace",
+        ),
+        pytest.param(
+            f"echo main | xargs --replace=BR gh api -X PUT {CONTENTS} -f branch=BR -f message=m",
+            id="long-replace",
+        ),
+        pytest.param(f"echo main | xargs -I@ git push {ORIGIN} @", id="git-push"),
+    ],
+)
+def test_xargs_replace_strings_ask(tmp_path: Path, config: Path, command: str) -> None:
+    """Words that xargs fills in from its input can't be read: ask."""
+    assert verdict(run(command, tmp_path, config)) == "ask", command
+
+
+def test_xargs_without_replace_string_in_gated_words_passes(tmp_path: Path, config: Path) -> None:
+    """A replace string that no word holds changes nothing."""
+    command = f"echo x | xargs -I@ gh api -X PUT {CONTENTS} -f branch=feat -f message=m"
+    assert run(command, tmp_path, config) is None
+
+
+@pytest.mark.parametrize(
+    ("arg", "rest", "replace"),
+    [
+        pytest.param("-I", ["BR"], "BR", id="separate"),
+        pytest.param("-I", [], "", id="missing-value"),
+        pytest.param("-I@", [], "@", id="attached"),
+        pytest.param("-i", [], "{}", id="default"),
+        pytest.param("-iBR", [], "BR", id="short-attached"),
+        pytest.param("--replace", [], "{}", id="long-default"),
+        pytest.param("--replace=BR", [], "BR", id="long"),
+        pytest.param("-n", ["1"], "", id="other"),
+    ],
+)
+def test_xargs_replace(arg: str, rest: list[str], replace: str) -> None:
+    """The replace string comes from -I, -i and --replace in all their spellings."""
+    assert pg.xargs_replace(arg, rest) == replace

@@ -113,6 +113,8 @@ WRAPPERS: dict[str, frozenset[str]] = {
     "timeout": frozenset({"-s", "--signal", "-k", "--kill-after"}),
     "xargs": frozenset({"-a", "-d", "-E", "-I", "-L", "-n", "-P", "-s"}),
 }
+# What xargs fills in: a word the gate treats as an unexpanded substitution
+XARGS_INPUT = "`xargs input`"
 # Wrappers whose first positional argument is not the command
 WRAPPER_POSITIONALS = {"timeout": 1}
 SHELLS = frozenset({"bash", "sh", "zsh", "dash", "ksh", "fish"})
@@ -1165,6 +1167,7 @@ def strip_wrappers(words: list[str], ctx: Context) -> list[str]:
             break
         value_options = WRAPPERS[name]
         positionals = WRAPPER_POSITIONALS.get(name, 0)
+        replace = ""
         i += 1
         while i < len(words):
             arg = words[i]
@@ -1172,13 +1175,38 @@ def strip_wrappers(words: list[str], ctx: Context) -> list[str]:
                 i += 1
                 break
             if arg.startswith("-") and arg != "-":
+                if name == "xargs":
+                    replace = xargs_replace(arg, words[i + 1 : i + 2]) or replace
                 i += 2 if arg in value_options else 1
             elif positionals:
                 positionals -= 1
                 i += 1
             else:
                 break
+        if replace:
+            # xargs fills its input in for the replace string: the gate can't read it
+            words = words[:i] + [w.replace(replace, XARGS_INPUT) for w in words[i:]]
     return words[i:]
+
+
+def xargs_replace(arg: str, rest: Sequence[str]) -> str:
+    """Get the replace string an ``xargs`` option sets.
+
+    Args:
+        arg: The option (``-I R``, ``-IR``, ``-i``, ``-iR``, ``--replace``,
+            ``--replace=R``).
+        rest: The word after it, if any: the value of ``-I R``.
+
+    Returns:
+        The replace string, or an empty string for other options.
+    """
+    if arg == "-I":
+        return rest[0] if rest else ""
+    if arg.startswith(("-I", "-i")):
+        return arg[2:] or "{}"
+    if arg == "--replace":
+        return "{}"
+    return arg.removeprefix("--replace=") if arg.startswith("--replace=") else ""
 
 
 def run_git(args: Sequence[str], ctx: Context) -> str | None:
@@ -1749,7 +1777,9 @@ def git_actions(words: Sequence[str], ctx: Context, depth: int) -> list[Action]:
     if not alias:
         return []
     if alias.startswith("!"):
-        return actions_in(alias[1:] + " " + shlex.join(args), ctx.cwd, depth + 1)
+        # The alias runs in a shell of its own, after the commands before it
+        shell = Shell(compound=ctx.shell.compound)
+        return actions_in(alias[1:] + " " + shlex.join(args), ctx.cwd, depth + 1, shell)
     return git_actions(["git", *git_opts, *shlex.split(alias), *args], ctx, depth + 1)
 
 
@@ -2072,10 +2102,11 @@ def gh_api(args: Sequence[str], ctx: Context) -> list[Action]:
     """
     options, positionals = split_cobra(args, GH_API_VALUE_OPTIONS)
     check_expanded(options, positionals, GH_API_TEXT_OPTIONS, "gh")
+    methods = option_values(options, "-X", "--method")
+    check_shell_expanded(options, positionals, methods)
     if not positionals:
         return []
     fields = option_values(options, "-f", "--raw-field", "-F", "--field")
-    methods = option_values(options, "-X", "--method")
     if methods:
         method = methods[-1].upper()
     elif fields or "--input" in options:
@@ -2103,6 +2134,39 @@ def gh_api(args: Sequence[str], ctx: Context) -> list[Action]:
     body = ApiBody(tuple(raw + typed), tuple(inputs), params, positionals[0])
     actions = [a for e in endpoints for a in gh_rest_actions(e, method, sets_base, ctx, body)]
     return list(dict.fromkeys(actions))
+
+
+def check_shell_expanded(
+    options: Mapping[str, list[str]], positionals: Sequence[str], methods: Sequence[str]
+) -> None:
+    """Make sure the shell expands no word that decides what ``gh api`` does.
+
+    A brace expansion in a positional (``{a,-fbranch=main}``), the method
+    (``-X{PATCH,PATCH}``), an ``--input`` path or another option that isn't
+    text may turn into more words, flags or another endpoint; so may a glob
+    in the method (``-X PU?``). Field values are checked where they name a
+    branch (``expansion_doubt``); headers, ``--jq`` and templates are text.
+
+    Args:
+        options: The command's options.
+        positionals: The command's positional arguments.
+        methods: The values of ``-X`` and ``--method``.
+
+    Raises:
+        GateError: If such a word may expand.
+    """
+    words = [*positionals, *options]
+    words += [
+        v
+        for name, values in options.items()
+        if name not in GH_API_TEXT_OPTIONS or name == "--input"
+        for v in values
+    ]
+    expanding = [w for w in words if may_expand(w)] + [
+        m for m in methods if may_expand(m, GLOB_CHARS)
+    ]
+    if expanding:
+        raise GateError(f"cannot tell what gh does: the shell may expand {expanding[0]!r}")
 
 
 def check_graphql_url(endpoint: str) -> None:
