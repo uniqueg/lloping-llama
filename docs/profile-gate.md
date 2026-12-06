@@ -471,27 +471,35 @@ hook runs, before any command of the line. Where another command runs before the
 it, it may change them (`git checkout -B main && git push origin HEAD` pushes `main`). Such commands
 are: earlier commands of a list (`&&`, `||`, `;`, newlines) or of a `bash -c` string, `cd` and
 assignments included; every other command of the line if it holds a pipeline (`|`, also
-`2>&1 | tail -5`), a background command (`&`), a command substitution or a loop; and the commands
-before a git `!` alias. Commands after the push (`git push -u origin HEAD && echo done`) and
-comments don't count. Then a push asks where its branches come from that state:
+`2>&1 | tail -5`), a background command (`&`), a command substitution, a loop or a here-document
+body that the gate reads as commands (`bash <<EOF`, `$(...)` in a body); and the commands before a
+git `!` alias. Commands after the push (`git push -u origin HEAD && echo done`) and comments don't
+count. Then a push asks where a refspec has no destination, because git decides where it goes from
+that state:
 
-- `HEAD` or `@` without destination (also `HEAD:`);
+- `HEAD` or `@` (also `HEAD:`): the current branch;
+- a branch (`feat`): its upstream, `push.default`, the remote's stored refspecs or a symbolic ref
+  (`refs/heads/feat` pointing to another branch), which other tools or git `!` aliases may change
+  without the gate seeing it;
 - no refspec (`git push`, `git push origin`, `--repo origin`), or no remote (`git push --tags`);
-- `--all`, `--branches` or `:` (all local branches);
-- a branch without destination (`feat`) that has an upstream (`branch.feat.merge`) of another
-  name, because `push.default=upstream` may come from where the gate doesn't look (exported
-  `GIT_CONFIG_*`, `include.path`, an edited `.git/config`); also any such branch after a
-  `git config` write of `push.*` or `branch.*` keys, after `git symbolic-ref` or `git update-ref`,
-  or with `push.default=upstream` (or `tracking`).
+- `--all`, `--branches` or `:` (all local branches).
 
-So `git commit -m ... && git push -u origin HEAD` now asks: push in a command of its own, as the
-kit's workflow does, or name the remote and the destination (`git push origin HEAD:<branch>`). A
-destination named literally (`HEAD:feat`, `@:refs/heads/fix`, `feat:feat`), a branch without
-destination otherwise (`feat`) and tags are read as before, and a protected branch that the gate
-reads still denies. Variables exported earlier in the line (`export GIT_CONFIG_COUNT=...`) reach
-the gate's git calls like `VAR=value` prefixes, unless their value comes from a command. A branch
-that is a symbolic ref to another (`git symbolic-ref refs/heads/feat refs/heads/main`) also counts
-the branch it points to, in every push.
+So `git commit -m ... && git push -u origin HEAD` and `git status; git push origin feat` now ask:
+push in a command of its own, as the kit's workflow does, or name the remote and the destination
+(`git push origin HEAD:<branch>`, `git push origin feat:feat`). Destinations named literally
+(`HEAD:feat`, `@:refs/heads/fix`, `feat:feat`) and tags are read as before, and a protected branch
+that the gate reads still denies.
+
+A push or a `gh api` branch write (see [API writes](#api-writes)) also asks when an earlier command
+of the line changes git's environment, so that the gate's git calls may read another repository or
+other settings than git does: it assigns, exports, un-exports or unsets `GIT_DIR`, `GIT_WORK_TREE`,
+`GIT_COMMON_DIR`, `GIT_INDEX_FILE`, `GIT_CONFIG*`, `GIT_NAMESPACE`, `HOME` or `XDG_CONFIG_HOME`
+(also with `export -n`, `declare +x`, `typeset`, `local`, `readonly`), runs `env -u` or `env -i`
+(also on the gated command itself), or turns on `set -a` (`set -o allexport`). A `VAR=value` prefix
+of the gated command itself is read with it. Other variables exported earlier in the line reach the
+gate's git calls like prefixes, unless their value comes from a command. A branch that is a symbolic
+ref to another (`git symbolic-ref refs/heads/feat refs/heads/main`) also counts the branch it
+points to, in every push.
 
 Changed in 0.7.2: before, a push of the current branch or other local state after other commands
 of the same line was read with the state before the line ran, so `git checkout -B main && git push
@@ -581,7 +589,9 @@ it reads is protected anyway (then it denies):
   (`{branch}`, `:branch`), and another command runs before the call or alongside it, as for
   [pushes](#pushes-after-other-commands): it may change the file or switch the branch before gh
   runs (`printf main > b.txt && gh api ... -F branch=@b.txt`, `git switch -c main; gh api ... -F
-  branch={branch}`). Run such a call in a command of its own; commands after it don't count.
+  branch={branch}`). Run such a call in a command of its own; commands after it don't count;
+- an earlier command of the line changes git's environment (`GIT_DIR`, `GIT_CONFIG*`, `HOME`, ...;
+  see [Pushes after other commands](#pushes-after-other-commands)).
 
 Changed in 0.7.1: before, `gh api` ref updates (`git/refs`), contents writes, branch merges
 (`merges`), fork syncs (`merge-upstream`) and renames passed in every profile except
@@ -606,7 +616,8 @@ splits the command there.
 The gate reads files, the current branch and git settings when the hook runs, before any command of
 the line; `git push` and `gh api` branch writes ask where another command may change them first
 (see [Pushes after other commands](#pushes-after-other-commands) and [API writes](#api-writes)).
-Exported variables whose value comes from a command don't reach its git calls.
+Exported variables whose value comes from a command don't reach its git calls, and changes of git's
+environment through a function, `source` or a file the shell reads aren't seen.
 
 Here-document bodies are data (a PR body, a Python script), so they are taken out before the
 command is read: their words neither make it unparsable nor count as commands. Two exceptions: when
