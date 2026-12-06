@@ -71,7 +71,12 @@ Everything else passes: other `git`, `gh` and `glab` commands, reads through `gh
 `glab api`, and commands without `git`, `gh` or `glab`. A `gh api` or `glab api` call with a word
 the gate can't expand (an unknown variable, a command substitution) asks, reads included, because
 the word may turn into a flag, method or endpoint; values of fields (`-f`, `-F`), headers, `--jq`,
-`--template` and `--input` don't count (for `glab`, see [GitLab](#gitlab)). GraphQL calls
+`--template` and `--input` don't count (for `glab`, see [GitLab](#gitlab)), except the fields and
+bodies that name a branch in the branch writes listed under [API writes](#api-writes) (`ref`,
+`branch`, `base`, `new_name`); there, an unexpanded field name in any field asks too. A `gh api`
+call also asks, reads included, when the shell may expand a brace expansion in a word other than
+a field value, header, `--jq` or template (`-X{PATCH,PATCH}`, `--input {a,b}.json`, a positional
+`{-fbranch=main,-fx=y}`), or a glob in the method (`-X PU?`). GraphQL calls
 (`gh api graphql`) that run a merging or ref-changing mutation (e.g. `mergePullRequest`,
 `enqueuePullRequest`, `createRef`, `createLinkedBranch`, `updatePullRequestBranch`), in a `query`
 field or an `--input` file, always ask, because they name their target by node ID. A JSON body is
@@ -128,12 +133,12 @@ protected branch (any)     deny: never push there       -
 unknown repository         ask once per session: record its profile in profiles.yaml
 ```
 
-`-` means no objection; a force push and a `git push` to the default branch or another protected
-branch are denied in every profile (see [Force pushes](#force-pushes) and
-[Protected branches](#protected-branches)). Where a
-command holds several gated actions, the strictest verdict counts (`deny` over `ask`), with the
-reasons of all actions that led to it. `unknown: deny` in `profiles.yaml` denies gated actions on
-unknown repositories instead of asking.
+`-` means no objection; a force push, and a `git push` or `gh api` ref update or contents write to
+the default branch or another protected branch, are denied in every profile (see
+[Force pushes](#force-pushes) and [Protected branches](#protected-branches)). Where a command holds
+several gated actions, the strictest verdict counts (`deny` over `ask`), with the reasons of all
+actions that led to it. `unknown: deny` in `profiles.yaml` denies gated actions on unknown
+repositories instead of asking.
 
 ### Allowing an action
 
@@ -187,12 +192,13 @@ change before it merges, when the same command also pushes or changes a PR's bas
 at 3000 listed names (GitHub lists no more files; old names of renamed files count too).
 
 The prompt goes to whoever runs the session; answer it only as the person `who` names. Guarded
-paths gate merges only. A `git push` to the default branch is denied anyway (see
-[Protected branches](#protected-branches)), but other ways to change it (`gh api` ref updates)
-aren't, so still protect that branch with a ruleset. Changes from another session between the file
-list and the merge, and base changes through GraphQL (`updatePullRequest`), aren't seen; pass
-`--match-head-commit <sha>` to `gh pr merge` to pin the merge to the commit you checked, and merge
-in a command of its own.
+paths gate merges only. A `git push` or one of the `gh api` branch writes listed under [API
+writes](#api-writes) to the default branch is denied anyway (see [Protected
+branches](#protected-branches)), but other ways to change it (`glab`, GraphQL, a script) aren't, so
+still protect that branch with a ruleset. Changes from another
+session between the file list and the merge, and base changes through GraphQL
+(`updatePullRequest`), aren't seen; pass `--match-head-commit <sha>` to `gh pr merge` to pin the
+merge to the commit you checked, and merge in a command of its own.
 
 ### Unknown repositories
 
@@ -397,10 +403,11 @@ settings, which match only the command forms they spell out.
 
 ## Protected branches
 
-A `git push` that creates, updates or deletes the remote's default branch or another protected
-branch is denied in every profile, `owner-sole` included ("never push to these; push a feature
-branch and open a PR"). It backs up rulesets, which a repository may lack or which an admin may
-bypass. The standard workflow, `git push -u origin HEAD` on a feature branch, passes.
+A `git push` or `gh api` write (see [API writes](#api-writes)) that creates, updates or deletes
+the remote's default branch or another protected branch is denied in every profile, `owner-sole`
+included ("never push to these; push a feature branch and open a PR"). It backs up rulesets, which
+a repository may lack or which an admin may bypass. The standard workflow, `git push -u origin
+HEAD` on a feature branch, passes.
 
 The gate works out the remote branches a push updates:
 
@@ -448,11 +455,102 @@ There is no opt-out: the kit's rules never push to these branches, whatever the 
 The lookups of a session are cached in `profile-gate-branches.json` next to
 `profile-gate-asked.json` (see [Unknown repositories](#unknown-repositories)) for the rest of the
 session and aren't refreshed, so a protection added during a session counts only in the next one;
-failed lookups aren't cached. The gate doesn't see other ways to change a branch, such as `gh api` ref updates,
-`glab` commands or a push from a script; rely on rulesets and protected branches for these.
+failed lookups aren't cached. The gate doesn't see other ways to change a branch, such as `glab`
+commands or a push from a script; rely on rulesets and protected branches for these.
 
 Changed in 0.7.0: before, pushes to the default branch and to protected branches passed in every
 profile except `contributor`, and were left to rulesets.
+
+### API writes
+
+The same check applies to `gh api` calls that write a branch, with the same lookups, fallback list
+and cache:
+
+```text
+Call                                         Branches
+-------------------------------------------  ----------------------------------------------------
+POST, PATCH, DELETE                          the ref in the endpoint: heads/<branch> is the
+repos/<o>/<r>/git/refs/<ref>                 branch; tags/... and other refs are none
+POST repos/<o>/<r>/git/refs                  the ref field (-f ref=refs/heads/<branch>) or the
+                                             ref key of the --input body: refs/heads/<branch>
+                                             is the branch; refs/tags/... and other refs/...
+                                             are none
+PUT, DELETE repos/<o>/<r>/contents/<path>    the branch field (-f branch=<branch>) or the branch
+                                             key of the --input body; without one, the call
+                                             writes the default branch, which is always denied
+POST repos/<o>/<r>/merges                    the base field or key: the branch the merge commit
+                                             lands on
+POST repos/<o>/<r>/merge-upstream            the branch field or key: the fork's branch synced
+POST repos/<o>/<r>/branches/<b>/rename       <b> (also percent-decoded, release%2F1) and the
+                                             new_name field or key
+```
+
+These are all the `gh api` REST calls the check covers. Other calls that change branches, such as
+`PUT pulls/<n>/update-branch` (a PR's head branch) and GraphQL mutations, are gated by profile only
+(see [What it checks](#what-it-checks)); `PUT pulls/<n>/merge` is a PR merge, which GitHub applies
+to the PR's base under its rulesets.
+
+How the gate reads a call:
+
+- Methods count in every spelling the gate reads elsewhere (`-X PATCH`, `-XPATCH`, `--method
+  PATCH`, `--method=patch`); a call with fields or `--input` and no method is a `POST`.
+- Fields count in every spelling: `-f`, `--raw-field`, `-F` and `--field`. For `-F`, gh reads
+  `@<file>` values from the file (the gate does too, without surrounding whitespace) and fills in
+  `{branch}` and its older spelling `:branch` (a whole word: `:branches` isn't it) with the
+  current branch, as in the endpoint.
+- With `--input`, gh sends the file as the body and the fields as query parameters: the gate checks
+  both, and a body without the key counts as missing it.
+- `ref` and `branch` parameters in the endpoint's own query string (`contents/<path>?branch=main`)
+  are checked too, but never stand in for a missing body key: a contents write with `?branch=feat`
+  and no `branch` field still writes the default branch.
+- Several values (a field given twice, a duplicate JSON key) are all checked.
+- A `branch` value given as a full ref (`refs/heads/main`, `heads/main`) counts as that branch. A
+  ref that names neither `heads/` nor another `refs/` namespace (`ref=main`, which GitHub rejects)
+  is checked as a branch.
+- Case variants are read as follows: `refs/` case-sensitively, `heads/` and `tags/` in any case,
+  branch names as written. Unverified against GitHub: whether the API reads variants such as
+  `REFS/heads/main` in a `ref` field or `heads/Main` in a `git/refs` path as the protected branch.
+- `{owner}/{repo}` resolve as for other calls; the clone's `refs/remotes/<remote>/HEAD` counts for
+  the remote whose URL names the repository.
+
+It asks because it can't tell the branch, as for unclear push targets:
+
+- an `--input` file it can't read (missing, stdin, not a regular file, larger than 1 MB, not
+  UTF-8), that isn't a JSON object or whose `ref`, `branch`, `base` or `new_name` isn't a
+  non-empty string;
+- an unexpanded name of any field (`-f "$K=main"`), or an unexpanded or empty value of the field
+  that names the branch (`-f branch="$B"`, `` -f branch=`...` ``, `-f branch=`);
+- a typed `-F` value gh sends as JSON `true`, `false`, `null` or a number, or `-F
+  branch=@<file>` that can't be read;
+- `{branch}` on a detached HEAD;
+- a `POST git/refs` without a ref, and `PATCH` or `DELETE` on `git/refs` without one in the
+  endpoint;
+- a `merges`, `merge-upstream` or `rename` call without its `base`, `branch` or `new_name`;
+- calls to `repositories/<id>/...` routes, as before.
+
+The ask names the field the route reads (`-f base=<branch>` for `merges`, `-f new_name=<branch>`
+for a rename). Only a contents write without its `branch` writes the default branch; for the other
+routes a body without the key reads the fields given, or asks if there are none.
+
+It asks because the branch gh sends may differ from the one it reads at hook time, unless a branch
+it reads is protected anyway (then it denies):
+
+- the shell may expand a word: a brace expansion in any field or in the endpoint
+  (`-fbranch={feat,main}`, `-f{message=m,branch=main}`), a glob character (`*`, `?`, `[`) in a
+  field name or in the value of the field that names the branch (`-f branch=ma?n`), `*` or `[` in
+  the endpoint, and `?` in the endpoint where a file matches it or other commands share the line
+  (a `?` otherwise starts the query string). The gate can't tell quoted words from unquoted ones,
+  so this asks also for quoted ones;
+- the branch comes from a file (an `--input` body, `-F branch=@<file>`) or from the current branch
+  (`{branch}`, `:branch`), and the command line runs other commands too (a list, a pipeline, a
+  command substitution, several commands in `bash -c`, a loop body, or other commands before a git
+  `!` alias): an earlier command may change the file or switch the branch before gh runs (`printf
+  main > b.txt && gh api ... -F branch=@b.txt`, `git switch -c main; gh api ... -F
+  branch={branch}`). Run such a call in a command of its own.
+
+Changed in 0.7.1: before, `gh api` ref updates (`git/refs`), contents writes, branch merges
+(`merges`), fork syncs (`merge-upstream`) and renames passed in every profile except
+`contributor`, also to the default branch and to protected branches.
 
 ## Limits
 
@@ -462,7 +560,9 @@ agents write: chains (`&&`, `||`, `;`, `|`, newlines), subshells, command and pr
 `VAR=value` prefixes, wrappers such as `env`, `sudo`, `timeout` and `command`, `bash -c`, `eval`,
 redirections and git aliases. It does not see through scripts in files, functions, `xargs` input
 or gh and glab aliases (`gh alias set`, `glab alias set`); variables assigned in a `{ ...; }` group
-or a function body count as set. A quoted argument made only of operator characters (e.g. `-o ";"`)
+or a function body count as set. Words that hold the replace string of `xargs -I`, `-i` or
+`--replace` count as unexpanded, because xargs fills its input in there (`echo main | xargs -I@ gh
+api .../git/refs/heads/@` asks). A quoted argument made only of operator characters (e.g. `-o ";"`)
 splits the command there.
 
 Here-document bodies are data (a PR body, a Python script), so they are taken out before the
@@ -474,6 +574,12 @@ body with an unquoted delimiter (`<<EOF`) are checked, because they run. A `<<` 
 arithmetic (`$((1<<2))`) is no here-document. A delimiter that isn't a plain word, one that goes on
 past the quotes (`<<E"OF"`), or a missing delimiter line leaves the command as it is. Backquotes and
 `$(...)` inside single quotes (also `$'...'`) are text, not substitutions.
+
+The gate reads files and the current branch when the hook runs, before any command of the line.
+For `gh api` branch writes it asks where an earlier command may change them (see [API
+writes](#api-writes)). `git push` has the same gap and isn't covered yet
+([#93](https://github.com/uniqueg/lloping-llama/issues/93)): `git checkout -B main && git push
+origin HEAD` is read with the branch checked out before the line runs.
 
 ## Development
 
