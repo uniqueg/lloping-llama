@@ -496,10 +496,12 @@ other settings than git does: it assigns, exports, un-exports or unsets `GIT_DIR
 `GIT_COMMON_DIR`, `GIT_INDEX_FILE`, `GIT_CONFIG*`, `GIT_NAMESPACE`, `HOME` or `XDG_CONFIG_HOME`
 (also with `export -n`, `declare +x`, `typeset`, `local`, `readonly`), runs `env -u` or `env -i`
 (also on the gated command itself), or turns on `set -a` (`set -o allexport`). A `VAR=value` prefix
-of the gated command itself is read with it. Other variables exported earlier in the line reach the
-gate's git calls like prefixes, unless their value comes from a command. A branch that is a symbolic
-ref to another (`git symbolic-ref refs/heads/feat refs/heads/main`) also counts the branch it
-points to, in every push.
+of the gated command itself is read with it. For a here-document body read as commands, such a
+change anywhere in the line counts (`export GIT_DIR=... ; bash <<EOF`, `env -u GIT_DIR bash <<EOF`
+after another command), also one after the body's owner. Other variables exported earlier in the
+line reach the gate's git calls like prefixes, unless their value comes from a command. A branch
+that is a symbolic ref to another (`git symbolic-ref refs/heads/feat refs/heads/main`) also counts
+the branch it points to, in every push.
 
 Changed in 0.7.2: before, a push of the current branch or other local state after other commands
 of the same line was read with the state before the line ran, so `git checkout -B main && git push
