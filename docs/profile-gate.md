@@ -138,7 +138,9 @@ the default branch or another protected branch, are denied in every profile (see
 [Force pushes](#force-pushes) and [Protected branches](#protected-branches)). Where a command holds
 several gated actions, the strictest verdict counts (`deny` over `ask`), with the reasons of all
 actions that led to it. `unknown: deny` in `profiles.yaml` denies gated actions on unknown
-repositories instead of asking.
+repositories instead of asking. In every profile, a `git push` or `gh api` branch write also asks
+where another command of the line may change what it updates first (see [Pushes after other
+commands](#pushes-after-other-commands)).
 
 ### Allowing an action
 
@@ -224,8 +226,9 @@ gh api         repos/<owner>/<repo>/... in the endpoint; {owner}/{repo} as for g
 the same command (not out of a subshell); after `popd` the directory counts as unknown.
 
 A `cd` or `pushd` counts only where it runs whenever the commands after it run: first in an
-`&&`/`||` chain (`cd ~/clone && git push`, `cd ~/clone || exit 1; git push`) or in a plain sequence
-(`cd ~/clone; git push`), also in a `{ }` group that stands there. Where it may not run, the
+`&&`/`||` chain (`cd ~/clone && git push origin HEAD:feat`, `cd ~/clone || exit 1; git push
+origin HEAD:feat`) or in a plain sequence (`cd ~/clone; git push origin HEAD:feat`), also in a `{ }`
+group that stands there. Where it may not run, the
 directory counts as unknown from there on, so a later push asks: after `&&` or `||` (also with a
 newline or a comment in between: `test -d x && cd x; git push`), after fish's `and` or `or`, in a
 pipeline or in the background (`cd x | cat`, `cd x &`), and in an `if`, `while`, `until` or `case`
@@ -233,7 +236,10 @@ block (also after `time`), a loop that isn't unrolled (see below), a function bo
 (`f() { cd x; }`) or a `{ }` group (fish: `begin`) after `&&` or `||`, the block's condition
 included (`if cd x; then ...`). Use `git -C <dir>` there instead. A `{ }` group or block in a
 pipeline or in the background (`{ cd x; } | cat`) runs in a subshell, so the directory after it is
-the one before it.
+the one before it. A push after a `cd` or any other command still asks where its branch comes from
+the checkout (see [Pushes after other commands](#pushes-after-other-commands)): name the
+destination (`git push origin HEAD:<branch>`), or run `git -C <dir> push ...` as a command of its
+own.
 
 A comment runs from a `#` at the start of a word to the end of the line. A quoted or escaped `#`
 (`git commit -m '#1'`, `"a#b"`, `\#`), a `#` inside a word (`x#y`, `${x#y}`, `Fix\ #1`, `x\` and
@@ -249,16 +255,16 @@ subshell.
 
 A leading `~` expands where the shell expands it: in the separate value of `-C`, `--git-dir` and
 `--work-tree` (`git -C ~/clone push`), in `cd`, at the start of an assignment value
-(`d=~/clone; git -C $d push`) and in a `for` list, but not after `=` in an option
+(`d=~/clone; git -C $d push origin HEAD:feat`) and in a `for` list, but not after `=` in an option
 (`--git-dir=~/x` reaches git as it is). The gate can't tell quoted from unquoted words, so it
 expands only where the literal reading can't name another directory: the directory is known, holds
 no entry named `~` and, for `-C`, no earlier `-C` came first. Elsewhere `~` stays literal, as
 before.
 Variables assigned or exported earlier in the same command
-(`S=/tmp/x; git -C $S/work push`) are expanded, also from the hook's environment. A variable counts
-as unknown when it is set by `read`, `unset` or a command substitution, or where the assignment may
-not run in the command's own shell: after `&&` or `||`, in a pipeline, a subshell, a conditional
-or a loop.
+(`S=/tmp/x; git -C $S/work push origin HEAD:feat`) are expanded, also from the hook's
+environment. A variable counts as unknown when it is set by `read`, `unset` or a command
+substitution, or where the assignment may not run in the command's own shell: after `&&` or `||`,
+in a pipeline, a subshell, a conditional or a loop.
 
 A `for` loop over a literal list (`for r in a b; do gh pr merge 1 --repo org/$r; done`) is checked
 once per value, with the loop variable set to that value, and the strictest verdict counts: the
@@ -273,13 +279,13 @@ its variable counts as unknown, because a `break` may end the loop early. If the
 the directory (any `cd`, `pushd` or `popd`, also `builtin cd` or `if cd ...`), the directory counts
 as unknown at the start of each value and after the loop, because `break`, `continue`, a condition
 or a pipeline may skip the change or keep it in a subshell, so a push after such a `cd` asks; use
-`git -C ~/$d push` in loops instead. A remote added with `git remote add` (or changed with
-`set-url`) earlier in the same command counts next to the URLs git reports, e.g. in a repository
-the command creates. A `git config` that writes `remote.*` or `url.*` keys before a push makes the
-push ask, and so does a git alias set earlier in the same command. Remotes whose URLs are local
-paths are nothing to gate. Names are matched case-insensitively as `owner/repo`; remotes outside
-github.com as `host/path` (see [GitLab](#gitlab) for hosts without entries and SSH host aliases for
-GitHub, e.g. `github-work:owner/repo`).
+`git -C ~/$d push origin HEAD:<branch>` in loops instead. A remote added with `git remote add`
+(or changed with `set-url`) earlier in the same command counts next to the URLs git reports, e.g.
+in a repository the command creates. A `git config` that writes `remote.*` or `url.*` keys before
+a push makes the push ask, and so does a git alias set earlier in the same command. Remotes whose
+URLs are local paths are nothing to gate. Names are matched case-insensitively as `owner/repo`;
+remotes outside github.com as `host/path` (see [GitLab](#gitlab) for hosts without entries and SSH
+host aliases for GitHub, e.g. `github-work:owner/repo`).
 
 Changed in 0.6.10: before, words in a comment counted as commands, so in `cd ~/a # ; cd ~/b` and
 a newline, then `git push`, the push was checked against `~/b`, and a `fi`, `done` or `}` in a
@@ -484,7 +490,7 @@ that state:
 - no refspec (`git push`, `git push origin`, `--repo origin`), or no remote (`git push --tags`);
 - `--all`, `--branches` or `:` (all local branches).
 
-So `git commit -m ... && git push -u origin HEAD` and `git status; git push origin feat` now ask:
+So `git commit -m ... && git push -u origin HEAD` and `git status; git push origin feat` ask:
 push in a command of its own, as the kit's workflow does, or name the remote and the destination
 (`git push origin HEAD:<branch>`, `git push origin feat:feat`). Destinations named literally
 (`HEAD:feat`, `@:refs/heads/fix`, `feat:feat`) and tags are read as before, and a protected branch
@@ -494,8 +500,10 @@ A push or a `gh api` branch write (see [API writes](#api-writes)) also asks when
 of the line changes git's environment, so that the gate's git calls may read another repository or
 other settings than git does: it assigns, exports, un-exports or unsets `GIT_DIR`, `GIT_WORK_TREE`,
 `GIT_COMMON_DIR`, `GIT_INDEX_FILE`, `GIT_CONFIG*`, `GIT_NAMESPACE`, `HOME` or `XDG_CONFIG_HOME`
-(also with `export -n`, `declare +x`, `typeset`, `local`, `readonly`), runs `env -u` or `env -i`
-(also on the gated command itself), or turns on `set -a` (`set -o allexport`). A `VAR=value` prefix
+(also with `export -n`, `declare +x`, `typeset`, `local`, `readonly`), or turns on `set -a`
+(`set -o allexport`); or the gated command itself runs under `env -u`, `env -i` or `env -`, also
+behind other wrappers (`sudo -u x env -i`), where other commands share the line. A lone
+`env -u GIT_DIR git push origin HEAD` is read as it is. A `VAR=value` prefix
 of the gated command itself is read with it. For a here-document body read as commands, such a
 change anywhere in the line counts (`export GIT_DIR=... ; bash <<EOF`, `env -u GIT_DIR bash <<EOF`
 after another command), also one after the body's owner. Other variables exported earlier in the
@@ -505,7 +513,11 @@ the branch it points to, in every push.
 
 Changed in 0.7.2: before, a push of the current branch or other local state after other commands
 of the same line was read with the state before the line ran, so `git checkout -B main && git push
-origin HEAD` on a feature branch passed and pushed to `main`; now it asks.
+origin HEAD` on a feature branch passed and pushed to `main`; that and the other cases above ask.
+Changes of git's environment before a push or `gh api` branch write were not seen, and a symbolic
+branch ref counted only under its own name. `gh api` branch writes asked also where the other
+commands of the line ran only after them (`gh api ... --input f.json && echo done`) and comments
+counted as commands; both pass.
 
 ### API writes
 
@@ -599,9 +611,6 @@ Changed in 0.7.1: before, `gh api` ref updates (`git/refs`), contents writes, br
 (`merges`), fork syncs (`merge-upstream`) and renames passed in every profile except
 `contributor`, also to the default branch and to protected branches.
 
-Changed in 0.7.2: before, such calls also asked where the other commands of the line ran only after
-them (`gh api ... --input f.json && echo done`).
-
 ## Limits
 
 The gate guards against mistakes, not against a determined adversary. It reads the shell syntax that
@@ -619,7 +628,9 @@ The gate reads files, the current branch and git settings when the hook runs, be
 the line; `git push` and `gh api` branch writes ask where another command may change them first
 (see [Pushes after other commands](#pushes-after-other-commands) and [API writes](#api-writes)).
 Exported variables whose value comes from a command don't reach its git calls, and changes of git's
-environment through a function, `source` or a file the shell reads aren't seen.
+environment through a function, `source` or a file the shell reads aren't seen. The variables it
+checks are a deliberate subset: others that change what git reads (`GIT_OBJECT_DIRECTORY`,
+`GIT_CEILING_DIRECTORIES`, `PATH`, `GIT_EXEC_PATH`, ...) aren't.
 
 Here-document bodies are data (a PR body, a Python script), so they are taken out before the
 command is read: their words neither make it unparsable nor count as commands. Two exceptions: when
