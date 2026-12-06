@@ -469,6 +469,370 @@ def test_remote_head_of_the_clone_counts(make_repo: Callable[..., Path], config:
     assert run("git push origin HEAD:trunk", repo, config) is None
 
 
+# Branches that an earlier command of the line may change
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        pytest.param("git checkout -q -B main && git push origin HEAD", id="head"),
+        pytest.param("git checkout -q -B main && git push -u origin HEAD", id="head-upstream"),
+        pytest.param("git switch -C main; git push origin @", id="at"),
+        pytest.param("git checkout -q -B main && git push origin HEAD:", id="head-colon"),
+        pytest.param("git checkout -q -B main && git push", id="bare"),
+        pytest.param("git checkout -q -B main && git push origin", id="remote-only"),
+        pytest.param("git checkout -q -B main && git push --repo origin", id="repo-option"),
+        pytest.param("git branch main && git push --all origin", id="all"),
+        pytest.param("git branch main && git push origin :", id="matching-refspec"),
+        pytest.param("git checkout -q -B main && git push --tags", id="tags-default-remote"),
+        pytest.param("bash -c 'git checkout -q -B main; git push origin HEAD'", id="shell-string"),
+        pytest.param("git push origin HEAD | cat", id="pipeline"),
+        pytest.param("for b in main; do git push origin HEAD; done", id="loop-body"),
+        pytest.param("X=$(git checkout -q -B main) git push origin HEAD", id="substitution"),
+        pytest.param("git config push.default upstream && git push origin feat", id="push-config"),
+        pytest.param(
+            "git config branch.feat.merge refs/heads/main && git push origin feat",
+            id="branch-config",
+        ),
+        pytest.param("cd . && git push", id="cd"),
+        pytest.param("git branch main & git push origin HEAD", id="background"),
+        pytest.param("git push -u origin HEAD 2>&1 | tail -5", id="pipeline-reader"),
+        pytest.param("git status; git push origin HEAD:feat HEAD", id="mixed-refspecs"),
+        pytest.param("git branch main; git push --all --tags origin", id="all-tags"),
+        pytest.param(
+            "git symbolic-ref refs/heads/feat refs/heads/main && git push origin feat",
+            id="symbolic-ref",
+        ),
+        pytest.param("git update-ref refs/heads/feat HEAD; git push origin feat", id="update-ref"),
+    ],
+)
+def test_current_branch_after_other_commands_asks(
+    make_repo: Callable[..., Path], config: Path, command: str
+) -> None:
+    """A push of the current branch or local state asks when other commands share the line."""
+    repo = make_repo(origin=ORIGIN)
+    commit(repo)
+    result = run(command, repo, config)
+    assert verdict(result) == "ask", command
+    assert result is not None
+    assert "an earlier command in the same line may change" in result[1], command
+    assert "in a command of its own" in result[1], command
+
+
+def test_current_branch_in_a_git_alias_after_other_commands_asks(
+    make_repo: Callable[..., Path], config: Path
+) -> None:
+    """A git ``!`` alias counts the commands before it, also for a push in it."""
+    repo = make_repo(origin=ORIGIN)
+    commit(repo)
+    git(repo, "config", "alias.ship", "!git push origin HEAD")
+    assert run("git ship", repo, config) is None
+    assert verdict(run("git checkout -q -B main && git ship", repo, config)) == "ask"
+    git(repo, "config", "alias.ship", "!git checkout -q -B main && git push origin HEAD")
+    assert verdict(run("git ship", repo, config)) == "ask"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        pytest.param("git status; git push origin feat", id="list"),
+        pytest.param("git checkout -q -B main && git push origin feat fix", id="named-branches"),
+        pytest.param("git config user.name x && git push origin feat", id="other-config"),
+        pytest.param("git status; git push origin feat:feat feat", id="after-literal"),
+        pytest.param("git config include.path more.cfg && git push origin feat", id="include"),
+        pytest.param(
+            "printf '[push]\\n\\tdefault = upstream\\n' >> .git/config; git push origin feat",
+            id="append",
+        ),
+        pytest.param("cp more.cfg .git/config && git push origin feat", id="copy"),
+        pytest.param(
+            "echo 'ref: refs/heads/main' > .git/refs/heads/feat; git push origin feat",
+            id="ref-file",
+        ),
+        pytest.param("git sr; git push origin feat", id="alias-symbolic-ref"),
+        pytest.param("git cfg && git push origin feat", id="alias-config"),
+    ],
+)
+def test_branches_without_destination_after_other_commands_ask(
+    make_repo: Callable[..., Path], config: Path, command: str
+) -> None:
+    """A branch named without destination asks: git may push it elsewhere.
+
+    Its upstream, push settings or a symbolic ref may change through
+    commands the gate doesn't follow (a file written by another tool, a
+    git ``!`` alias), so every such refspec counts.
+    """
+    repo = make_repo(origin=ORIGIN)
+    commit(repo)
+    git(repo, "config", "alias.sr", "!git symbolic-ref refs/heads/feat refs/heads/main")
+    git(repo, "config", "alias.cfg", "!git config branch.feat.merge refs/heads/main")
+    assert run("git push origin feat", repo, config) is None
+    result = run(command, repo, config)
+    assert verdict(result) == "ask", command
+    assert result is not None
+    assert "where git pushes 'feat'" in result[1], command
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        pytest.param("git checkout -q -B main; bash <<'EOF'\ngit push origin HEAD\nEOF", id="bash"),
+        pytest.param(
+            "git checkout -q -B main; bash -s <<'EOF'\ngit push origin HEAD\nEOF", id="bash-s"
+        ),
+        pytest.param(
+            "git checkout -q -B main; bash <<EOF\ngit push origin HEAD\nEOF", id="unquoted"
+        ),
+        pytest.param(
+            "git checkout -q -B main\nbash <<'EOF'\ngit push origin HEAD\nEOF", id="newline"
+        ),
+        pytest.param(
+            "git checkout -q -B main; cat <<EOF\n$(git push origin HEAD)\nEOF", id="substitution"
+        ),
+        pytest.param(
+            "git checkout -q -B main; bash <<'EOF'\n"
+            "gh api -X PATCH repos/{owner}/{repo}/git/refs/heads/{branch} -f sha=abc\nEOF",
+            id="gh-api",
+        ),
+        pytest.param(
+            "git checkout -q -B main; cat <<EOF\n"
+            "$(gh api -X PATCH repos/{owner}/{repo}/git/refs/heads/{branch} -f sha=abc)\nEOF",
+            id="gh-api-substitution",
+        ),
+    ],
+)
+def test_heredoc_bodies_after_other_commands_ask(
+    make_repo: Callable[..., Path], config: Path, command: str
+) -> None:
+    """Commands in a here-document body run after the commands before its owner."""
+    repo = make_repo(origin=ORIGIN)
+    commit(repo)
+    result = run(command, repo, config)
+    assert verdict(result) == "ask", command
+    assert result is not None
+    assert "an earlier command in the same line may change" in result[1], command
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        pytest.param("export GIT_DIR={decoy}; export -n GIT_DIR; {push}", id="export-n"),
+        pytest.param("declare -x GIT_DIR={decoy}; declare +x GIT_DIR; {push}", id="declare-plus-x"),
+        pytest.param("export GIT_DIR={decoy}; env -u GIT_DIR {push}", id="env-u"),
+        pytest.param("git status; env -i PATH=/usr/bin {push}", id="env-i"),
+        pytest.param("git status; timeout 5 env --unset=HOME {push}", id="env-unset-wrapped"),
+        pytest.param("git status; env -C . -u GIT_DIR {push}", id="env-chdir-u"),
+        pytest.param("git status; nice -n 5 env -u GIT_DIR {push}", id="nice-env-u"),
+        pytest.param("git status; sudo -u x env -i {push}", id="sudo-env-i"),
+        pytest.param("git status; env -vi {push}", id="env-cluster"),
+        pytest.param("git status; env - {push}", id="env-dash"),
+        pytest.param("set -a; GIT_DIR={decoy}; {push}", id="set-a"),
+        pytest.param("set -o allexport; GIT_DIR={decoy}; {push}", id="allexport"),
+        pytest.param("unset XDG_CONFIG_HOME; {push}", id="unset"),
+        pytest.param("GIT_CONFIG_GLOBAL=/x; {push}", id="assignment"),
+        pytest.param("typeset -x HOME=/x; {push}", id="typeset"),
+        pytest.param("readonly GIT_WORK_TREE=/x; {push}", id="readonly"),
+        pytest.param("local GIT_NAMESPACE=x; {push}", id="local"),
+        pytest.param(
+            "export GIT_DIR={decoy}; gh api -X PATCH repos/you/tool/git/refs/heads/feat -f sha=a",
+            id="gh-api",
+        ),
+    ],
+)
+def test_git_environment_changes_ask(
+    make_repo: Callable[..., Path], config: Path, command: str
+) -> None:
+    """Changing git's environment before a push makes the gate's reads unreliable."""
+    decoy = make_repo("decoy", origin="../nowhere.git")
+    commit(decoy)
+    repo = make_repo(origin=ORIGIN)
+    commit(repo)
+    text = command.format(decoy=decoy / ".git", push="git push origin feat:feat")
+    result = run(text, repo, config)
+    assert verdict(result) == "ask", text
+    assert result is not None
+    assert "git's environment" in result[1], text
+
+
+@pytest.mark.parametrize(
+    "owner",
+    [
+        pytest.param("export GIT_DIR={decoy}; bash <<'EOF'", id="export"),
+        pytest.param("GIT_CONFIG_GLOBAL=/x; bash <<'EOF'", id="assignment"),
+        pytest.param("git status; env -u GIT_DIR bash <<'EOF'", id="env-u-owner"),
+        pytest.param("set -a; GIT_DIR={decoy}; bash <<'EOF'", id="set-a"),
+        pytest.param("export GIT_DIR={decoy}; cat <<EOF", id="substitution"),
+    ],
+)
+@pytest.mark.parametrize(
+    "body",
+    [
+        pytest.param("git push origin feat:feat", id="push"),
+        pytest.param(
+            "gh api -X PATCH repos/{{owner}}/{{repo}}/git/refs/heads/{{branch}} -f sha=abc",
+            id="gh-api",
+        ),
+    ],
+)
+def test_git_environment_changes_before_heredoc_bodies_ask(
+    make_repo: Callable[..., Path], config: Path, owner: str, body: str
+) -> None:
+    """Here-document bodies see the environment changes of the commands before their owner."""
+    decoy = make_repo("decoy", origin="../nowhere.git")
+    commit(decoy)
+    repo = make_repo(origin=ORIGIN)
+    commit(repo)
+    line = f"$({body})" if owner.endswith("cat <<EOF") else body
+    text = f"{owner}\n{line}\nEOF".format(decoy=decoy / ".git")
+    result = run(text, repo, config)
+    assert verdict(result) == "ask", text
+    assert result is not None
+    assert "git's environment" in result[1], text
+
+
+def test_git_environment_changes_before_substitutions_ask(
+    make_repo: Callable[..., Path], config: Path
+) -> None:
+    """Command substitutions, checked before the line's commands, see its changes too."""
+    repo = make_repo(origin=ORIGIN)
+    commit(repo)
+    result = run("export GIT_DIR=/x/.git; echo $(git push origin feat:feat)", repo, config)
+    assert verdict(result) == "ask"
+    assert result is not None
+    assert "git's environment" in result[1]
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        pytest.param("export FOO=1; git push origin feat:feat", id="other-variable"),
+        pytest.param("GIT_DIR=.git git push origin feat:feat", id="prefix"),
+        pytest.param("git push origin feat:feat; export GIT_DIR=/x", id="after"),
+        pytest.param("export GIT_DIR=.git", id="no-push"),
+        pytest.param("git status; env FOO=1 git push origin feat:feat", id="env-assignment"),
+        pytest.param("git status; env -v git push origin feat:feat", id="env-option"),
+        pytest.param("git status; env -v", id="env-alone"),
+        pytest.param("git status; env -Sxiu git push origin feat:feat", id="env-split-value"),
+        pytest.param("git status; env -Cdir_u git push origin feat:feat", id="env-chdir-value"),
+        pytest.param("git status; env -C dir_u git push origin feat:feat", id="env-chdir-word"),
+        pytest.param("env -u GIT_DIR git push origin HEAD", id="lone-env-u"),
+    ],
+)
+def test_other_environment_changes_pass(
+    make_repo: Callable[..., Path], config: Path, command: str
+) -> None:
+    """Other variables, prefixes of the push itself and changes after it pass."""
+    repo = make_repo(origin=ORIGIN)
+    commit(repo)
+    assert run(command, repo, config) is None, command
+
+
+def test_exported_variables_reach_git(tmp_path: Path) -> None:
+    """Variables exported earlier reach the gate's git calls; unknown values don't."""
+    git(tmp_path, "init", "-q")
+    shell = pg.Shell(
+        variables={"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "x.y", "GIT_CONFIG_VALUE_0": "z"},
+        exported={"GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0"},
+    )
+    ctx = pg.Context(tmp_path, shell=shell)
+    assert pg.run_git(["config", "--get", "x.y"], ctx) == "z"
+    shell.variables["GIT_CONFIG_COUNT"] = "$GIT_CONFIG_COUNT"
+    assert pg.run_git(["config", "--get", "x.y"], ctx) is None
+
+
+def test_symbolic_branch_refs_count_their_target(
+    make_repo: Callable[..., Path], config: Path
+) -> None:
+    """A branch that is a symbolic ref to another pushes that one."""
+    repo = make_repo(origin=ORIGIN)
+    commit(repo)
+    git(repo, "symbolic-ref", "refs/heads/feat", "refs/heads/main")
+    assert verdict(run("git push origin feat", repo, config)) == "deny"
+    assert verdict(run("git push origin refs/heads/feat", repo, config)) == "deny"
+    git(repo, "symbolic-ref", "refs/heads/feat", "refs/remotes/origin/main")
+    assert run("git push origin feat", repo, config) is None
+
+
+def test_force_with_head_after_other_commands_is_denied(
+    make_repo: Callable[..., Path], config: Path
+) -> None:
+    """A + refspec stays a force push, whatever the line does before it."""
+    repo = make_repo(origin=ORIGIN)
+    commit(repo)
+    result = run("git checkout -q -B main && git push origin +HEAD", repo, config)
+    assert result is not None
+    assert "never force-push" in result[1]
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        pytest.param("git push -u origin HEAD && echo done", id="echo-after"),
+        pytest.param("git push origin HEAD; git status", id="status-after"),
+        pytest.param("git push origin HEAD && git checkout -q -B main", id="checkout-after"),
+        pytest.param("git push origin HEAD # ship it", id="comment"),
+        pytest.param("# ship it\ngit push origin HEAD", id="comment-before"),
+    ],
+)
+def test_commands_after_the_push_pass(
+    make_repo: Callable[..., Path], config: Path, command: str
+) -> None:
+    """Commands that run only after the push, and comments, change nothing it reads."""
+    repo = make_repo(origin=ORIGIN)
+    commit(repo)
+    assert run(command, repo, config) is None, command
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        pytest.param("git push origin HEAD", id="single"),
+        pytest.param("bash -c 'git push -u origin HEAD'", id="single-shell-string"),
+        pytest.param("git checkout -q -B main && git push origin HEAD:feat", id="literal-dst"),
+        pytest.param("git checkout -q -B main && git push origin @:refs/heads/fix", id="at-dst"),
+        pytest.param("git checkout -q -B main && git push origin v1:refs/tags/v1", id="tag"),
+        pytest.param("git checkout -q -B main && git push --tags origin", id="tags-only"),
+        pytest.param("git status; git push origin feat:feat", id="literal-named"),
+    ],
+)
+def test_literal_destinations_after_other_commands_pass(
+    make_repo: Callable[..., Path], config: Path, command: str
+) -> None:
+    """A single command, or a destination named literally, is read as before."""
+    repo = make_repo(origin=ORIGIN)
+    commit(repo)
+    assert run(command, repo, config) is None, command
+
+
+def test_protected_branch_after_other_commands_still_denies(
+    make_repo: Callable[..., Path], config: Path
+) -> None:
+    """A protected branch the gate reads denies, even where the line may change it."""
+    repo = make_repo(initial="main", origin=ORIGIN)
+    commit(repo)
+    assert verdict(run("git status && git push origin HEAD", repo, config)) == "deny"
+    assert verdict(run("git status && git push origin feat:main", repo, config)) == "deny"
+
+
+def test_ask_reasons_after_other_commands(make_repo: Callable[..., Path], config: Path) -> None:
+    """The ask says what may change and what to do, for git push and gh api writes."""
+    repo = make_repo(origin=ORIGIN)
+    commit(repo)
+    assert run("git status; git push origin HEAD", repo, config) == (
+        "ask",
+        "profile-gate: cannot be sure which branches git push to you/tool updates (an earlier "
+        "command in the same line may change the current branch); run it in a command of its "
+        "own, or name the remote and the destination literally (`git push origin HEAD:<branch>`)",
+    )
+    endpoint = "repos/{owner}/{repo}/git/refs/heads/{branch}"
+    assert run(f"git status; gh api -X PATCH {endpoint} -f sha=abc", repo, config) == (
+        "ask",
+        f"profile-gate: cannot be sure which branches gh api PATCH {endpoint} to you/tool "
+        "updates (an earlier command in the same line may change the current branch); name the "
+        "branch literally, in a command of its own",
+    )
+
+
 # Profiles
 
 

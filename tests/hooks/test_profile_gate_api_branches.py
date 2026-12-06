@@ -510,7 +510,7 @@ def test_expansions_still_deny_protected_branches(tmp_path: Path, config: Path) 
         f"printf main > b.txt && gh api -X PUT {CONTENTS} -F branch=@b.txt -f message=m",
         f"cat other.json | gh api -X PUT {CONTENTS} --input f.json",
         f"gh api -X PUT {CONTENTS} --input f.json -f x=$(cp other.json f.json)",
-        f"gh api {REFS} --input ref.json && true",
+        f"true; gh api {REFS} --input ref.json",
     ],
 )
 def test_files_after_earlier_commands_ask(tmp_path: Path, config: Path, command: str) -> None:
@@ -531,6 +531,9 @@ def test_files_after_earlier_commands_ask(tmp_path: Path, config: Path, command:
         f"gh api -X PUT {CONTENTS} --input f.json",
         f"git status; gh api -X PUT {CONTENTS} -f branch=feat -f message=m",
         f"git status; gh api -X PATCH {REFS}/heads/feat --input f.json",
+        # Commands after the call run after gh has read the file
+        f"gh api -X PUT {CONTENTS} --input f.json && git checkout -q -B main",
+        f"gh api -X PUT {CONTENTS} --input f.json; git status # done",
     ],
 )
 def test_literal_targets_after_earlier_commands_pass(

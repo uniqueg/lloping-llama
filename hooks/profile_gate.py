@@ -235,6 +235,18 @@ BODY_RUNNERS = frozenset({"source", ".", "eval"})
 # Shell keywords that open and close compound commands, whose parts may not run
 BLOCK_OPENERS = frozenset({"if", "while", "until", "for", "select", "case"})
 BLOCK_CLOSERS = frozenset({"fi", "done", "esac"})
+# Variables that decide which repository and settings git reads; the
+# GIT_CONFIG prefix covers GIT_CONFIG, GIT_CONFIG_GLOBAL, GIT_CONFIG_COUNT, ...
+# A deliberate, best-effort subset: others that change what git reads
+# (GIT_OBJECT_DIRECTORY, GIT_CEILING_DIRECTORIES, PATH, GIT_EXEC_PATH, ...)
+# aren't checked; the docs' Limits say so
+GIT_ENV_NAMES = frozenset(
+    {"GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_NAMESPACE", "HOME"}
+    | {"XDG_CONFIG_HOME"}
+)
+GIT_ENV_PREFIXES = ("GIT_CONFIG",)
+# Openers of blocks that may run their commands more than once
+LOOP_OPENERS = frozenset({"while", "until", "for", "select"})
 # Reserved words of bash that may stand before a block's opener or closer
 # (``do if ...``, ``then while ...``); fish's and/or/not are commands in bash,
 # so a ``done`` after them is an argument
@@ -550,23 +562,35 @@ class Shell:
             or ``url.*`` keys, so that git's answers may be outdated.
         alias_config: Whether an earlier ``git config`` wrote ``alias.*``
             keys, which can't be looked up before the command runs.
+        env_change: Whether a command changed git's environment so far
+            (``GIT_ENV_NAMES``): assigned, exported, un-exported or unset
+            such a variable, ran ``env -u`` or ``env -i``, or turned on
+            ``set -a``, so that the gate's git calls may read another
+            repository or other settings than git does.
         exported: Variables exported earlier in the command line, which the
             commands after it see in their environment.
         unrolled: How many commands unrolling ``for`` loops has added so far,
             limited to ``MAX_LOOP_COMMANDS`` for the whole command line.
-        compound: Whether the command line runs more than one simple command
-            (a list, a pipeline, a substitution, a shell string with several),
-            so that another command may change a file or the current branch
-            before a gated command reads it.
+        compound: Whether another command runs before the current one or
+            alongside it (an earlier command of a list or a shell string, a
+            pipeline or ``&`` in the line, a substitution, a loop or a
+            here-document body read as commands, with other commands), so
+            that it may change a file, the current branch or other local
+            state before a gated command reads it. Commands after it don't
+            count; comments aren't commands.
+        ran: Whether a command of the line was checked already, so that
+            the commands after it count as compound.
     """
 
     variables: dict[str, str] = field(default_factory=dict)
     remotes: dict[str, list[str]] = field(default_factory=dict)
     remote_config: bool = False
     alias_config: bool = False
+    env_change: bool = False
     exported: set[str] = field(default_factory=set)
     unrolled: int = 0
     compound: bool = False
+    ran: bool = False
 
 
 @dataclass
@@ -578,11 +602,15 @@ class Context:
             (e.g. after ``cd -``).
         env: Variables set for the command (``VAR=value`` prefixes).
         shell: State from earlier commands of the command line.
+        env_unset: Whether the command runs under ``env -u``, ``env -i`` or
+            ``env -``, which unset variables or start from an empty
+            environment (set by ``strip_wrappers``).
     """
 
     cwd: Path | None
     env: dict[str, str] = field(default_factory=dict)
     shell: Shell = field(default_factory=Shell)
+    env_unset: bool = False
 
 
 @dataclass(frozen=True)
@@ -1174,6 +1202,12 @@ def strip_wrappers(words: list[str], ctx: Context) -> list[str]:
             if arg == "--":
                 i += 1
                 break
+            if name == "env" and env_option_unsets(arg):
+                ctx.env_unset = True
+            if name == "env" and arg == "-":
+                # env - is env -i
+                i += 1
+                continue
             if arg.startswith("-") and arg != "-":
                 if name == "xargs":
                     replace = xargs_replace(arg, words[i + 1 : i + 2]) or replace
@@ -1187,6 +1221,41 @@ def strip_wrappers(words: list[str], ctx: Context) -> list[str]:
             # xargs fills its input in for the replace string: the gate can't read it
             words = words[:i] + [w.replace(replace, XARGS_INPUT) for w in words[i:]]
     return words[i:]
+
+
+def env_option_unsets(arg: str) -> bool:
+    """Tell whether an option of ``env`` unsets variables.
+
+    Args:
+        arg: One word after ``env``.
+
+    Returns:
+        True for ``-u``, ``--unset``, ``-i``, ``--ignore-environment`` and
+        ``-``, also in a cluster of short options (``-vi``) before an
+        option that takes the rest as its value (``-C``, ``-S``).
+    """
+    if arg == "-" or arg.partition("=")[0] in ("--unset", "--ignore-environment"):
+        return True
+    if not arg.startswith("-") or arg.startswith("--"):
+        return False
+    for char in arg[1:]:
+        if char in "iu":
+            return True
+        if char in "CS":
+            return False
+    return False
+
+
+def is_comment(words: Sequence[str]) -> bool:
+    """Tell whether a command stands in a comment (see ``command_items``).
+
+    Args:
+        words: The words of a simple command.
+
+    Returns:
+        Whether they start with ``COMMENT``.
+    """
+    return words[:1] == [COMMENT]
 
 
 def xargs_replace(arg: str, rest: Sequence[str]) -> str:
@@ -1221,7 +1290,14 @@ def run_git(args: Sequence[str], ctx: Context) -> str | None:
     """
     if ctx.cwd is None:
         return None
-    env = {**os.environ, **ctx.env, "GIT_TERMINAL_PROMPT": "0"}
+    # Variables exported earlier in the line reach git like prefixes do; a
+    # value the gate can't tell ($NAME) is left out
+    exported = {
+        name: value
+        for name, value in ctx.shell.variables.items()
+        if name in ctx.shell.exported and "$" not in value
+    }
+    env = {**os.environ, **exported, **ctx.env, "GIT_TERMINAL_PROMPT": "0"}
     try:
         result = subprocess.run(
             ["git", *args],
@@ -1298,6 +1374,7 @@ def push_action(args: Sequence[str], git_opts: Sequence[str], ctx: Context) -> l
     Raises:
         GateError: If the target repository can't be determined.
     """
+    check_env(ctx, "`git push`")
     remote: str | None = None
     positionals: list[str] = []
     force = False
@@ -1361,8 +1438,73 @@ def push_action(args: Sequence[str], git_opts: Sequence[str], ctx: Context) -> l
             force,
             branches=None if branches is None else tuple(dict.fromkeys(branches)),
             remote_head=remote_head(remote, git_opts, ctx),
+            doubt=push_doubt(positionals, every_branch, tags, ctx),
+            remedy="run it in a command of its own, or name the remote and the destination "
+            "literally (`git push origin HEAD:<branch>`)",
         )
     ]
+
+
+def check_env(ctx: Context, what: str) -> None:
+    """Refuse to read git's state after an earlier change of its environment.
+
+    Args:
+        ctx: The command's context.
+        what: The gated command, for the message.
+
+    Raises:
+        GateError: If another command runs before the gated one or alongside
+            it and the line changed git's environment so far.
+    """
+    if ctx.shell.compound and ctx.shell.env_change:
+        raise GateError(
+            f"cannot tell what {what} updates: an earlier command in the same line changes "
+            "git's environment (GIT_DIR, GIT_CONFIG*, HOME, ...); run it in a command of its own"
+        )
+
+
+def push_doubt(positionals: Sequence[str], every_branch: bool, tags: bool, ctx: Context) -> str:
+    """Tell whether an earlier command may change what a push updates.
+
+    The gate reads the current branch, the local branches and the push
+    settings when the hook runs, but the commands before ``git push`` in the
+    same line run first and may change them (``git checkout -B main && git
+    push origin HEAD``). Only a destination named literally (``HEAD:feat``,
+    ``feat:feat``) doesn't depend on them: git may push a refspec without
+    one elsewhere, through its upstream, ``push.default``, the remote's
+    stored refspecs or a symbolic ref, which commands the gate doesn't
+    follow can change (another tool writing ``.git``, a git ``!`` alias).
+
+    Args:
+        positionals: The remote and the refspecs, as given.
+        every_branch: Whether the push names ``--all`` or ``--branches``.
+        tags: Whether the push names ``--tags``.
+        ctx: The command's context.
+
+    Returns:
+        Why the branches may differ, or an empty string.
+    """
+    if not ctx.shell.compound:
+        return ""
+    changed = "an earlier command in the same line may change {}".format
+    if not positionals:
+        # The remote comes from the current branch's settings
+        return changed("the current branch")
+    if every_branch:
+        return changed("the local branches")
+    refspecs = positionals[1:]
+    if not refspecs and not tags:
+        return changed("the current branch or the push settings")
+    for spec in refspecs:
+        src, colon, dst = spec.removeprefix("+").partition(":")
+        if dst:
+            continue
+        if colon and not src:
+            return changed("the local branches")
+        if src in ("HEAD", "@"):
+            return changed("the current branch")
+        return changed(f"where git pushes {src!r}")
+    return ""
 
 
 @dataclass(frozen=True)
@@ -1375,10 +1517,17 @@ class BranchUpdate(Action):
             (e.g. only tags), None if the gate can't tell.
         remote_head: The remote's default branch as the local clone knows it
             (``refs/remotes/<remote>/HEAD``), or None.
+        doubt: Why the branches the gate read may not be the ones the action
+            updates (a word the shell expands, a file, the current branch or
+            other local state that an earlier command may change), or an
+            empty string.
+        remedy: What to do instead, for the ``ask`` that a doubt brings.
     """
 
     branches: tuple[str, ...] | None = ()
     remote_head: str | None = None
+    doubt: str = ""
+    remedy: str = "name the branch literally, in a command of its own"
 
 
 @dataclass(frozen=True)
@@ -1397,15 +1546,11 @@ class ApiBranchWrite(BranchUpdate):
         default: Whether the call writes the repository's default branch,
             whatever its name (a contents write without ``branch``).
         unclear: Why the gate can't tell the branch, if ``branches`` is None.
-        doubt: Why the branches the gate read may not be the ones gh sends
-            (a word the shell expands, a file or the current branch that an
-            earlier command may change), or an empty string.
         hint: How to name the branch for the route, for an ``ask``.
     """
 
     default: bool = False
     unclear: str = ""
-    doubt: str = ""
     hint: str = ""
 
 
@@ -1455,6 +1600,8 @@ def refspec_targets(
                 if current is None:
                     return None
                 dst = current
+            else:
+                found += symref_target(dst, git_opts, ctx)
         if renamed and remote is not None:
             if renames is None:
                 renames = push_renames(remote, git_opts, ctx)
@@ -1479,6 +1626,34 @@ def refspec_targets(
             dst = dst.removeprefix("heads/")
         found.append(dst)
     return found
+
+
+def symref_target(src: str, git_opts: Sequence[str], ctx: Context) -> list[str]:
+    """Find the branch that a local branch points to as a symbolic ref.
+
+    git pushes a symbolic branch ref (``refs/heads/feat`` pointing to
+    ``refs/heads/main``) like ``HEAD``: to the branch it points to. The
+    lookup runs for every refspec without destination, also in a push of
+    its own, because the symbolic ref may exist before the line runs (no
+    earlier command needed), and a push of ``feat`` would then update a
+    protected ``main`` unseen.
+
+    Args:
+        src: The source of a refspec without destination.
+        git_opts: Global git options of the command.
+        ctx: The command's context.
+
+    Returns:
+        The target branch's name, or nothing if ``src`` is no symbolic ref
+        to a branch.
+    """
+    if src.startswith("refs/") and not src.startswith("refs/heads/"):
+        return []
+    local = src.removeprefix("refs/heads/").removeprefix("heads/")
+    target = run_git([*git_opts, "symbolic-ref", "-q", f"refs/heads/{local}"], ctx)
+    if not target or not target.startswith("refs/heads/"):
+        return []
+    return [target.removeprefix("refs/heads/")]
 
 
 def is_remote_name(remote: str, git_opts: Sequence[str], ctx: Context) -> bool:
@@ -1778,7 +1953,7 @@ def git_actions(words: Sequence[str], ctx: Context, depth: int) -> list[Action]:
         return []
     if alias.startswith("!"):
         # The alias runs in a shell of its own, after the commands before it
-        shell = Shell(compound=ctx.shell.compound)
+        shell = Shell(compound=ctx.shell.compound, env_change=ctx.shell.env_change)
         return actions_in(alias[1:] + " " + shlex.join(args), ctx.cwd, depth + 1, shell)
     return git_actions(["git", *git_opts, *shlex.split(alias), *args], ctx, depth + 1)
 
@@ -2391,6 +2566,7 @@ def api_branch_write(
     route, m = next(((r, m) for r, m in matched if m), (None, None))
     if route is None or m is None:
         return None
+    check_env(ctx, write.what)
     path = m[1] if route.pattern.groups else None
     hint = (
         "git/refs/heads/<branch> in the endpoint, or -f ref=refs/heads/<branch> for a POST"
@@ -3413,7 +3589,7 @@ def body_is_code(line: str) -> bool:
         return True
     for words in commands:
         # A comment counts too, in case the gate misread it
-        words = words[1:] if words[:1] == [COMMENT] else words
+        words = words[1:] if is_comment(words) else words
         # xargs is also a wrapper: look at the words before and after unwrapping
         if any(os.path.basename(w) == "xargs" for w in words):
             return True
@@ -3624,9 +3800,7 @@ def actions_in(
         return []
     actions: list[Action] = []
     commands = command_list(tokens)
-    simple = [c for c in commands if c[0] not in (["("], [")"])]
-    if len(simple) > 1 or SUBSTITUTION.search(masked):
-        shell.compound = True
+    whole_line(commands, tokens, masked, heredocs, shell)
     # Command and process substitutions, also inside double quotes, where the
     # tokenizer keeps them in one word; not inside single quotes
     for m in SUBSTITUTION.finditer(masked):
@@ -3652,7 +3826,8 @@ def actions_in(
         if words == [")"]:
             cwd = stack.pop() if stack else cwd
             continue
-        if words[:1] == [COMMENT]:
+        commented = is_comment(words)
+        if commented:
             # A command in a comment doesn't run; but if the gate misread
             # the comment, it may: its gated commands are still checked, and
             # its cd or unbalanced parentheses make the directory unknown
@@ -3668,6 +3843,11 @@ def actions_in(
             uncertain = True
         else:
             uncertain, cwd = enter_blocks(words, steady, blocks, cwd)
+        # A comment isn't a command; the commands checked before this one
+        # run before it (a shell string's own commands run inside it)
+        counts = not commented
+        shell.compound = shell.compound or (counts and shell.ran)
+        shell.env_change = shell.env_change or changes_env(words)
         ctx = Context(cwd, shell=shell)
         words = strip_wrappers(words, ctx)
         if not words:
@@ -3677,6 +3857,7 @@ def actions_in(
                 remember(ctx.env, shell)
             else:
                 forget(ctx.env, shell)
+            shell.ran = shell.ran or counts
             continue
         words = [expand(word, shell) for word in words]
         name = os.path.basename(words[0]).removesuffix(".exe")
@@ -3717,7 +3898,101 @@ def actions_in(
             actions += gh_actions(words, ctx)
         elif name == "glab":
             actions += glab_actions(words, ctx)
+        shell.ran = shell.ran or counts
     return actions
+
+
+def whole_line(
+    commands: Sequence[Command],
+    tokens: Sequence[str],
+    masked: str,
+    heredocs: Sequence[Heredoc],
+    shell: Shell,
+) -> None:
+    """Mark the commands that every other command of the line may run before.
+
+    A gated command reads local state (files, the current branch, git's
+    settings and environment) when the hook runs, so the gate asks where
+    another command runs before it or alongside it (``Shell.compound``).
+    ``actions_in`` marks the commands after another one as it goes; this
+    marks the cases where any command of the line counts, if it has more
+    than one: a pipeline or ``&`` (their commands run alongside each
+    other), a loop (its commands run before its next round) and a
+    here-document body read as commands (checked before the line's
+    commands). A command substitution counts on its own (it runs before
+    the command that holds it). Comments aren't commands.
+
+    For here-document bodies, the line's changes of git's environment
+    (``changes_env``) count too, since the commands that make them are
+    checked only after the bodies.
+
+    Args:
+        commands: Output of ``command_list``.
+        tokens: Output of ``tokenize``.
+        masked: The command line with quoted text masked (``split_heredocs``).
+        heredocs: The line's here-documents.
+        shell: The shell state, updated in place.
+    """
+    simple = [c for c, _, _ in commands if c not in (["("], [")"]) and not is_comment(c)]
+    together = any(isinstance(i, str) and i in PIPES for i in command_items(tokens))
+    loops = any(block_word(c) in LOOP_OPENERS for c, _, _ in commands)
+    docs = any(
+        body_is_code(d.line) or (d.expands and SUBSTITUTION.search(d.body)) for d in heredocs
+    )
+    if (len(simple) > 1 and (together or loops or docs)) or SUBSTITUTION.search(masked):
+        shell.compound = True
+    if docs and shell.compound:
+        shell.env_change = shell.env_change or any(changes_env(c) for c in simple)
+
+
+def changes_env(words: Sequence[str]) -> bool:
+    """Tell whether a command changes git's environment for later commands.
+
+    Counted: an assignment on its own, ``export``, ``declare``, ``typeset``,
+    ``local``, ``readonly`` or ``unset`` of a name in ``GIT_ENV_NAMES`` (or
+    starting with ``GIT_ENV_PREFIXES``), in any form (``export -n``,
+    ``declare +x``); ``env -u``, ``env -i`` and ``env -`` among the
+    command's wrappers, also on the gated command itself; ``set -a`` and
+    ``set -o allexport``, after which plain assignments are exported.
+    ``VAR=value`` prefixes of a command don't count: they last only for
+    that command, and the gate reads them for the command they belong to.
+    The names are a deliberate, best-effort subset (see ``GIT_ENV_NAMES``).
+
+    Args:
+        words: The words of a simple command, assignments and wrappers
+            included.
+
+    Returns:
+        Whether the command makes such a change.
+    """
+    ctx = Context(None)
+    rest = strip_wrappers(list(words), ctx)
+    if ctx.env_unset:
+        return True
+    if not rest:
+        return any(git_env_name(n) for n in ctx.env)
+    name = os.path.basename(rest[0])
+    if name in ("export", "declare", "typeset", "local", "readonly", "unset"):
+        return any(
+            git_env_name(w.partition("=")[0]) for w in rest[1:] if not w.startswith(("-", "+"))
+        )
+    if name == "set":
+        return any(re.fullmatch(r"-[a-zA-Z]*a[a-zA-Z]*", w) for w in rest[1:]) or (
+            "allexport" in rest
+        )
+    return False
+
+
+def git_env_name(name: str) -> bool:
+    """Tell whether a variable decides which repository or settings git reads.
+
+    Args:
+        name: The variable's name.
+
+    Returns:
+        Whether it is in ``GIT_ENV_NAMES`` or starts with ``GIT_ENV_PREFIXES``.
+    """
+    return name in GIT_ENV_NAMES or name.startswith(GIT_ENV_PREFIXES)
 
 
 def enter_blocks(
@@ -4237,7 +4512,8 @@ def branch_decision(action: Action, repo: str, session: str) -> Decision | None:
 
     Returns:
         A ``deny`` for a protected target, an ``ask`` if the gate can't tell
-        which branches the action updates, else None.
+        which branches the action updates or an earlier command may change
+        them, else None.
     """
     if not isinstance(action, BranchUpdate):
         return None
@@ -4257,11 +4533,11 @@ def branch_decision(action: Action, repo: str, session: str) -> Decision | None:
     hits = protected_branches(action, repo, session)
     if isinstance(action, ApiBranchWrite) and action.default:
         hits.insert(0, "the default branch (no branch given)")
-    if not hits and isinstance(action, ApiBranchWrite) and action.doubt:
+    if not hits and action.doubt:
         return Decision(
             "ask",
-            f"cannot be sure which branch {action.what} in {repo} writes ({action.doubt}); "
-            "name the branch literally, in a command of its own",
+            f"cannot be sure which branches {action.what} to {repo} updates "
+            f"({action.doubt}); {action.remedy}",
         )
     if not hits:
         return None
