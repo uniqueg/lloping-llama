@@ -73,7 +73,10 @@ the gate can't expand (an unknown variable, a command substitution) asks, reads 
 the word may turn into a flag, method or endpoint; values of fields (`-f`, `-F`), headers, `--jq`,
 `--template` and `--input` don't count (for `glab`, see [GitLab](#gitlab)), except the fields and
 bodies that name a branch in the branch writes listed under [API writes](#api-writes) (`ref`,
-`branch`, `base`, `new_name`); there, an unexpanded field name in any field asks too. GraphQL calls
+`branch`, `base`, `new_name`); there, an unexpanded field name in any field asks too. A `gh api`
+call also asks, reads included, when the shell may expand a brace expansion in a word other than
+a field value, header, `--jq` or template (`-X{PATCH,PATCH}`, `--input {a,b}.json`, a positional
+`{-fbranch=main,-fx=y}`), or a glob in the method (`-X PU?`). GraphQL calls
 (`gh api graphql`) that run a merging or ref-changing mutation (e.g. `mergePullRequest`,
 `enqueuePullRequest`, `createRef`, `createLinkedBranch`, `updatePullRequestBranch`), in a `query`
 field or an `--input` file, always ask, because they name their target by node ID. A JSON body is
@@ -540,10 +543,10 @@ it reads is protected anyway (then it denies):
   so this asks also for quoted ones;
 - the branch comes from a file (an `--input` body, `-F branch=@<file>`) or from the current branch
   (`{branch}`, `:branch`), and the command line runs other commands too (a list, a pipeline, a
-  command substitution, several commands in `bash -c` or a loop body): an earlier command may
-  change the file or switch the branch before gh runs (`printf main > b.txt && gh api ... -F
-  branch=@b.txt`, `git switch -c main; gh api ... -F branch={branch}`). Run such a call in a
-  command of its own.
+  command substitution, several commands in `bash -c`, a loop body, or other commands before a git
+  `!` alias): an earlier command may change the file or switch the branch before gh runs (`printf
+  main > b.txt && gh api ... -F branch=@b.txt`, `git switch -c main; gh api ... -F
+  branch={branch}`). Run such a call in a command of its own.
 
 Changed in 0.7.1: before, `gh api` ref updates (`git/refs`), contents writes, branch merges
 (`merges`), fork syncs (`merge-upstream`) and renames passed in every profile except
@@ -557,7 +560,9 @@ agents write: chains (`&&`, `||`, `;`, `|`, newlines), subshells, command and pr
 `VAR=value` prefixes, wrappers such as `env`, `sudo`, `timeout` and `command`, `bash -c`, `eval`,
 redirections and git aliases. It does not see through scripts in files, functions, `xargs` input
 or gh and glab aliases (`gh alias set`, `glab alias set`); variables assigned in a `{ ...; }` group
-or a function body count as set. A quoted argument made only of operator characters (e.g. `-o ";"`)
+or a function body count as set. Words that hold the replace string of `xargs -I`, `-i` or
+`--replace` count as unexpanded, because xargs fills its input in there (`echo main | xargs -I@ gh
+api .../git/refs/heads/@` asks). A quoted argument made only of operator characters (e.g. `-o ";"`)
 splits the command there.
 
 Here-document bodies are data (a PR body, a Python script), so they are taken out before the
