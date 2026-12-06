@@ -914,14 +914,14 @@ def test_functions_coprocesses_and_traps_count_as_compound(
 @pytest.mark.parametrize(
     "command",
     [
-        pytest.param("trap - EXIT", id="reset"),
-        pytest.param("trap EXIT", id="reset-short"),
-        pytest.param("trap -p", id="print"),
-        pytest.param("trap -p EXIT", id="print-signal"),
-        pytest.param("trap -l", id="list"),
-        pytest.param("trap '' INT", id="ignore"),
-        pytest.param("trap", id="bare"),
-        pytest.param("trap '' INT; git push origin HEAD:feat", id="ignore-then-push"),
+        pytest.param("trap - EXIT; git push origin HEAD:feat", id="reset"),
+        pytest.param("trap EXIT; git push origin HEAD:feat", id="reset-short"),
+        pytest.param("trap -p; git push origin HEAD:feat", id="print"),
+        pytest.param("trap -p EXIT; git push origin HEAD:feat", id="print-signal"),
+        pytest.param("trap -l; git push origin HEAD:feat", id="list"),
+        pytest.param("trap '' INT; git push origin HEAD:feat", id="ignore"),
+        pytest.param("trap; git push origin HEAD:feat", id="bare"),
+        pytest.param("trap '' INT # git push origin HEAD:main", id="ignore-comment"),
         pytest.param("trap 'git push origin HEAD:feat' EXIT", id="literal-destination"),
         pytest.param("coproc git push origin HEAD:feat", id="coproc-literal-destination"),
         pytest.param("function f { git push origin HEAD:feat; }; f", id="function-literal"),
@@ -939,12 +939,14 @@ def test_harmless_traps_coprocesses_and_functions_pass(
 def test_traps_are_checked_where_the_line_ends(
     make_repo: Callable[..., Path], config: Path
 ) -> None:
-    """An EXIT trap runs in the directory the line ends in."""
+    """An EXIT trap runs in the directory the line ends in, with its variables."""
     repo = make_repo(origin=ORIGIN)
     up = make_repo("up", origin="git@github.com:upstream-org/tool.git")
     result = run(f"trap 'git push origin HEAD:feat' EXIT; cd {up}", repo, config)
     assert result is not None
     assert "contributors push to their fork only" in result[1]
+    command = "B=feat; trap 'git push origin HEAD:$B' EXIT; B=main"
+    assert verdict(run(command, repo, config)) == "deny"
 
 
 def test_coprocesses_dont_change_the_directory(
@@ -961,7 +963,14 @@ def test_coprocesses_dont_change_the_directory(
     ("command", "compound"),
     [
         pytest.param("trap 'git status' EXIT", True, id="trap"),
+        pytest.param("trap -- 'git status' EXIT", True, id="trap-dashes"),
         pytest.param("trap - EXIT", False, id="trap-reset"),
+        pytest.param("trap -- - EXIT", False, id="trap-dashes-reset"),
+        pytest.param("trap EXIT", False, id="trap-signal-alone"),
+        pytest.param("trap -p EXIT", False, id="trap-print"),
+        pytest.param("trap -l", False, id="trap-list"),
+        pytest.param("trap '' INT", False, id="trap-ignore"),
+        pytest.param("trap", False, id="trap-bare"),
     ],
 )
 def test_shell_compound_of_traps(tmp_path: Path, command: str, compound: bool) -> None:
