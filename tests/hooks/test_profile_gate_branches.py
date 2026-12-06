@@ -833,6 +833,144 @@ def test_ask_reasons_after_other_commands(make_repo: Callable[..., Path], config
     )
 
 
+# Function bodies, coprocesses and traps
+
+API_WRITE = "gh api -X PATCH repos/you/tool/git/refs/heads/main -f sha=abc"
+API_CURRENT = "gh api -X PATCH repos/{owner}/{repo}/git/refs/heads/{branch} -f sha=abc"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        pytest.param("function f { git push origin HEAD:main; }; f", id="function"),
+        pytest.param("function f { git push origin HEAD:main; }", id="function-uncalled"),
+        pytest.param("function f() { git push origin HEAD:main; }; f", id="function-parens"),
+        pytest.param("f() { git push origin HEAD:main; }; f", id="posix-function"),
+        pytest.param(
+            "function f { function g { git push origin HEAD:main; }; }", id="nested-function"
+        ),
+        pytest.param(
+            "if true; then function f { git push origin HEAD:main; }; fi", id="function-in-block"
+        ),
+        pytest.param(f"function f {{ {API_WRITE}; }}; f", id="function-gh-api"),
+        pytest.param("coproc git push origin HEAD:main", id="coproc"),
+        pytest.param("coproc { git push origin HEAD:main; }", id="coproc-group"),
+        pytest.param("coproc ship { git push origin HEAD:main; }", id="coproc-named"),
+        pytest.param(f"coproc {API_WRITE}", id="coproc-gh-api"),
+        pytest.param("trap 'git push origin HEAD:main' EXIT", id="trap"),
+        pytest.param("trap -- 'git push origin HEAD:main' INT TERM", id="trap-dashes"),
+        pytest.param('trap "git push origin HEAD:main" ERR', id="trap-double-quotes"),
+        pytest.param(f"trap '{API_WRITE}' EXIT", id="trap-gh-api"),
+    ],
+)
+def test_functions_coprocesses_and_traps_are_checked(
+    make_repo: Callable[..., Path], config: Path, command: str
+) -> None:
+    """Commands in function bodies, coprocesses and trap strings are checked."""
+    repo = make_repo(origin=ORIGIN)
+    commit(repo)
+    result = run(command, repo, config)
+    assert verdict(result) == "deny", command
+    assert result is not None
+    assert "never push to these" in result[1], command
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        pytest.param(
+            "function f { git push origin HEAD; }; git checkout -q -B main; f", id="function"
+        ),
+        pytest.param("function f { git push origin HEAD; }", id="function-alone"),
+        pytest.param(
+            "function f() { git push origin HEAD; }; git checkout -q -B main; f",
+            id="function-parens",
+        ),
+        pytest.param(
+            f"function f {{ {API_CURRENT}; }}; git checkout -q -B main; f", id="function-gh-api"
+        ),
+        pytest.param("coproc git push origin HEAD; git checkout -q -B main", id="coproc"),
+        pytest.param(
+            "coproc { git push origin HEAD; }; git checkout -q -B main", id="coproc-group"
+        ),
+        pytest.param(f"coproc {API_CURRENT}; git checkout -q -B main", id="coproc-gh-api"),
+        pytest.param("trap 'git push origin HEAD' EXIT; git checkout -q -B main", id="trap"),
+        pytest.param("trap 'git push origin HEAD' EXIT", id="trap-alone"),
+        pytest.param(f"trap '{API_CURRENT}' EXIT", id="trap-gh-api"),
+    ],
+)
+def test_functions_coprocesses_and_traps_count_as_compound(
+    make_repo: Callable[..., Path], config: Path, command: str
+) -> None:
+    """Function bodies and traps run later, coprocesses alongside the line."""
+    repo = make_repo(origin=ORIGIN)
+    commit(repo)
+    result = run(command, repo, config)
+    assert verdict(result) == "ask", command
+    assert result is not None
+    assert "an earlier command in the same line may change" in result[1], command
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        pytest.param("trap - EXIT", id="reset"),
+        pytest.param("trap EXIT", id="reset-short"),
+        pytest.param("trap -p", id="print"),
+        pytest.param("trap -p EXIT", id="print-signal"),
+        pytest.param("trap -l", id="list"),
+        pytest.param("trap '' INT", id="ignore"),
+        pytest.param("trap", id="bare"),
+        pytest.param("trap '' INT; git push origin HEAD:feat", id="ignore-then-push"),
+        pytest.param("trap 'git push origin HEAD:feat' EXIT", id="literal-destination"),
+        pytest.param("coproc git push origin HEAD:feat", id="coproc-literal-destination"),
+        pytest.param("function f { git push origin HEAD:feat; }; f", id="function-literal"),
+    ],
+)
+def test_harmless_traps_coprocesses_and_functions_pass(
+    make_repo: Callable[..., Path], config: Path, command: str
+) -> None:
+    """Traps that reset, print or ignore signals run nothing; literal targets pass."""
+    repo = make_repo(origin=ORIGIN)
+    commit(repo)
+    assert run(command, repo, config) is None, command
+
+
+def test_traps_are_checked_where_the_line_ends(
+    make_repo: Callable[..., Path], config: Path
+) -> None:
+    """An EXIT trap runs in the directory the line ends in."""
+    repo = make_repo(origin=ORIGIN)
+    up = make_repo("up", origin="git@github.com:upstream-org/tool.git")
+    result = run(f"trap 'git push origin HEAD:feat' EXIT; cd {up}", repo, config)
+    assert result is not None
+    assert "contributors push to their fork only" in result[1]
+
+
+def test_coprocesses_dont_change_the_directory(
+    make_repo: Callable[..., Path], config: Path
+) -> None:
+    """A cd in a coprocess runs in a subshell: later commands may run elsewhere."""
+    repo = make_repo(origin=ORIGIN)
+    up = make_repo("up", origin="git@github.com:upstream-org/tool.git")
+    assert run(f"coproc cd {repo}; git push origin HEAD:feat", up, config) is not None
+    assert run(f"coproc {{ cd {repo}; }}; git push origin HEAD:feat", up, config) is not None
+
+
+@pytest.mark.parametrize(
+    ("command", "compound"),
+    [
+        pytest.param("trap 'git status' EXIT", True, id="trap"),
+        pytest.param("trap - EXIT", False, id="trap-reset"),
+    ],
+)
+def test_shell_compound_of_traps(tmp_path: Path, command: str, compound: bool) -> None:
+    """A trap's command string runs later: it counts as compound."""
+    shell = pg.Shell()
+    pg.actions_in(command, tmp_path, shell=shell)
+    assert shell.compound is compound
+
+
 # Profiles
 
 
