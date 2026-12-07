@@ -1219,6 +1219,343 @@ def test_shell_compound_of_traps(tmp_path: Path, command: str, compound: bool) -
     assert shell.compound is compound
 
 
+# Quoting, eval, assignment forms and source (#100)
+
+API_UP = "gh api -X PATCH repos/{{owner}}/{{repo}}/git/refs/heads/feat -f sha=abc"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        pytest.param('g""it push origin HEAD:main', id="empty-double-quotes"),
+        pytest.param("g''it push origin HEAD:main", id="empty-single-quotes"),
+        pytest.param("g\\it push origin HEAD:main", id="backslash"),
+        pytest.param("gi\\\nt push origin HEAD:main", id="line-continuation"),
+        pytest.param("$'git' push origin HEAD:main", id="ansi-c"),
+        pytest.param("$'\\x67it' push origin HEAD:main", id="ansi-c-hex"),
+        pytest.param("$'\\147it' push origin HEAD:main", id="ansi-c-octal"),
+        pytest.param("$'\\u0067it' push origin HEAD:main", id="ansi-c-unicode"),
+        pytest.param("git push origin $'HEAD:m\\x61in'", id="ansi-c-refspec"),
+        pytest.param("trap $'git push origin HEAD:main' EXIT", id="ansi-c-trap"),
+        pytest.param("bash -c $'git push origin HEAD:main'", id="ansi-c-shell-string"),
+        pytest.param('$"git" push origin HEAD:main', id="locale-quotes"),
+        pytest.param("=git push origin HEAD:main", id="zsh-equals"),
+        pytest.param("=env git push origin HEAD:main", id="zsh-equals-wrapper"),
+        pytest.param('g""h api -X PATCH repos/you/tool/git/refs/heads/main -f sha=abc', id="gh"),
+        pytest.param(
+            "$'gh' api -X PATCH repos/you/tool/git/refs/heads/main -f sha=abc", id="gh-ansi-c"
+        ),
+        pytest.param(
+            "gh api -X PATCH $'repos/you/tool/git/refs/heads/\\x6dain' -f sha=abc",
+            id="gh-ansi-c-endpoint",
+        ),
+    ],
+)
+def test_quoted_and_escaped_names_are_checked(
+    make_repo: Callable[..., Path], config: Path, command: str
+) -> None:
+    """Quotes, escapes and ANSI-C strings that the shell joins into a name are read like it."""
+    repo = make_repo(origin=ORIGIN)
+    result = run(command, repo, config)
+    assert verdict(result) == "deny", command
+    assert result is not None
+    assert "never push to these" in result[1], command
+
+
+@pytest.mark.parametrize(
+    ("command", "tokens"),
+    [
+        pytest.param("$'a b'", ["a b"], id="plain"),
+        pytest.param("$'a\\nb\\tc'", ["a\nb\tc"], id="letters"),
+        pytest.param("$'it\\'s'", ["it's"], id="quote"),
+        pytest.param("$'\\\\ \\\" \\?'", ['\\ " ?'], id="backslash-quotes"),
+        pytest.param("$'\\x41\\x4a2\\101\\u00e9\\U0001F600'", ["AJ2Aé\U0001f600"], id="codes"),
+        pytest.param(
+            "$'\\cA\\c?\\e\\E\\a\\b\\f\\r\\v'", ["\x01\x7f\x1b\x1b\x07\b\f\r\v"], id="ctl"
+        ),
+        pytest.param("$'\\xg \\u \\U \\q'", ["\\xg \\u \\U \\q"], id="no-digits"),
+        pytest.param("$'\\777'", ["\xff"], id="octal-byte"),
+        pytest.param("$'\\U7fffffff'", ["\\U7fffffff"], id="no-code-point"),
+        pytest.param("$'a\\0b' c", ["a", "c"], id="nul-ends"),
+        pytest.param("x$'y'z", ["xyz"], id="in-a-word"),
+        pytest.param('$"a b"', ["a b"], id="locale"),
+        pytest.param("\"$'a'\" '$\"b\"'", ["$'a'", '$"b"'], id="in-quotes"),
+        pytest.param("\\$'a b'", ["$a b"], id="escaped-dollar"),
+        pytest.param("a\\\nb", ["ab"], id="line-continuation"),
+    ],
+)
+def test_tokenize_decodes_ansi_c_quotes(command: str, tokens: list[str]) -> None:
+    """``$'...'`` is one quoted word with its escapes decoded, as in bash and zsh."""
+    assert pg.tokenize(command) == tokens
+
+
+def test_unterminated_ansi_c_quotes_cant_be_read() -> None:
+    """An ``$'`` without its closing quote leaves the command unreadable."""
+    with pytest.raises(ValueError, match="quotation"):
+        pg.tokenize("echo $'a\\'")
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        'g""it push origin \'HEAD:main',
+        "$'\\x67it' $'\\x70ush' origin 'HEAD:main",
+    ],
+)
+def test_unreadable_commands_with_quoted_names_ask(
+    make_repo: Callable[..., Path], config: Path, command: str
+) -> None:
+    """The name filter of an unreadable command reads names the way the shell joins them."""
+    repo = make_repo(origin=ORIGIN)
+    result = run(command, repo, config)
+    assert verdict(result) == "ask", command
+    assert result is not None
+    assert "cannot parse the command" in result[1], command
+
+
+@pytest.mark.parametrize(
+    ("command", "expected"),
+    [
+        pytest.param("ls -la", False, id="other"),
+        pytest.param("git status", True, id="git"),
+        pytest.param('g""it status', True, id="quoted"),
+        pytest.param("g\\\nh pr list", True, id="line-continuation"),
+        pytest.param("echo $'x'", True, id="ansi-c"),
+        pytest.param("legit digit", False, id="inside-words"),
+    ],
+)
+def test_mentions(command: str, expected: bool) -> None:
+    """The name filter sees names through quotes and escapes; ANSI-C strings always count."""
+    assert pg.mentions(pg.GATED_NAMES, command) is expected
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        pytest.param("eval cd {up}; git push origin HEAD:feat", id="eval"),
+        pytest.param("eval 'cd {up}'; git push origin HEAD:feat", id="eval-string"),
+        pytest.param("eval cd {up}; " + API_UP, id="eval-gh-api"),
+        pytest.param("eval eval cd {up}; git push origin HEAD:feat", id="nested"),
+        pytest.param('eval "cd {repo}; cd {up}"; git push origin HEAD:feat', id="several"),
+    ],
+)
+def test_eval_changes_the_directory(
+    make_repo: Callable[..., Path], config: Path, command: str
+) -> None:
+    """``eval`` runs its string in the line's shell: a cd in it moves later commands."""
+    repo = make_repo(origin=ORIGIN)
+    up = make_repo("up", origin="git@github.com:upstream-org/tool.git")
+    command = command.format(up=up, repo=repo)
+    result = run(command, repo, config)
+    assert result is not None, command
+    assert "upstream-org/tool" in result[1], command
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        pytest.param("f() {{ eval cd {up}; }}; f; git push origin HEAD:feat", id="function"),
+        pytest.param("true && eval cd {up}; git push origin HEAD:feat", id="chain"),
+        pytest.param("if true; then eval cd {up}; fi; git push origin HEAD:feat", id="block"),
+        pytest.param("eval cd '$UNKNOWN_DIR_100'; git push origin HEAD:feat", id="unknown"),
+    ],
+)
+def test_eval_that_may_not_run_leaves_the_directory_unknown(
+    make_repo: Callable[..., Path], config: Path, command: str
+) -> None:
+    """An ``eval`` in a function body, a chain or a block may or may not move the line."""
+    repo = make_repo(origin=ORIGIN)
+    up = make_repo("up", origin="git@github.com:upstream-org/tool.git")
+    command = command.format(up=up)
+    result = run(command, repo, config)
+    assert verdict(result) == "ask", command
+    assert result is not None
+    assert "cannot resolve the remote 'origin'" in result[1], command
+
+
+def test_eval_into_the_own_clone_passes(make_repo: Callable[..., Path], config: Path) -> None:
+    """A literal cd in ``eval`` is followed, so a push from the right clone passes."""
+    repo = make_repo(origin=ORIGIN)
+    up = make_repo("up", origin="git@github.com:upstream-org/tool.git")
+    commit(repo)
+    assert run(f"eval cd {repo}; git push origin HEAD:feat", up, config) is None
+
+
+@pytest.mark.parametrize(
+    ("command", "outcome"),
+    [
+        pytest.param("eval B=main; git push origin HEAD:$B", "deny", id="assignment"),
+        pytest.param("true && eval B=feat; git push origin HEAD:$B", "ask", id="chain"),
+        pytest.param("B=main; bash -c 'B=feat'; git push origin HEAD:$B", "deny", id="bash-c"),
+        pytest.param("B=main; sh -c 'B=feat; :'; git push origin HEAD:$B", "deny", id="sh-c"),
+    ],
+)
+def test_assignments_in_eval_and_shell_strings(
+    make_repo: Callable[..., Path], config: Path, command: str, outcome: str
+) -> None:
+    """``eval`` assigns in the line's shell; ``bash -c`` only in its own process."""
+    repo = make_repo(origin=ORIGIN)
+    commit(repo)
+    assert verdict(run(command, repo, config)) == outcome, command
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        pytest.param("B=ma; B+=in; git push origin HEAD:$B", id="append"),
+        pytest.param("B=feat; B[0]=main; git push origin HEAD:$B", id="element"),
+        pytest.param("B=feat; B+=(main); git push origin HEAD:$B", id="append-array"),
+        pytest.param("B=ma; export B+=in; git push origin HEAD:$B", id="export-append"),
+        pytest.param("B=feat; declare B[0]=main; git push origin HEAD:$B", id="declare-element"),
+        pytest.param("B=feat; local B+=x; git push origin HEAD:$B", id="local-append"),
+        pytest.param("B=feat; unset 'B[0]'; git push origin HEAD:$B", id="unset-element"),
+        pytest.param("B=feat; printf -v B main; git push origin HEAD:$B", id="printf-v"),
+        pytest.param("B=feat; printf -vB main; git push origin HEAD:$B", id="printf-v-glued"),
+        pytest.param("B=feat; print -v B main; git push origin HEAD:$B", id="zsh-print-v"),
+        pytest.param("B=feat; mapfile -t B < f; git push origin HEAD:$B", id="mapfile"),
+        pytest.param("B=feat; readarray B < f; git push origin HEAD:$B", id="readarray"),
+        pytest.param("B=feat; getopts ab B; git push origin HEAD:$B", id="getopts"),
+    ],
+)
+def test_other_assignment_forms_make_the_variable_unknown(
+    make_repo: Callable[..., Path], config: Path, command: str
+) -> None:
+    """Appends, array elements and builtins that assign leave the variable unknown."""
+    repo = make_repo(origin=ORIGIN)
+    commit(repo)
+    result = run(command, repo, config)
+    assert verdict(result) == "ask", command
+    assert result is not None
+    assert "isn't expanded" in result[1], command
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        pytest.param(
+            "B=ma; B+=in; gh api -X PATCH repos/you/tool/git/refs/heads/$B -f sha=abc",
+            id="append",
+        ),
+        pytest.param(
+            "B=feat; printf -v B main; gh api -X PATCH repos/you/tool/git/refs/heads/$B -f sha=a",
+            id="printf-v",
+        ),
+        pytest.param(
+            "B=feat; . ./s.sh; gh api -X PATCH repos/you/tool/git/refs/heads/$B -f sha=abc",
+            id="source",
+        ),
+    ],
+)
+def test_other_assignment_forms_in_api_writes_ask(
+    make_repo: Callable[..., Path], config: Path, command: str
+) -> None:
+    """``gh api`` branch writes see the same unknown variables."""
+    repo = make_repo(origin=ORIGIN)
+    commit(repo)
+    assert verdict(run(command, repo, config)) == "ask", command
+
+
+@pytest.mark.parametrize(
+    ("words", "name"),
+    [
+        pytest.param("GIT_DIR+=/x", "GIT_DIR", id="append"),
+        pytest.param("GIT_DIR[0]=/x", "GIT_DIR", id="element"),
+        pytest.param("export GIT_DIR+=/x", "GIT_DIR", id="export-append"),
+    ],
+)
+def test_other_assignment_forms_change_gits_environment(words: str, name: str) -> None:
+    """Appends and array elements of git's variables count as environment changes."""
+    assert pg.changes_env(words.split())
+    ctx = pg.Context(None)
+    assert pg.strip_wrappers(words.split()[-1:], ctx) == []
+    assert "$" in ctx.env[name]
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        pytest.param("B=feat; . ./s.sh; git push origin HEAD:$B", id="dot"),
+        pytest.param("B=feat; source ./s.sh; git push origin HEAD:$B", id="source"),
+        pytest.param(". ./c.sh; git push origin HEAD:feat", id="directory"),
+        pytest.param(". ./s.sh; git push origin HEAD:$HOME", id="environment"),
+        pytest.param("f() {{ . ./s.sh; }}; B=feat; git push origin HEAD:$B", id="function"),
+        pytest.param(". ./s.sh; cd {repo}; B=feat; git push origin HEAD:$B", id="git-env"),
+    ],
+)
+def test_source_makes_directory_variables_and_git_env_unknown(
+    make_repo: Callable[..., Path], config: Path, command: str
+) -> None:
+    """A sourced file runs in the line's shell: it may change the directory and any variable."""
+    repo = make_repo(origin=ORIGIN)
+    commit(repo)
+    result = run(command.format(repo=repo), repo, config)
+    assert verdict(result) == "ask", command
+
+
+def test_source_forgets_variables(tmp_path: Path) -> None:
+    """After ``source``, variables count as unknown until they are assigned again."""
+    shell = pg.Shell()
+    pg.actions_in("A=1; B=2; . ./s.sh; B=3", tmp_path, shell=shell)
+    assert pg.expand("$A $B $HOME", shell) == "$A 3 $HOME"
+    assert shell.env_change
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        pytest.param("trap 'echo x >> ~/.gitconfig' DEBUG; git push origin HEAD:feat", id="append"),
+        pytest.param("trap 'echo x > f' ERR; git push origin HEAD:feat", id="write"),
+        pytest.param("trap 'echo x>f' RETURN; git push origin HEAD:feat", id="glued"),
+        pytest.param("trap 'echo x &> f' DEBUG; git push origin HEAD:feat", id="both"),
+        pytest.param("trap 'printf x 2>>f' DEBUG; git push origin HEAD:feat", id="stderr"),
+        pytest.param("trap 'echo x >| f' DEBUG; git push origin HEAD:feat", id="clobber"),
+        pytest.param("trap 'echo x > >(cat)' DEBUG; git push origin HEAD:feat", id="process"),
+        pytest.param("trap 'echo x >&' DEBUG; git push origin HEAD:feat", id="no-target"),
+    ],
+)
+def test_traps_with_redirections_arent_harmless(
+    make_repo: Callable[..., Path], config: Path, command: str
+) -> None:
+    """A mid-line trap that writes to a file may change git's settings."""
+    repo = make_repo(origin=ORIGIN)
+    commit(repo)
+    result = run(command, repo, config)
+    assert verdict(result) == "ask", command
+    assert result is not None
+    assert "cannot resolve the remote 'origin'" in result[1], command
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        pytest.param("git push -u origin HEAD", id="push-upstream"),
+        pytest.param("git push origin HEAD:feat", id="push-refspec"),
+        pytest.param("git -C {repo} push -u origin HEAD", id="push-dash-c"),
+        pytest.param(
+            "git commit -m \"$(cat <<'MSG'\nfix: x\n\nIt's done.\nMSG\n)\"", id="heredoc-commit"
+        ),
+        pytest.param(
+            "gh pr create --draft --repo you/tool --title 'fix: x' --body-file /tmp/b.md",
+            id="pr-create",
+        ),
+        pytest.param(
+            "d=$(mktemp -d); trap 'rm -rf \"$d\"' EXIT; git push origin HEAD:feat", id="mktemp-trap"
+        ),
+        pytest.param("trap 'echo x >/dev/null 2>&1' DEBUG; git push origin HEAD:feat", id="null"),
+        pytest.param("trap 'echo x >&2' ERR; git push origin HEAD:feat", id="duplicate"),
+        pytest.param("trap 'echo x 2>&-' ERR; git push origin HEAD:feat", id="close"),
+        pytest.param("echo $'a\\tb'; git push origin HEAD:feat", id="ansi-c-elsewhere"),
+    ],
+)
+def test_common_agent_commands_still_pass(
+    make_repo: Callable[..., Path], config: Path, command: str
+) -> None:
+    """The commands agents run every day keep passing."""
+    repo = make_repo(origin=ORIGIN)
+    commit(repo)
+    assert run(command.format(repo=repo), repo, config) is None, command
+
+
 # Profiles
 
 
