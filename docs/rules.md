@@ -8,7 +8,7 @@ Claude Code doesn't load it by itself, so you import it from your user memory fi
 `rules/global.md` holds rules that apply to every project: profiles (who may do what where), hard
 limits (sensitive data, secrets, protected branches, posting in your name), how agents report, how
 they work with you, conventions for Python, TypeScript, GitHub Actions and GitLab, delegation to
-subagents, issues and PRs, release notes, releases, the coding workflow and learnings. One rule per
+subagents and requests to other sessions, issues and PRs, release notes, releases, the coding workflow and learnings. One rule per
 line, so a diff shows exactly which rule changed.
 
 The parts that name people, organizations, hosts or local paths don't belong in the kit. Keep them
