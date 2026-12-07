@@ -68,7 +68,11 @@ merge   gh pr merge (also --auto); gh api PUT pulls/<n>/merge and POST merges;
 ```
 
 Everything else passes: other `git`, `gh` and `glab` commands, reads through `gh api` and
-`glab api`, and commands without `git`, `gh` or `glab`. A `gh api` or `glab api` call with a word
+`glab api`, and commands without `git`, `gh` or `glab`. Names and other words are read as the
+shell joins them: with quotes and backslashes removed (`g""it`, `g\it`), line continuations
+joined, ANSI-C strings decoded (`$'\x67it'`, also in `trap` and `bash -c` strings and in
+refspecs), bash's `$"..."` read as a double-quoted string, and zsh's `=git` (git's path) read as
+`git`. A `gh api` or `glab api` call with a word
 the gate can't expand (an unknown variable, a command substitution) asks, reads included, because
 the word may turn into a flag, method or endpoint; values of fields (`-f`, `-F`), headers, `--jq`,
 `--template` and `--input` don't count (for `glab`, see [GitLab](#gitlab)), except the fields and
@@ -223,7 +227,12 @@ gh api         repos/<owner>/<repo>/... in the endpoint; {owner}/{repo} as for g
 ```
 
 `git -C <dir>`, `-c`, `--git-dir` and `--work-tree` are honoured, and so is `cd <dir>` earlier in
-the same command (not out of a subshell); after `popd` the directory counts as unknown.
+the same command (not out of a subshell); after `popd` the directory counts as unknown. `eval` runs
+its string in the line's own shell, so a `cd` in it moves the commands after it (`eval cd ~/clone;
+git push origin HEAD:feat` is checked in `~/clone`); where the `eval` may not run (as for `cd`
+below), the directory counts as unknown if its string ends elsewhere. A `cd` in a `bash -c` string
+doesn't reach the commands after it. After `source` or `.`, the directory counts as unknown, since
+the file may change it.
 
 A `cd` or `pushd` counts only where it runs whenever the commands after it run: first in an
 `&&`/`||` chain (`cd ~/clone && git push origin HEAD:feat`, `cd ~/clone || exit 1; git push
@@ -263,9 +272,14 @@ no entry named `~` and, for `-C`, no earlier `-C` came first. Elsewhere `~` stay
 before.
 Variables assigned or exported earlier in the same command
 (`S=/tmp/x; git -C $S/work push origin HEAD:feat`) are expanded, also from the hook's
-environment. A variable counts as unknown when it is set by `read`, `unset` or a command
-substitution, or where the assignment may not run in the command's own shell: after `&&` or `||`,
-in a pipeline, a subshell, a conditional, a loop, a function body or a coprocess. In a function
+environment. A variable counts as unknown when it is set by `read`, `unset`, `mapfile`,
+`readarray`, `getopts`, `printf -v` (zsh: `print -v`) or a command substitution, by an append or
+an array element (`B+=in`, `B[0]=main`, also with `export`, `declare` or `local`), or where the
+assignment may not run in the command's own shell: after `&&` or `||`, in a pipeline, a subshell,
+a conditional, a loop, a function body or a coprocess. Assignments in an `eval` string count like
+assignments of the line; those in a `bash -c` string don't reach the commands after it. After
+`source` or `.`, every variable counts as unknown until it is assigned again, also one the hook's
+environment has. In a function
 body (also zsh's anonymous `function { ...; }`), every variable counts as unknown, since the body
 expands them where the function is called, and a variable the body assigns stays unknown for the
 rest of the line, also after a later assignment (`g() { B=main; }; B=feat; g; ...`). After a
@@ -514,7 +528,9 @@ the line ends with, where an `EXIT` trap runs; so are traps on signals (`INT`, `
 `DEBUG`, `ERR` (zsh: `ZERR`) and `RETURN` traps, in any case and with or without `SIG`, and zsh's
 `TRAPDEBUG`, `TRAPZERR` and `TRAPRETURN` functions, run between the line's commands, in its shell.
 Unless such a trap's string only runs `:`, `true`, `false`, `echo`, `printf` (without `-v`), `rm`,
-`test` or `[`, with no `$` or backquote left after the gate's expansion, the directory and every
+`test` or `[`, with no `$` or backquote left after the gate's expansion and no redirection other
+than to `/dev/null` or a file descriptor (`>&2`, `2>&1`, `2>&-`; `echo ... >> ~/.gitconfig` changes
+git's settings), the directory and every
 variable count as unknown for the rest of the line: a later push or `gh api` branch write asks. A
 function name as the string (`trap f DEBUG`) and a string the gate can't read count as changing
 both. A push to a protected branch in such a trap asks too, since the line-end check can't tell
@@ -524,7 +540,8 @@ A push or a `gh api` branch write (see [API writes](#api-writes)) also asks when
 of the line changes git's environment, so that the gate's git calls may read another repository or
 other settings than git does: it assigns, exports, un-exports or unsets `GIT_DIR`, `GIT_WORK_TREE`,
 `GIT_COMMON_DIR`, `GIT_INDEX_FILE`, `GIT_CONFIG*`, `GIT_NAMESPACE`, `HOME` or `XDG_CONFIG_HOME`
-(also with `export -n`, `declare +x`, `typeset`, `local`, `readonly`), or turns on `set -a`
+(also with `export -n`, `declare +x`, `typeset`, `local`, `readonly`, and as an append or array
+element), sources a file (`source`, `.`), which may export anything, or turns on `set -a`
 (`set -o allexport`); or the gated command itself runs under `env -u`, `env -i` or `env -`, also
 behind other wrappers (`sudo -u x env -i`), where other commands share the line. A lone
 `env -u GIT_DIR git push origin HEAD` is read as it is. A `VAR=value` prefix
@@ -551,6 +568,15 @@ Variables in a function body count as unknown, and assignments after the body's 
 assigns stay unknown for the rest of the line. Every `trap` string is checked again where the line
 ends, and a `DEBUG`, `ERR` or `RETURN` trap that runs more than harmless commands leaves the
 directory and every variable unknown for the rest of the line.
+
+Changed in 0.7.4: before, the quick name filter read the raw text, so quoted or escaped names
+(`g""it push`) passed unchecked; ANSI-C strings (`$'git'`, `trap $'...' EXIT`, `bash -c $'...'`)
+were read as variables, line continuations split a word (`gi\` and a newline, then `t`) and zsh's
+`=git` and `=env` weren't recognised. A `cd` in an `eval` string didn't move the commands after it,
+appends, array elements, `printf -v`, `print -v`, `mapfile`, `readarray` and `getopts` didn't make a
+variable unknown, assignments in a `bash -c` string counted for the commands after it, `source` and
+`.` changed neither the directory, the variables nor git's environment, and a harmless `DEBUG`,
+`ERR` or `RETURN` trap could redirect into a file. All of these are read as above.
 
 ### API writes
 
@@ -651,10 +677,12 @@ agents write: chains (`&&`, `||`, `;`, `|`, newlines), subshells, command and pr
 (also in double quotes), loops and conditionals (`do`, `then`, `{`, `!`, fish's `and`/`or`),
 function bodies, coprocesses, `trap` strings,
 `VAR=value` prefixes, wrappers such as `env`, `sudo`, `timeout` and `command`, `bash -c`, `eval`,
-redirections and git aliases. It does not see through scripts in files, functions defined
-elsewhere (a call of `f` alone), `xargs` input
-or gh and glab aliases (`gh alias set`, `glab alias set`); variables assigned in a `{ ...; }` group
-count as set. A function body is read where it is defined, with the variables unknown and the
+`source` (as unknown), quotes and escapes in names, redirections and git aliases. It does not see
+through scripts in files, functions defined elsewhere (a call of `f` alone), `xargs` input
+or gh and glab aliases (`gh alias set`, `glab alias set`), and command names built from variables
+or substitutions (`G=gi; ${G}t push`, `$(echo git) push`); variables assigned in a `{ ...; }` group
+count as set. A `trap` set in an `eval` string is checked again where that string ends, not where
+the line ends. A function body is read where it is defined, with the variables unknown and the
 directory as unknown after a `cd` in it; where the function is called isn't followed, but what it
 assigns stays unknown for the rest of the line. After a
 fish `function f` header or a body that isn't a `{ }` group (`f() ( ... )`), the rest of the line
@@ -667,7 +695,7 @@ The gate reads files, the current branch and git settings when the hook runs, be
 the line; `git push` and `gh api` branch writes ask where another command may change them first
 (see [Pushes after other commands](#pushes-after-other-commands) and [API writes](#api-writes)).
 Exported variables whose value comes from a command don't reach its git calls, and changes of git's
-environment through a function, `source` or a file the shell reads aren't seen. The variables it
+environment through a function or a file the shell reads at startup aren't seen. The variables it
 checks are a deliberate subset: others that change what git reads (`GIT_OBJECT_DIRECTORY`,
 `GIT_CEILING_DIRECTORIES`, `PATH`, `GIT_EXEC_PATH`, ...) aren't.
 
