@@ -174,6 +174,33 @@ It prints true and false holds and passes, precision, recall and the ids of misc
 prompts, and exits with 1 if there are any. Only English phrasing is recognised.
 
 ```text
+Hook                        Event           Needs            Does
+--------------------------  --------------  ---------------  ---------------------------------
+precompact_instructions.py  PreCompact      python3 (3.10+)  prints standing instructions for
+                            (manual, auto)                   the compaction summary
+```
+
+Added in 0.7.7. Before `/compact` and before automatic compaction, Claude Code asks the model to
+summarise the conversation, and the summary replaces it. The hook's output becomes instructions for
+that summary: keep the user's latest instructions and limits (agent limits, suspend or freeze
+notices), running agents with their ids and tasks, open pull requests with head, review round and
+merge gate, pending decisions and questions, commitments, and the next step of each line of work;
+drop tool output, file dumps and finished threads. The text is in `hooks/compact-instructions.md`
+(one file, so it can be extended later). Text you pass with `/compact <instructions>` still applies:
+Claude Code passes it on its own, and the hook then adds a note that your text wins where the two
+conflict.
+
+The hook never blocks compaction and never asks: it always exits 0 and prints plain text only. A
+missing or unreadable instructions file prints nothing, so compaction goes ahead with Claude Code's
+default instructions; output is cut at 10,000 characters, Claude Code's cap for PreCompact output.
+The plugin registers the hook in `hooks/hooks.json`; nothing to configure.
+
+When to use which: `/compact` to continue the same work with a fresh context (the summary carries
+the state); `/clear` for a new topic, where the state comes from the to-do and project boards and
+the project's context files, not from the conversation. Nothing can run either command on its own:
+Claude Code offers no command or hook to start them.
+
+```text
 Hook          Event               Needs                      Does
 ------------  ------------------  -------------------------  ----------------------------------------
 profile-gate  PreToolUse (Bash)   bash; python3 with PyYAML  denies or asks before pushes and merges
