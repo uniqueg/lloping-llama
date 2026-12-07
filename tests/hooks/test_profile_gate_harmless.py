@@ -110,9 +110,9 @@ def run(command: str, cwd: Path, config: Path) -> Result:
         pytest.param("git fetch -q origin && git push origin HEAD", id="fetch"),
         pytest.param("echo $(git rev-parse HEAD); git push origin HEAD", id="substitution"),
         pytest.param("git branch --show-current; git push origin HEAD", id="branch-show"),
-        pytest.param("git branch main & git push origin HEAD", id="branch-create"),
         pytest.param("git status; git push origin HEAD:feature HEAD", id="mixed-refspecs"),
         pytest.param("git status; git push origin feature:feature feature", id="after-literal"),
+        pytest.param("git commit -qF .git/msg && git push origin HEAD", id="commit-msg-in-git"),
         pytest.param("function f { git push origin HEAD; }", id="function-alone"),
         pytest.param("trap 'git push origin HEAD' EXIT", id="trap-alone"),
         pytest.param(

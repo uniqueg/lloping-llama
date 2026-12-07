@@ -291,6 +291,40 @@ COMMENT = "\x00"
 # Commands that run a here-document's body as shell code; xargs, a wrapper, is
 # checked separately in body_is_code
 BODY_RUNNERS = frozenset({"source", ".", "eval"})
+# git commands that may switch the current branch, move a branch or change
+# where a push goes (see ``may_switch``)
+BRANCH_CHANGING_GIT = frozenset(
+    {
+        "am",
+        "bisect",
+        "checkout",
+        "cherry-pick",
+        "config",
+        "merge",
+        "pull",
+        "rebase",
+        "reset",
+        "stash",
+        "switch",
+        "symbolic-ref",
+        "update-ref",
+        "worktree",
+    }
+)
+# git branch options that move, copy, force, delete or track a branch
+BRANCH_CHANGING_OPTIONS = frozenset(
+    {"--move", "--copy", "--force", "--delete", "--track", "--set-upstream-to", "--unset-upstream"}
+)
+BRANCH_CHANGING_FLAGS = frozenset("mMcCfdDtu")
+# git remote forms that only read
+READING_REMOTE = frozenset({"-v", "--verbose", "show", "get-url"})
+# Commands that run code the gate doesn't read, which may do anything
+OPAQUE_RUNNERS = SHELLS | BODY_RUNNERS | {"perl", "ruby", "node", "make"}
+# gh and glab commands that check out a branch
+CHECKOUT_COMMANDS = frozenset({("pr", "checkout"), ("mr", "checkout")})
+# A path into a repository's .git directory, and a redirection into one
+GIT_DIR_PATH = re.compile(r"(?:^|/)\.git(?:/|$)")
+GIT_DIR_REDIRECTION = re.compile(r">[>|]?\s*[\"']?(?:[^\s;&|<>()\"']*/)?\.git(?:/|[\s\"';&|)]|$)")
 # Shell keywords that open and close compound commands, whose parts may not run
 BLOCK_OPENERS = frozenset({"if", "while", "until", "for", "select", "case"})
 BLOCK_CLOSERS = frozenset({"fi", "done", "esac"})
@@ -667,6 +701,14 @@ class Shell:
             have set any variable: those not assigned since count as
             unknown, also where the environment has a value (see
             ``sourced``).
+        switched: Whether a command checked so far may switch the current
+            branch, move a branch or change push settings (``may_switch``).
+        line_switches: Whether any command of the line may do so, wherever
+            it stands.
+        later: Whether a command may run after or alongside a command that
+            follows it in the line (a pipeline, ``&``, ``coproc``, a loop, a
+            here-document body read as commands, a function body or a
+            trap), so that ``line_switches`` counts for it too.
     """
 
     variables: dict[str, str] = field(default_factory=dict)
@@ -683,6 +725,9 @@ class Shell:
     all_volatile: bool = False
     lost_dir: bool = False
     sourced: bool = False
+    switched: bool = False
+    line_switches: bool = False
+    later: bool = False
 
 
 class Block(NamedTuple):
@@ -2054,11 +2099,12 @@ def push_doubt(positionals: Sequence[str], every_branch: bool, tags: bool, ctx: 
     The gate reads the current branch, the local branches and the push
     settings when the hook runs, but the commands before ``git push`` in the
     same line run first and may change them (``git checkout -B main && git
-    push origin HEAD``). Only a destination named literally (``HEAD:feat``,
-    ``feat:feat``) doesn't depend on them: git may push a refspec without
-    one elsewhere, through its upstream, ``push.default``, the remote's
-    stored refspecs or a symbolic ref, which commands the gate doesn't
-    follow can change (another tool writing ``.git``, a git ``!`` alias).
+    push origin HEAD``). Only commands that may switch the branch or change
+    push settings count (``may_switch``, ``branch_doubt``); a pipe to
+    ``tail``, ``sleep`` or ``git commit`` doesn't. A destination named
+    literally (``HEAD:feat``, ``feat:feat``) doesn't depend on them: git
+    may push a refspec without one elsewhere, through its upstream,
+    ``push.default``, the remote's stored refspecs or a symbolic ref.
 
     Args:
         positionals: The remote and the refspecs, as given.
@@ -2069,7 +2115,7 @@ def push_doubt(positionals: Sequence[str], every_branch: bool, tags: bool, ctx: 
     Returns:
         Why the branches may differ, or an empty string.
     """
-    if not ctx.shell.compound:
+    if not branch_doubt(ctx.shell):
         return ""
     changed = "an earlier command in the same line may change {}".format
     if not positionals:
@@ -2090,6 +2136,74 @@ def push_doubt(positionals: Sequence[str], every_branch: bool, tags: bool, ctx: 
             return changed("the current branch")
         return changed(f"where git pushes {src!r}")
     return ""
+
+
+def branch_doubt(shell: Shell) -> bool:
+    """Tell whether a command of the line may switch the branch before a gated one reads it.
+
+    Args:
+        shell: The shell state.
+
+    Returns:
+        Whether another command runs before or alongside the gated one
+        (``Shell.compound``), and a command checked before it may switch the
+        branch or change push settings, or one anywhere in the line may and
+        the gated one may run after or alongside it (``Shell.later``).
+    """
+    return shell.compound and (shell.switched or (shell.line_switches and shell.later))
+
+
+def may_switch(words: Sequence[str]) -> bool:
+    """Tell whether a command may switch the branch, move one or change push settings.
+
+    Counted: the git commands in ``BRANCH_CHANGING_GIT``; ``git branch``
+    with a branch name or an option that moves, copies, forces, deletes or
+    tracks one; ``git remote`` except its reading forms; a git subcommand
+    that isn't built in (an alias) or isn't expanded; ``gh pr checkout``
+    and ``glab mr checkout``; commands that run code the gate doesn't read
+    (shells, ``eval``, ``source``, interpreters, ``make``, a script named
+    by its path, a command word that isn't expanded); and a command other
+    than git with a word that names a path into ``.git`` (``cp x
+    .git/config``; git itself only reads such paths, e.g. ``git commit -F
+    .git/msg``). Not counted: everything else,
+    e.g. ``cd``, ``sleep``, pipes to ``tail`` or ``grep``, ``git add``,
+    ``commit``, ``log``, ``diff`` and ``fetch``.
+
+    Args:
+        words: The command's words, wrappers stripped and expanded as far as
+            the gate can.
+
+    Returns:
+        Whether it may do so.
+    """
+    if not words:
+        return False
+    word = words[0]
+    name = command_name(word)
+    if name != "git" and any(GIT_DIR_PATH.search(w) for w in words):
+        return True
+    if "$" in word or "`" in word or name in OPAQUE_RUNNERS or name.startswith("python"):
+        return True
+    if name in ("gh", "glab"):
+        return tuple(words[1:3]) in CHECKOUT_COMMANDS
+    if name != "git":
+        return "/" in word
+    i = 1
+    while i < len(words) and words[i].startswith("-"):
+        i += 2 if words[i] in GIT_VALUE_OPTIONS else 1
+    if i >= len(words):
+        return False
+    sub, args = words[i], words[i + 1 :]
+    if sub == "branch":
+        return any(
+            not a.startswith("-")
+            or a.partition("=")[0] in BRANCH_CHANGING_OPTIONS
+            or (not a.startswith("--") and not BRANCH_CHANGING_FLAGS.isdisjoint(a[1:]))
+            for a in args
+        )
+    if sub == "remote":
+        return bool(args) and args[0] not in READING_REMOTE
+    return sub in BRANCH_CHANGING_GIT or sub not in GIT_BUILTINS or "$" in sub
 
 
 @dataclass(frozen=True)
@@ -2541,7 +2655,13 @@ def git_actions(words: Sequence[str], ctx: Context, depth: int) -> list[Action]:
         return []
     if alias.startswith("!"):
         # The alias runs in a shell of its own, after the commands before it
-        shell = Shell(compound=ctx.shell.compound, env_change=ctx.shell.env_change)
+        shell = Shell(
+            compound=ctx.shell.compound,
+            env_change=ctx.shell.env_change,
+            switched=ctx.shell.switched,
+            line_switches=ctx.shell.line_switches,
+            later=ctx.shell.later,
+        )
         return actions_in(alias[1:] + " " + shlex.join(args), ctx.cwd, depth + 1, shell)
     return git_actions(["git", *git_opts, *shlex.split(alias), *args], ctx, depth + 1)
 
@@ -3278,7 +3398,7 @@ def late_doubt(key: str | None, path: str | None, body: ApiBody, ctx: Context) -
             return changed(repr(value[1:]))
         if typed and name == key:
             texts.append(value)
-    if any(BRANCH_PLACEHOLDER.search(t) for t in texts):
+    if branch_doubt(ctx.shell) and any(BRANCH_PLACEHOLDER.search(t) for t in texts):
         return changed("the current branch")
     return ""
 
@@ -4612,6 +4732,7 @@ def scan_line(command: str, cwd: Path | None, depth: int = 0, shell: Shell | Non
             # variables and the directory there
             sure, uncertain = False, True
             shell.compound = shell.compound or counts
+            shell.later = shell.later or counts
         shell.opaque = opaque or inside
         shell.env_change = shell.env_change or changes_env(words)
         ctx = Context(cwd, shell=shell)
@@ -4667,6 +4788,7 @@ def scan_line(command: str, cwd: Path | None, depth: int = 0, shell: Shell | Non
             if parts is not None:
                 # It runs later: on a signal, or where the line ends
                 shell.compound = shell.compound or counts
+                shell.later = shell.later or counts
                 trap = PendingTrap(parts[0], expand(parts[0], shell), cwd)
                 traps.append(trap)
                 actions += actions_in(trap.checked, cwd, depth + 1, copy.deepcopy(shell))
@@ -4678,6 +4800,7 @@ def scan_line(command: str, cwd: Path | None, depth: int = 0, shell: Shell | Non
         elif name == "glab":
             actions += glab_actions(words, ctx)
         shell.ran = shell.ran or counts
+        shell.switched = shell.switched or (counts and may_switch(words))
     shell.opaque = opaque
     cwd = None if shell.lost_dir else cwd
     return Line(actions + recheck_traps(traps, cwd, depth, shell), cwd)
@@ -4995,6 +5118,14 @@ def whole_line(
     )
     if (len(simple) > 1 and (together or loops or docs)) or SUBSTITUTION.search(masked):
         shell.compound = True
+    if len(simple) > 1 and (together or loops or docs):
+        shell.later = True
+    shell.line_switches = shell.line_switches or any(
+        may_switch(strip_wrappers(list(c), Context(None))) for c in simple
+    )
+    # A redirection into .git (which may write HEAD, a ref or the config)
+    # counts from the start of the line: its place isn't tracked
+    shell.switched = shell.switched or bool(GIT_DIR_REDIRECTION.search(masked))
     if docs and shell.compound:
         shell.env_change = shell.env_change or any(changes_env(c) for c in simple)
 
