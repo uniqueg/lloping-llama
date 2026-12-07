@@ -119,7 +119,42 @@ XARGS_INPUT = "`xargs input`"
 # Wrappers whose first positional argument is not the command
 WRAPPER_POSITIONALS = {"timeout": 1}
 SHELLS = frozenset({"bash", "sh", "zsh", "dash", "ksh", "fish"})
-ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+# NAME=, NAME+= and NAME[...]= (groups: the name, the subscript, the +)
+ASSIGNMENT = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)(\[[^\]]*\])?(\+?)=")
+# The value of an assignment the gate can't tell (NAME+=, NAME[...]=): it holds
+# a $ that no variable expands, so the variable counts as unknown
+UNKNOWN_VALUE = "$"
+# Names of the gated commands, and words that a gated call needs, for the
+# quick filters (see ``mentions``)
+GATED_NAMES = re.compile(r"\b(git|gh|glab)\b")
+GATED_VERBS = re.compile(r"\b(push|merge|api|mr)\b")
+# Quotes and backslashes, which the shell drops from a word (g""it is git)
+UNQUOTE = re.compile(r"[\"'\\]")
+# Escapes in $'...' (bash and zsh): \xHH, \uHHHH, \UHHHHHHHH, octal \nnn, \cX and
+# the one-letter ones; others stay as they are
+ANSI_C_ESCAPE = re.compile(
+    r"\\(x[0-9A-Fa-f]{1,2}|u[0-9A-Fa-f]{1,4}|U[0-9A-Fa-f]{1,8}|[0-7]{1,3}|c.|.)", re.DOTALL
+)
+ANSI_C_LETTERS = {
+    "a": "\a",
+    "b": "\b",
+    "e": "\x1b",
+    "E": "\x1b",
+    "f": "\f",
+    "n": "\n",
+    "r": "\r",
+    "t": "\t",
+    "v": "\v",
+    "\\": "\\",
+    "'": "'",
+    '"': '"',
+    "?": "?",
+}
+# Builtins that assign the variables named in their arguments, besides read
+# and unset
+ARRAY_READERS = frozenset({"mapfile", "readarray", "getopts"})
+# A redirection target after >& or <& that writes no file: a descriptor or -
+HARMLESS_DUPLICATE = re.compile(r"[0-9]+|-")
 
 GIT_VALUE_OPTIONS = frozenset(
     {
@@ -606,6 +641,10 @@ class Shell:
             line (see ``trap_effects``).
         lost_dir: Whether such a trap may change the directory, so that it
             counts as unknown for the rest of the line.
+        sourced: Whether a file was sourced (``source``, ``.``), which may
+            have set any variable: those not assigned since count as
+            unknown, also where the environment has a value (see
+            ``sourced``).
     """
 
     variables: dict[str, str] = field(default_factory=dict)
@@ -621,6 +660,7 @@ class Shell:
     volatile: set[str] = field(default_factory=set)
     all_volatile: bool = False
     lost_dir: bool = False
+    sourced: bool = False
 
 
 class Block(NamedTuple):
@@ -961,8 +1001,10 @@ def tokenize(command: str) -> list[str]:
     Raises:
         ValueError: If the command has unbalanced quotes.
     """
+    # A line continuation joins the words around it (gi\<newline>t is git)
+    text = decode_quotes(command.replace("\\\n", ""))
     lexer = shlex.shlex(
-        command.replace("\\\n", " ").replace("`", " ; "),
+        text.replace("`", " ; "),
         posix=True,
         punctuation_chars="();<>|&\n",
     )
@@ -970,6 +1012,115 @@ def tokenize(command: str) -> list[str]:
     lexer.commenters = ""
     lexer.whitespace_split = True
     return list(lexer)
+
+
+def mentions(pattern: re.Pattern[str], command: str) -> bool:
+    r"""Tell whether a command may hold one of a pattern's words, as the shell reads it.
+
+    The quick filter before the full check: quotes, backslashes and line
+    continuations go first, since the shell joins ``g""it``, ``g\it`` and
+    ``gi\<newline>t`` into ``git``. An ANSI-C string (``$'...'``) always
+    counts, because its escapes can spell any word.
+
+    Args:
+        pattern: The words, e.g. ``GATED_NAMES``.
+        command: The command line.
+
+    Returns:
+        Whether the command may hold one of them.
+    """
+    if "$'" in command:
+        return True
+    return bool(pattern.search(UNQUOTE.sub("", command.replace("\\\n", ""))))
+
+
+def decode_quotes(command: str) -> str:
+    r"""Turn ``$'...'`` into a single-quoted string with its escapes decoded, and ``$"`` into ``"``.
+
+    Bash and zsh read ``$'...'`` (ANSI-C quoting) as one quoted string with
+    backslash escapes (``$'\x67it'`` is ``git``), and bash reads ``$"..."``
+    (locale translation) as a double-quoted string. Both count only outside
+    other quotes and where the ``$`` isn't escaped. A decoded NUL ends the
+    string, as in bash.
+
+    Args:
+        command: The command line.
+
+    Returns:
+        The command line for ``shlex``.
+
+    Raises:
+        ValueError: If an ``$'`` has no closing quote.
+    """
+    out: list[str] = []
+    quote = ""
+    i, n = 0, len(command)
+    while i < n:
+        c = command[i]
+        if quote == "'":
+            quote = "" if c == "'" else quote
+        elif c == "\\":
+            out.append(command[i : i + 2])
+            i += 2
+            continue
+        elif quote == '"':
+            quote = "" if c == '"' else quote
+        elif command.startswith("$'", i):
+            body, i = _ansi_c_body(command, i + 2)
+            out.append("'" + body.replace("'", "'\"'\"'") + "'")
+            continue
+        elif command.startswith('$"', i):
+            quote = '"'
+            out.append('"')
+            i += 2
+            continue
+        elif c in "'\"":
+            quote = c
+        out.append(c)
+        i += 1
+    return "".join(out)
+
+
+def _ansi_c_body(command: str, start: int) -> tuple[str, int]:
+    """Read and decode the text of an ``$'...'`` string.
+
+    Args:
+        command: The command line.
+        start: The index after ``$'``.
+
+    Returns:
+        The decoded text, up to a NUL, and the index after the closing quote.
+
+    Raises:
+        ValueError: If there is no closing quote.
+    """
+    i, n = start, len(command)
+    while i < n and command[i] != "'":
+        i += 2 if command[i] == "\\" else 1
+    if i >= n:
+        raise ValueError("No closing quotation")
+    text = ANSI_C_ESCAPE.sub(_ansi_c_char, command[start:i])
+    return text.partition("\x00")[0], i + 1
+
+
+def _ansi_c_char(m: re.Match[str]) -> str:
+    """Decode one escape of an ``$'...'`` string (see ``ANSI_C_ESCAPE``).
+
+    Args:
+        m: The escape's match.
+
+    Returns:
+        The character, or the escape as it is if it stands for none.
+    """
+    code = m[1]
+    if code[0] in "xuU" and len(code) > 1:
+        value = int(code[1:], 16)
+        return chr(value) if value <= sys.maxunicode else m[0]
+    if code[0] in "01234567":
+        return chr(int(code, 8) & 0xFF)
+    if code[0] == "c" and len(code) == 2:
+        return "\x7f" if code[1] == "?" else chr(ord(code[1]) & 0x1F)
+    return ANSI_C_LETTERS.get(code, m[0])
 
 
 def split_operators(tokens: Sequence[str]) -> list[str]:
@@ -1413,8 +1564,9 @@ def strip_wrappers(words: list[str], ctx: Context) -> list[str]:
     i = 0
     while i < len(words):
         word = words[i]
-        if ASSIGNMENT.match(word):
-            name, _, value = word.partition("=")
+        assigned = assignment(word)
+        if assigned:
+            name, value = assigned
             ctx.env[name] = expand_tilde(value, ctx.cwd)
             i += 1
             continue
@@ -1425,7 +1577,7 @@ def strip_wrappers(words: list[str], ctx: Context) -> list[str]:
         if command is not None:
             i = command
             continue
-        name = os.path.basename(word)
+        name = command_name(word)
         if name not in WRAPPERS:
             break
         value_options = WRAPPERS[name]
@@ -1456,6 +1608,51 @@ def strip_wrappers(words: list[str], ctx: Context) -> list[str]:
             # xargs fills its input in for the replace string: the gate can't read it
             words = words[:i] + [w.replace(replace, XARGS_INPUT) for w in words[i:]]
     return words[i:]
+
+
+def assignment(word: str) -> tuple[str, str] | None:
+    """Read a variable assignment word.
+
+    Args:
+        word: A word of a command.
+
+    Returns:
+        The variable's name and its value, or None if the word assigns
+        nothing. An append (``NAME+=...``) or an array element
+        (``NAME[i]=...``, ``NAME[i]+=...``) gets ``UNKNOWN_VALUE``: the
+        gate doesn't follow what it makes of ``$NAME``.
+    """
+    m = ASSIGNMENT.match(word)
+    if not m:
+        return None
+    return m[1], UNKNOWN_VALUE if m[2] or m[3] else word[m.end() :]
+
+
+def variable_name(word: str) -> str:
+    """Get the variable that an argument of ``export``, ``unset`` and the like names.
+
+    Args:
+        word: The argument (``NAME``, ``NAME=value``, ``NAME+=value``,
+            ``NAME[i]``).
+
+    Returns:
+        The name, or the word as it is if it starts with none.
+    """
+    m = IDENTIFIER.match(word)
+    return m[0] if m else word
+
+
+def command_name(word: str) -> str:
+    """Get the name of the command that a command's first word runs.
+
+    Args:
+        word: The word (``git``, ``/usr/bin/git``, ``git.exe``, zsh's
+            ``=git``, which expands to git's path).
+
+    Returns:
+        The base name, without ``.exe`` and zsh's ``=``.
+    """
+    return os.path.basename(word.removeprefix("=")).removesuffix(".exe")
 
 
 def env_option_unsets(arg: str) -> bool:
@@ -3826,12 +4023,12 @@ def body_is_code(line: str) -> bool:
         # A comment counts too, in case the gate misread it
         words = words[1:] if is_comment(words) else words
         # xargs is also a wrapper: look at the words before and after unwrapping
-        if any(os.path.basename(w) == "xargs" for w in words):
+        if any(command_name(w) == "xargs" for w in words):
             return True
         words = strip_wrappers(words, Context(None))
         if not words:
             continue
-        name = os.path.basename(words[0]).removesuffix(".exe")
+        name = command_name(words[0])
         if name in BODY_RUNNERS:
             return True
         if name in SHELLS and shell_script(words[1:]) is None:
@@ -3967,14 +4164,16 @@ def expand(word: str, shell: Shell) -> str:
     Returns:
         The word with known variables replaced; unknown ones stay as they
         are, and so do all in a function body (``Shell.opaque``) and after
-        a mid-line trap (``Shell.all_volatile``).
+        a mid-line trap (``Shell.all_volatile``). After ``source``
+        (``Shell.sourced``), the environment's values don't count.
     """
     if shell.opaque or shell.all_volatile:
         return word
+    environ: Mapping[str, str] = {} if shell.sourced else os.environ
 
     def value(m: re.Match[str]) -> str:
         name = m[1] or m[2]
-        return shell.variables.get(name, os.environ.get(name, m[0]))
+        return shell.variables.get(name, environ.get(name, m[0]))
 
     return VARIABLE.sub(value, word)
 
@@ -4003,20 +4202,33 @@ def remember(assignments: Mapping[str, str], shell: Shell) -> None:
 
 
 def forget(names: Iterable[str], shell: Shell) -> None:
-    """Mark variables as unknown (set by ``for``, ``read`` or ``unset``).
+    """Mark variables as unknown (set by ``for``, ``read``, ``unset``, ``printf -v``, ...).
 
     In a function body (``Shell.opaque``), they stay unknown for the rest of
     the line (``Shell.volatile``).
 
     Args:
-        names: The variable names; options (``-r``) are skipped.
+        names: The variable names, or array elements (``NAME[i]``), whose
+            variable counts; options (``-r``) are skipped.
         shell: The shell state, updated in place.
     """
-    for name in names:
-        if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
+    for name in (re.sub(r"\[.*\]$", "", n) for n in names):
+        if IDENTIFIER.fullmatch(name):
             shell.variables[name] = "$" + name
             if shell.opaque:
                 shell.volatile.add(name)
+
+
+class Line(NamedTuple):
+    """What checking a command line found (see ``scan_line``).
+
+    Attributes:
+        actions: The gated actions.
+        cwd: The directory the line ends in, or None if unknown.
+    """
+
+    actions: list[Action]
+    cwd: Path | None
 
 
 def actions_in(
@@ -4038,6 +4250,26 @@ def actions_in(
         GateError: If the command can't be read, or a gated action's target
             can't be determined.
     """
+    return scan_line(command, cwd, depth, shell).actions
+
+
+def scan_line(command: str, cwd: Path | None, depth: int = 0, shell: Shell | None = None) -> Line:
+    """Find the gated actions in a shell command and the directory it ends in.
+
+    Args:
+        command: The command line.
+        cwd: The working directory the command starts in.
+        depth: The nesting depth (shell strings, aliases).
+        shell: State from earlier commands of the command line (variables,
+            remotes); a new one if None.
+
+    Returns:
+        The gated actions and the directory the line ends in.
+
+    Raises:
+        GateError: If the command can't be read, or a gated action's target
+            can't be determined.
+    """
     if depth > MAX_DEPTH:
         raise GateError("the command nests too deeply to check")
     shell = Shell() if shell is None else shell
@@ -4045,9 +4277,9 @@ def actions_in(
     try:
         tokens = tokenize(text)
     except ValueError:
-        if re.search(r"\b(git|gh|glab)\b", text) and re.search(r"\b(push|merge|api|mr)\b", text):
+        if mentions(GATED_NAMES, text) and mentions(GATED_VERBS, text):
             raise GateError("cannot parse the command") from None
-        return []
+        return Line([], None)
     actions: list[Action] = []
     commands = command_list(tokens)
     whole_line(commands, tokens, masked, heredocs, shell)
@@ -4129,15 +4361,14 @@ def actions_in(
             shell.ran = shell.ran or counts
             continue
         raw, words = words, [expand(word, shell) for word in words]
-        name = os.path.basename(words[0]).removesuffix(".exe")
+        name = command_name(words[0])
         if name in ("export", "declare", "typeset", "local", "readonly"):
             assigned = {
-                n: expand_tilde(v, cwd)
-                for n, _, v in (w.partition("=") for w in words[1:] if "=" in w)
+                n: expand_tilde(v, cwd) for n, v in filter(None, map(assignment, words[1:]))
             }
             flags = "".join(w[1:] for w in words[1:] if w.startswith("-"))
             if name == "export" or "x" in flags:
-                names = (w.partition("=")[0] for w in words[1:] if not w.startswith("-"))
+                names = (variable_name(w) for w in words[1:] if not w.startswith("-"))
                 shell.exported.update(names)
             if sure:
                 remember(assigned, shell)
@@ -4145,19 +4376,25 @@ def actions_in(
                 forget(assigned, shell)
         elif name in ("for", "select"):
             forget(words[1:2], shell)
-        elif name in ("read", "unset"):
+        elif name in ("read", "unset") or name in ARRAY_READERS:
             forget(words[1:], shell)
+        elif name in ("printf", "print"):
+            forget(printf_names(words[1:]), shell)
         elif name in ("cd", "pushd"):
             # A change that may not run leaves the directory unknown
             cwd = None if uncertain else change_dir(cwd, words[1:])
         elif name == "popd":
             cwd = None
+        elif name in ("source", "."):
+            cwd = None
+            after_source(shell)
         elif name == "eval":
-            actions += actions_in(" ".join(words[1:]), cwd, depth + 1, shell)
+            found, cwd = eval_string(words[1:], cwd, uncertain, sure, depth, shell)
+            actions += found
         elif name in SHELLS:
             script = shell_script(words[1:])
             if script is not None:
-                actions += actions_in(script, cwd, depth + 1, shell)
+                actions += shell_string(script, cwd, depth, shell)
         elif name == "trap":
             parts = trap_parts(raw[1:])
             if parts is not None:
@@ -4175,7 +4412,101 @@ def actions_in(
             actions += glab_actions(words, ctx)
         shell.ran = shell.ran or counts
     shell.opaque = opaque
-    return actions + recheck_traps(traps, None if shell.lost_dir else cwd, depth, shell)
+    cwd = None if shell.lost_dir else cwd
+    return Line(actions + recheck_traps(traps, cwd, depth, shell), cwd)
+
+
+def eval_string(
+    args: Sequence[str],
+    cwd: Path | None,
+    uncertain: bool,
+    sure: bool,
+    depth: int,
+    shell: Shell,
+) -> Line:
+    """Check the string of ``eval``, which runs in the line's own shell.
+
+    Unlike ``bash -c``, its ``cd`` and assignments last for the commands
+    after it.
+
+    Args:
+        args: The arguments of ``eval``, expanded; it joins them with spaces.
+        cwd: The directory before it.
+        uncertain: Whether it may not run (see ``enter_blocks``).
+        sure: Whether it surely runs in this shell (see ``command_list``).
+        depth: The nesting depth of its line.
+        shell: The shell state, updated in place.
+
+    Returns:
+        The gated actions in the string and the directory after it: where
+        the string ends, or None if it may not run and ends elsewhere.
+        Variables it assigns count as unknown unless it surely runs.
+    """
+    before = dict(shell.variables)
+    line = scan_line(" ".join(args), cwd, depth + 1, shell)
+    if not sure:
+        forget([n for n, v in shell.variables.items() if before.get(n) != v], shell)
+    moved = line.cwd != cwd
+    return Line(line.actions, None if uncertain and moved else line.cwd)
+
+
+def shell_string(script: str, cwd: Path | None, depth: int, shell: Shell) -> list[Action]:
+    """Check the script of ``bash -c`` and the like, which runs in a process of its own.
+
+    Its assignments don't reach the line's later commands, so the
+    variables are as before it; its ``cd`` doesn't either.
+
+    Args:
+        script: The script.
+        cwd: The directory it starts in.
+        depth: The nesting depth of its line.
+        shell: The shell state; its variables stay as they are.
+
+    Returns:
+        The gated actions in the script.
+    """
+    variables = dict(shell.variables)
+    actions = actions_in(script, cwd, depth + 1, shell)
+    shell.variables = variables
+    return actions
+
+
+def after_source(shell: Shell) -> None:
+    """Note that ``source`` or ``.`` ran a file in the line's shell.
+
+    The file may set any variable (and change the directory, which the
+    caller makes unknown): every variable counts as unknown until it is
+    assigned again, also one the environment has (``Shell.sourced``). In a
+    function body, which may run anywhere later, they stay unknown for the
+    rest of the line, and so does the directory, as after a mid-line trap.
+    That it may change git's environment counts in ``changes_env``.
+
+    Args:
+        shell: The shell state, updated in place.
+    """
+    if shell.opaque:
+        shell.all_volatile = shell.lost_dir = True
+        return
+    forget(list(shell.variables), shell)
+    shell.sourced = True
+
+
+def printf_names(args: Sequence[str]) -> list[str]:
+    """Get the variables that ``printf -v NAME`` (zsh: ``print -v NAME``) assigns.
+
+    Args:
+        args: The arguments of ``printf`` or ``print``.
+
+    Returns:
+        The names after each option that holds ``v`` (``-v B``, ``-vB``,
+        zsh's ``-rv B``); a word too many only makes the gate stricter.
+    """
+    names: list[str] = []
+    for i, arg in enumerate(args):
+        if arg.startswith("-") and "v" in arg:
+            rest = arg[arg.index("v") + 1 :]
+            names += [rest] if rest else args[i + 1 : i + 2]
+    return names
 
 
 def recheck_traps(
@@ -4233,18 +4564,43 @@ def harmless_trap(script: str) -> bool:
         Whether it can be read, holds no ``$`` or backquote, and each of
         its commands starts with one of ``HARMLESS_TRAP_COMMANDS``
         (``printf`` without ``-v``). An assignment (``NAME=``, ``NAME+=``,
-        ``NAME[i]=``) or a prefix before the command isn't one.
+        ``NAME[i]=``) or a prefix before the command isn't one. Its
+        redirections must write no file (see ``writes_nowhere``): ``echo
+        ... >> ~/.gitconfig`` changes git's settings.
     """
     if not SUBSTITUTION_CHARS.isdisjoint(script):
         return False
     try:
-        commands = simple_commands(tokenize(script))
+        tokens = tokenize(script)
     except ValueError:
         return False
-    for words in commands:
+    if not writes_nowhere(split_operators(tokens)):
+        return False
+    for words in simple_commands(tokens):
         if words[0] not in HARMLESS_TRAP_COMMANDS:
             return False
         if words[0] == "printf" and any(w.startswith("-v") for w in words[1:]):
+            return False
+    return True
+
+
+def writes_nowhere(tokens: Sequence[str]) -> bool:
+    """Tell whether the redirections among a command's tokens write no file.
+
+    Args:
+        tokens: Output of ``split_operators``.
+
+    Returns:
+        Whether each redirection goes to ``/dev/null`` or duplicates or
+        closes a file descriptor (``>&2``, ``2>&1``, ``2>&-``). Any other
+        target counts, input redirections and process substitutions too.
+    """
+    for i, token in enumerate(tokens):
+        if not (token and set(token) <= OPERATOR_CHARS and not set(token).isdisjoint("<>")):
+            continue
+        target = tokens[i + 1] if i + 1 < len(tokens) else ""
+        duplicate = token.endswith("&") and HARMLESS_DUPLICATE.fullmatch(target)
+        if target != "/dev/null" and not duplicate:
             return False
     return True
 
@@ -4300,7 +4656,8 @@ def changes_env(words: Sequence[str]) -> bool:
     Counted: an assignment on its own, ``export``, ``declare``, ``typeset``,
     ``local``, ``readonly`` or ``unset`` of a name in ``GIT_ENV_NAMES`` (or
     starting with ``GIT_ENV_PREFIXES``), in any form (``export -n``,
-    ``declare +x``); ``env -u``, ``env -i`` and ``env -`` among the
+    ``declare +x``, ``NAME+=``, ``NAME[i]=``); ``source`` and ``.``, whose
+    file may export anything; ``env -u``, ``env -i`` and ``env -`` among the
     command's wrappers, also on the gated command itself; ``set -a`` and
     ``set -o allexport``, after which plain assignments are exported.
     ``VAR=value`` prefixes of a command don't count: they last only for
@@ -4320,11 +4677,11 @@ def changes_env(words: Sequence[str]) -> bool:
         return True
     if not rest:
         return any(git_env_name(n) for n in ctx.env)
-    name = os.path.basename(rest[0])
+    name = command_name(rest[0])
+    if name in ("source", "."):
+        return True
     if name in ("export", "declare", "typeset", "local", "readonly", "unset"):
-        return any(
-            git_env_name(w.partition("=")[0]) for w in rest[1:] if not w.startswith(("-", "+"))
-        )
+        return any(git_env_name(variable_name(w)) for w in rest[1:] if not w.startswith(("-", "+")))
     if name == "set":
         return any(re.fullmatch(r"-[a-zA-Z]*a[a-zA-Z]*", w) for w in rest[1:]) or (
             "allexport" in rest
@@ -5232,7 +5589,7 @@ def main(stdin: str, environ: Mapping[str, str]) -> str:
         if payload.get("tool_name") != "Bash":
             return ""
         command = payload.get("tool_input", {}).get("command", "")
-        if not isinstance(command, str) or not re.search(r"\b(git|gh|glab)\b", command):
+        if not isinstance(command, str) or not mentions(GATED_NAMES, command):
             return ""
         cwd = Path(payload.get("cwd") or os.getcwd())
         session = str(payload.get("session_id") or "")

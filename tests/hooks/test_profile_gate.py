@@ -1233,7 +1233,6 @@ def test_set_url_of_an_existing_remote_counts(
     [
         "git push origin $(printf +x)",
         'git push origin "$(printf +x)"',
-        "git push origin $'+x'",
         "git push origin $(echo -f) x",
         "read r; git push origin $r",
         "git push origin {+x,y}",

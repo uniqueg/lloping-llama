@@ -1289,6 +1289,15 @@ def test_tokenize_decodes_ansi_c_quotes(command: str, tokens: list[str]) -> None
     assert pg.tokenize(command) == tokens
 
 
+def test_ansi_c_force_pushes_are_denied(make_repo: Callable[..., Path], config: Path) -> None:
+    """A refspec in ``$'...'`` is read like the shell reads it: ``+`` forces."""
+    repo = make_repo(origin=ORIGIN)
+    result = run("git push origin $'\\x2bHEAD:feat'", repo, config)
+    assert verdict(result) == "deny"
+    assert result is not None
+    assert "never force-push" in result[1]
+
+
 def test_unterminated_ansi_c_quotes_cant_be_read() -> None:
     """An ``$'`` without its closing quote leaves the command unreadable."""
     with pytest.raises(ValueError, match="quotation"):
