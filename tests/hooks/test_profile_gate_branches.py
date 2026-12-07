@@ -862,6 +862,12 @@ API_CURRENT = "gh api -X PATCH repos/{owner}/{repo}/git/refs/heads/{branch} -f s
         pytest.param('trap "git push origin HEAD:main" ERR', id="trap-double-quotes"),
         pytest.param(f"trap '{API_WRITE}' EXIT", id="trap-gh-api"),
         pytest.param("function f g { git push origin HEAD:main; }; f", id="zsh-names"),
+        pytest.param("time function f { git push origin HEAD:main; }; f", id="time-function"),
+        pytest.param("time -p function f { git push origin HEAD:main; }; f", id="time-p-function"),
+        pytest.param("! time function f { git push origin HEAD:main; }; f", id="not-time-function"),
+        pytest.param(
+            "bash -c 'time function f { git push origin HEAD:main; }; f'", id="time-shell-string"
+        ),
         pytest.param(f"function f g h {{ {API_WRITE}; }}; g", id="zsh-names-gh-api"),
         pytest.param(
             "function f { trap 'git push origin HEAD:main' EXIT; }", id="trap-in-function"
@@ -945,6 +951,17 @@ def test_functions_coprocesses_and_traps_count_as_compound(
             "trap 'rm -rf \"$d\"' EXIT; git push origin HEAD:feat",
             id="trap-without-cd-or-assignment",
         ),
+        pytest.param("trap 'echo hi' DEBUG; git push origin HEAD:feat", id="harmless-debug"),
+        pytest.param(
+            "trap ': ; true; printf %s x; test -f x; rm -f x' ERR; B=feat; git push origin HEAD:$B",
+            id="harmless-err",
+        ),
+        pytest.param(
+            "trap 'cd /; rm -rf \"$d\"' EXIT; git push origin HEAD:feat", id="exit-trap-with-cd"
+        ),
+        pytest.param(
+            "trap 'cd /; B=x' INT TERM; git push origin HEAD:feat", id="signal-trap-with-cd"
+        ),
     ],
 )
 def test_harmless_traps_coprocesses_and_functions_pass(
@@ -987,6 +1004,13 @@ def test_traps_are_checked_with_the_variables_the_line_ends_with(
         pytest.param("trap 'pushd {up}' RETURN; git push origin HEAD:feat", id="return"),
         pytest.param("trap 'cd {up}' DEBUG; cd {repo}; git push origin HEAD:feat", id="cd-after"),
         pytest.param("trap 'echo \"x' DEBUG; git push origin HEAD:feat", id="unreadable"),
+        pytest.param("T='cd {up}'; trap \"$T\" DEBUG; git push origin HEAD:feat", id="variable"),
+        pytest.param("trap 'cd {up}' err; git push origin HEAD:feat", id="lower-case"),
+        pytest.param("trap 'cd {up}' SIGDEBUG; git push origin HEAD:feat", id="sig-prefix"),
+        pytest.param("trap 'cd {up}' ZERR; git push origin HEAD:feat", id="zsh-zerr"),
+        pytest.param("trap 'cd {up}' INT DEBUG; git push origin HEAD:feat", id="several-signals"),
+        pytest.param("TRAPDEBUG() { :; }; git push origin HEAD:feat", id="zsh-trap-function"),
+        pytest.param("function TRAPZERR { :; }; git push origin HEAD:feat", id="zsh-trap-keyword"),
     ],
 )
 def test_traps_that_change_the_directory_make_it_unknown(
@@ -996,7 +1020,10 @@ def test_traps_that_change_the_directory_make_it_unknown(
     repo = make_repo(origin=ORIGIN)
     up = make_repo("up", origin="git@github.com:upstream-org/tool.git")
     command = command.format(up=up, repo=repo)
-    assert run(command, repo, config) is not None, command
+    result = run(command, repo, config)
+    assert verdict(result) == "ask", command
+    assert result is not None
+    assert "cannot resolve the remote 'origin'" in result[1], command
 
 
 @pytest.mark.parametrize(
@@ -1005,6 +1032,21 @@ def test_traps_that_change_the_directory_make_it_unknown(
         pytest.param("trap 'B=main' DEBUG; B=feat; git push origin HEAD:$B", id="assignment"),
         pytest.param("trap 'read B' DEBUG; B=feat; git push origin HEAD:$B", id="read"),
         pytest.param("trap 'export B=main' ERR; B=feat; git push origin HEAD:$B", id="export"),
+        pytest.param(
+            "T='B=main'; trap \"$T\" DEBUG; B=feat; git push origin HEAD:$B", id="variable"
+        ),
+        pytest.param("trap 'eval B=main' DEBUG; B=feat; git push origin HEAD:$B", id="eval"),
+        pytest.param(
+            "f() { :; }; trap f DEBUG; B=feat; git push origin HEAD:$B", id="function-name"
+        ),
+        pytest.param("TRAPDEBUG() { :; }; B=feat; git push origin HEAD:$B", id="zsh-trap-function"),
+        pytest.param("trap '. ./s.sh' DEBUG; B=feat; git push origin HEAD:$B", id="source"),
+        pytest.param("trap 'B+=in' DEBUG; B=feat; git push origin HEAD:$B", id="append"),
+        pytest.param("trap 'B[0]=main' DEBUG; B=feat; git push origin HEAD:$B", id="array"),
+        pytest.param("trap 'print -v B main' DEBUG; B=feat; git push origin HEAD:$B", id="print-v"),
+        pytest.param(
+            "trap 'printf -v B main' RETURN; B=feat; git push origin HEAD:$B", id="printf-v"
+        ),
     ],
 )
 def test_traps_that_assign_variables_make_them_unknown(
@@ -1048,7 +1090,51 @@ def test_zsh_functions_with_several_names(make_repo: Callable[..., Path], config
     repo = make_repo(origin=ORIGIN)
     up = make_repo("up", origin="git@github.com:upstream-org/tool.git")
     command = f"function f g h {{ cd {up}; }}; g; git push origin HEAD:feat"
-    assert run(command, repo, config) is not None
+    result = run(command, repo, config)
+    assert verdict(result) == "ask"
+    assert result is not None
+    assert "cannot resolve the remote 'origin'" in result[1]
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        pytest.param("time function f {{ cd {up}; }}; f; git push origin HEAD:feat", id="time"),
+        pytest.param(
+            "time -p function f {{ cd {up}; }}; f; git push origin HEAD:feat", id="time-p"
+        ),
+    ],
+)
+def test_time_before_function_definitions(
+    make_repo: Callable[..., Path], config: Path, command: str
+) -> None:
+    """``time`` before ``function`` still defines a function: the cd is in its body."""
+    repo = make_repo(origin=ORIGIN)
+    up = make_repo("up", origin="git@github.com:upstream-org/tool.git")
+    result = run(command.format(up=up), repo, config)
+    assert verdict(result) == "ask", command
+    assert result is not None
+    assert "cannot resolve the remote 'origin'" in result[1], command
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        pytest.param("g() { B=main; }; B=feat; g; git push origin HEAD:$B", id="posix"),
+        pytest.param("function g { :; B=main; }; B=feat; g; git push origin HEAD:$B", id="keyword"),
+        pytest.param("g() { read B; }; B=feat; g; git push origin HEAD:$B", id="read"),
+    ],
+)
+def test_assignments_in_function_bodies_stay_unknown(
+    make_repo: Callable[..., Path], config: Path, command: str
+) -> None:
+    """A function may run anywhere later in the line: what it assigns stays unknown."""
+    repo = make_repo(origin=ORIGIN)
+    commit(repo)
+    result = run(command, repo, config)
+    assert verdict(result) == "ask", command
+    assert result is not None
+    assert "isn't expanded" in result[1], command
 
 
 @pytest.mark.parametrize(
