@@ -296,8 +296,9 @@ def test_compare(pinned: str, release: str, expected: str) -> None:
         ["scan", "--release", "1.0.0", "--name", "x", "no-equals-sign"],
         ["scan", "--release", "1.0.0", "--name", "x", "--tracked", "o/r", "o/r=."],
         ["scan", "--release", "1.0.0", "--name", "x", "o/r=/nonexistent/path"],
-        ["repos", "../escape", "--for", "x"],
-        ["repos", "example-org", "--for", "../x"],
+        ["repos", "../escape", "--for", "x", "--release", "1.0.0"],
+        ["repos", "example-org", "--for", "../x", "--release", "1.0.0"],
+        ["repos", "example-org", "--for", "x", "--release", "1.0.0+$(id)"],
     ],
 )
 def test_usage_errors(argv: list[str]) -> None:
@@ -320,10 +321,18 @@ def test_repos_lists_docs_repositories_and_scratch(tmp_path: Path) -> None:
     lines: list[str] = []
     env = {"LLOPING_LLAMA_OVERLAY": str(overlay), "AGENT_CLONES": str(tmp_path / "clones")}
     status = pinned_docs.main(
-        ["repos", "example-org", "--for", "example-service"], out=lines.append, environ=env
+        ["repos", "example-org", "--for", "example-service", "--release", "v0.7.0"],
+        out=lines.append,
+        environ=env,
     )
     assert status == 0
-    assert lines[:2] == ["REPO\texample-org/docs", "REPO\texample-org/ops"]
+    search = (
+        'gh api "search/issues?q=repo:{}+is:open+example-service+0.7.0" --jq ".items[].html_url"'
+    )
+    assert lines[:2] == [
+        "REPO\texample-org/docs\t" + search.format("example-org/docs"),
+        "REPO\texample-org/ops\t" + search.format("example-org/ops"),
+    ]
     kind, scratch = lines[2].split("\t")
     assert kind == "SCRATCH"
     assert scratch.startswith(str(tmp_path / "clones" / "example-service-pinned-"))
@@ -335,7 +344,9 @@ def test_repos_scratch_defaults_to_agent_clones(tmp_path: Path) -> None:
     overlay = write(tmp_path / "o", {"orgs/example-org/docs-repos.txt": "example-org/docs\n"})
     lines: list[str] = []
     env = {"LLOPING_LLAMA_OVERLAY": str(overlay), "HOME": str(tmp_path / "home")}
-    pinned_docs.main(["repos", "example-org", "--for", "x"], out=lines.append, environ=env)
+    pinned_docs.main(
+        ["repos", "example-org", "--for", "x", "--release", "1.0.0"], out=lines.append, environ=env
+    )
     assert lines[-1].startswith(f"SCRATCH\t{tmp_path / 'home' / 'Work' / 'agent-clones'}/x-pinned-")
 
 
@@ -354,11 +365,50 @@ def test_repos_not_checked(env: dict[str, str], reason: str) -> None:
         reason: Text the reason must contain.
     """
     lines: list[str] = []
-    status = pinned_docs.main(["repos", "example-org", "--for", "x"], out=lines.append, environ=env)
+    status = pinned_docs.main(
+        ["repos", "example-org", "--for", "x", "--release", "1.0.0"], out=lines.append, environ=env
+    )
     assert status == 1
     assert len(lines) == 1
     assert lines[0].startswith("NOT CHECKED\t")
     assert reason in lines[0]
+
+
+@pytest.mark.parametrize(
+    ("repo", "product"),
+    [
+        ("example-org/merge-docs", "example-service"),
+        ("example-org/docs", "webhooks"),
+        ("example-org/Delete-me", "example-service"),
+        ("example-org/secrets", "example-service"),
+        ("example-org/docs", "environments-api"),
+    ],
+)
+def test_repos_skips_searches_a_deny_rule_would_block(
+    tmp_path: Path, repo: str, product: str
+) -> None:
+    """A repository or product name with a word that gh api's deny rules match isn't searched.
+
+    Args:
+        tmp_path: pytest's temporary directory.
+        repo: The docs repository.
+        product: The product name.
+    """
+    overlay = write(
+        tmp_path / "o", {"orgs/example-org/docs-repos.txt": f"{repo}\nexample-org/ok\n"}
+    )
+    lines: list[str] = []
+    env = {"LLOPING_LLAMA_OVERLAY": str(overlay), "AGENT_CLONES": str(tmp_path)}
+    status = pinned_docs.main(
+        ["repos", "example-org", "--for", product, "--release", "1.0.0"],
+        out=lines.append,
+        environ=env,
+    )
+    assert status == 0
+    assert lines[0] == f"NOT CHECKED\t{repo}\tname triggers a deny rule of gh api"
+    assert lines[1].startswith(
+        "NOT CHECKED\texample-org/ok" if product != "example-service" else "REPO\texample-org/ok"
+    )
 
 
 def test_procedure_prints_the_reference() -> None:
@@ -367,7 +417,8 @@ def test_procedure_prints_the_reference() -> None:
     assert status == 0
     text = "\n".join(lines)
     assert "pinned-docs repos" in text
-    assert "gh issue list" in text
+    assert "search/issues" in text
+    assert "gh issue list" not in text
     assert "advisory" in text
 
 
