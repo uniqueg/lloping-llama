@@ -1606,6 +1606,121 @@ def test_traps_with_redirections_arent_harmless(
 
 
 @pytest.mark.parametrize(
+    ("command", "expected"),
+    [
+        pytest.param("$'\\x67'i\\t push origin main", "deny", id="hex-then-letters"),
+        pytest.param("$'\\147'\\i\\t push origin main", "deny", id="octal-then-letters"),
+        pytest.param("g$'\\x69'\\t push origin main", "deny", id="letter-after"),
+        pytest.param(
+            "$'\\x67'l\\a\\b mr merge 1 -R https://gitlab.example.com/other/x",
+            "ask",
+            id="glab",
+        ),
+        pytest.param("/usr/bin/g? pr m$'\\x65'rg\\e 1 --repo other/x", "ask", id="gh-glob"),
+    ],
+)
+def test_escapes_outside_ansi_c_quotes_are_plain_letters(
+    make_repo: Callable[..., Path], config: Path, command: str, expected: str
+) -> None:
+    r"""Outside ``$'...'``, ``\t`` is the letter t: the name filter reads it so."""
+    repo = make_repo(origin=ORIGIN)
+    assert verdict(run(command, repo, config)) == expected, command
+
+
+@pytest.mark.parametrize(
+    ("command", "expected"),
+    [
+        pytest.param("(:)#'\ngit push origin main\n#'", "deny", id="subshell"),
+        pytest.param("((1))#'\ngit push origin main\n#'", "deny", id="arithmetic"),
+        pytest.param("( (:) )#'\ngit push origin main\n#'", "deny", id="nested"),
+        pytest.param("(:)\\\n#'\ngit push origin main\n#'", "deny", id="continuation"),
+        pytest.param("bash -c \"(:)#'\ngit push origin main\n#'\"", "deny", id="shell-string"),
+        pytest.param("bash <<'EOF'\n(:)#'\ngit push origin main\n#'\nEOF", "deny", id="heredoc"),
+        pytest.param("(:)# <<EOF\ngit push origin main\nEOF", "deny", id="no-heredoc"),
+        pytest.param("x=(a)#'\ngit push origin main\n#'", "ask", id="zsh-array"),
+        pytest.param("case a in a)#'\ngit push origin main\n#'\nesac", "ask", id="case"),
+        pytest.param(
+            "echo $(case a in a) :;; esac)#'\ngit push origin main\n#'", "ask", id="case-inside"
+        ),
+    ],
+)
+def test_comments_after_a_closing_parenthesis(
+    make_repo: Callable[..., Path], config: Path, command: str, expected: str
+) -> None:
+    """A ``#`` after the ``)`` of a subshell or ``((...))`` starts a comment, as in the shell.
+
+    After ``$(...)``, ``$((...))``, ``<(...)`` or ``>(...)`` it goes on as a
+    word; where bash and zsh disagree (``x=(a)#``) or the gate can't tell
+    which ``(`` the ``)`` closes (a ``case`` pattern), it asks.
+    """
+    repo = make_repo(origin=ORIGIN)
+    assert verdict(run(command, repo, config)) == expected, command
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        pytest.param("git {push,origin} main", id="git-subcommand"),
+        pytest.param("git -C . {push,origin} main", id="git-subcommand-after-option"),
+        pytest.param("git {-C,.} push origin main", id="git-option"),
+        pytest.param("command {git,push} origin main", id="wrapped-name"),
+        pytest.param("{git,push} origin main", id="name"),
+        pytest.param("gh {pr,merge} 1 --repo other/x", id="gh"),
+        pytest.param("gh {api,-XDELETE} repos/other/x/git/refs/heads/main", id="gh-api"),
+        pytest.param("glab {mr,merge} 1 -R https://gitlab.example.com/other/x", id="glab"),
+        pytest.param("git pu?h origin main", id="git-subcommand-glob"),
+        pytest.param("git pu[s]h origin main", id="git-subcommand-bracket"),
+        pytest.param("gh p? merge 1 --repo other/x", id="gh-glob"),
+    ],
+)
+def test_expansions_in_command_words_ask(
+    make_repo: Callable[..., Path], config: Path, command: str
+) -> None:
+    """A brace expansion or glob up to the subcommand may make a push or merge of it."""
+    repo = make_repo(origin=ORIGIN)
+    result = run(command, repo, config)
+    assert verdict(result) == "ask", command
+    assert result is not None
+    assert "cannot tell which" in result[1], command
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        pytest.param("git push origin ma[i]n", id="bracket"),
+        pytest.param("git push origin mai?", id="question-mark"),
+        pytest.param("git push origin 'HEAD:main*'", id="star"),
+    ],
+)
+def test_globs_in_push_arguments_ask(
+    make_repo: Callable[..., Path], config: Path, command: str
+) -> None:
+    """A glob in a push argument may match a file named like a branch or an option."""
+    repo = make_repo(origin=ORIGIN)
+    result = run(command, repo, config)
+    assert verdict(result) == "ask", command
+    assert result is not None
+    assert "isn't expanded" in result[1], command
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        pytest.param('"${VENV}/bin/python" -m pytest tests/api -q', id="path-from-a-variable"),
+        pytest.param("${PYTHON:-python3} scripts/merge.py --dry-run", id="default-value"),
+        pytest.param('for f in tests/*.py; do "${f%.py}" --api; done', id="loop"),
+        pytest.param("${=EDITOR} merge.txt", id="zsh-split"),
+        pytest.param("/usr/bin/py* -m api.serve", id="glob"),
+    ],
+)
+def test_unknown_command_names_without_a_gated_verb_pass(
+    tmp_path: Path, config: Path, command: str
+) -> None:
+    """A command word the gate can't read asks only when an argument is a gated verb."""
+    assert run(command, tmp_path, config) is None, command
+
+
+@pytest.mark.parametrize(
     "command",
     [
         pytest.param("git push -u origin HEAD", id="push-upstream"),
@@ -1629,6 +1744,11 @@ def test_traps_with_redirections_arent_harmless(
         pytest.param("[[ -n x ]] && git push origin HEAD:feat", id="test-brackets"),
         pytest.param("ls *.md; git push origin HEAD:feat", id="glob-argument"),
         pytest.param("echo it\\'s # it's\ngit push origin HEAD:feat", id="apostrophe"),
+        pytest.param("echo $(date)#x; git push origin HEAD:feat", id="hash-after-substitution"),
+        pytest.param("echo $((1))#x; git push origin HEAD:feat", id="hash-after-arithmetic"),
+        pytest.param("cat <(echo)#x; git push origin HEAD:feat", id="hash-after-process"),
+        pytest.param("(cd x)# it's\ngit push origin HEAD:feat", id="comment-after-subshell"),
+        pytest.param("ls {{a,b}}.md; git push origin HEAD:feat", id="brace-argument"),
     ],
 )
 def test_common_agent_commands_still_pass(

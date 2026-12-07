@@ -171,6 +171,123 @@ def test_zsh_precommand_modifiers_are_stripped(words: list[str], rest: list[str]
 
 
 @pytest.mark.parametrize(
+    ("command", "expected"),
+    [
+        pytest.param("ls -la", False, id="other"),
+        pytest.param("git status", True, id="name"),
+        pytest.param("/usr/bin/gi[t] push", True, id="glob-and-verb"),
+        pytest.param("${G:-gh} api x", True, id="parameter-and-verb"),
+        pytest.param("ls *.md", False, id="glob-without-a-verb"),
+        pytest.param("echo push", False, id="verb-without-a-glob"),
+        pytest.param("/usr/bin/g? pr m$'\\x65'rg\\e 1", True, id="ansi-c-verb"),
+    ],
+)
+def test_may_gate(command: str, expected: bool) -> None:
+    """The quick filter lets through names, and verbs where a glob or ``${`` may hide a name."""
+    assert pg.may_gate(command) is expected
+
+
+@pytest.mark.parametrize(
+    ("command", "inner"),
+    [
+        pytest.param("echo $(git push)", "git push", id="command"),
+        pytest.param("cat <(git log)", "git log", id="process-input"),
+        pytest.param("tee >(git log)", "git log", id="process-output"),
+        pytest.param("echo `git log`", "git log", id="backquotes"),
+        pytest.param("cat <(git push origin 'x y')", "git push origin 'x y'", id="quotes-kept"),
+    ],
+)
+def test_substitution_text(command: str, inner: str) -> None:
+    """A substitution's command is taken from the text with its quotes."""
+    m = pg.SUBSTITUTION.search(command)
+    assert m is not None
+    assert pg.substitution_text(m, command) == inner
+
+
+@pytest.mark.parametrize(
+    ("command", "expected"),
+    [
+        pytest.param("$'\\x67'i\\t push", True, id="letters-after-ansi-c"),
+        pytest.param("g$'\\x69'\\t push", True, id="letter-after-ansi-c"),
+        pytest.param("$'\\x67'\\x69t push", False, id="no-escapes-outside"),
+        pytest.param("echo $'\\q' git", True, id="unknown-escape-and-name"),
+        pytest.param("echo $'abc", False, id="unterminated"),
+        pytest.param("echo $'g\\x{69}t", True, id="unterminated-with-name"),
+    ],
+)
+def test_mentions_decodes_only_ansi_c_quotes(command: str, expected: bool) -> None:
+    """Escapes are decoded only inside ``$'...'``; elsewhere a backslash only quotes."""
+    assert pg.mentions(pg.GATED_NAMES, command) is expected
+
+
+@pytest.mark.parametrize(
+    ("command", "comment"),
+    [
+        pytest.param("(:)#x", True, id="subshell"),
+        pytest.param("((1))#x", True, id="arithmetic"),
+        pytest.param("( (:) )#x", True, id="nested"),
+        pytest.param("$(x)#y", False, id="command-substitution"),
+        pytest.param("$((1))#y", False, id="arithmetic-substitution"),
+        pytest.param("<(x)#y", False, id="process-input"),
+        pytest.param(">(x)#y", False, id="process-output"),
+        pytest.param("echo =(x)#y", False, id="zsh-process"),
+        pytest.param("echo a(b)#y", False, id="zsh-glob-group"),
+        pytest.param("$( (:) )#y", False, id="subshell-in-substitution"),
+        pytest.param("${x:-(}#y", False, id="in-braces"),
+        pytest.param("'(:)'#y", False, id="quoted"),
+    ],
+)
+def test_hash_after_a_closing_parenthesis(command: str, comment: bool) -> None:
+    """A ``)`` ends a word unless it closes a substitution, which is part of a word."""
+    text, masked, _ = pg.split_heredocs(command + "\ngit push")
+    assert len(text) == len(masked)
+    assert (pg.COMMENT in text) is comment
+    assert pg.join_continuations(command + " \\\nz").endswith(" \\\nz") is comment
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        pytest.param("x=(a)#y", id="array"),
+        pytest.param("case a in a)#y", id="case-pattern"),
+        pytest.param("$(case a in a) :;; esac)#y", id="case-in-substitution"),
+    ],
+)
+def test_hash_after_an_unknown_parenthesis_cant_be_read(command: str) -> None:
+    """Where bash and zsh disagree, or the ``(`` is unknown, the line can't be read."""
+    line = command + " <<EOF\nx\nEOF"
+    assert pg.split_heredocs(line) == (line, line, [])
+    with pytest.raises(ValueError, match="comment"):
+        pg.join_continuations(command)
+    with pytest.raises(ValueError, match="comment"):
+        pg.tokenize(command)
+
+
+@pytest.mark.parametrize(
+    ("words", "hidden"),
+    [
+        pytest.param(["git", "push"], False, id="plain"),
+        pytest.param(["{git,push}", "origin"], True, id="brace"),
+        pytest.param(["{a,b}"], True, id="brace-alone"),
+        pytest.param(["/usr/bin/gi[t]", "push", "x"], True, id="glob-and-verb"),
+        pytest.param(["${X}", "pr", "edit", "1"], True, id="pr-edit"),
+        pytest.param(["${X}", "api"], True, id="api"),
+        pytest.param(["${X}", "m?rge"], True, id="verb-glob"),
+        pytest.param(["${X}", "${V:-merge}"], True, id="verb-parameter"),
+        pytest.param(["${X}", "{a,b}"], True, id="verb-brace"),
+        pytest.param(["${X}/bin/python", "-m", "pytest", "tests/api"], False, id="path-argument"),
+        pytest.param(["${X}", "scripts/merge.py", "--api"], False, id="verb-in-a-word"),
+        pytest.param(["${X}", "tests/api/*.py"], False, id="glob-argument"),
+        pytest.param(["*"], False, id="case-pattern"),
+        pytest.param(["[", "-f", "push", "]"], False, id="test"),
+    ],
+)
+def test_hidden_command(words: list[str], hidden: bool) -> None:
+    """A brace command word, or a glob or ``${`` one with a gated verb after it, is hidden."""
+    assert pg.hidden_command(words) is hidden
+
+
+@pytest.mark.parametrize(
     ("word", "unknown"),
     [
         pytest.param("git", False, id="plain"),
@@ -229,14 +346,14 @@ def test_source_in_a_function_body_lasts_for_the_line(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     ("names", "forgotten"),
     [
-        pytest.param(["B"], "B", id="name"),
-        pytest.param(["B[0]"], "B", id="element"),
-        pytest.param(["B[i+1]"], "B", id="expression"),
-        pytest.param(["-r"], None, id="option"),
+        pytest.param(["B"], True, id="name"),
+        pytest.param(["B[0]"], True, id="element"),
+        pytest.param(["B[i+1]"], True, id="expression"),
+        pytest.param(["-r"], False, id="option"),
     ],
 )
-def test_forget(names: list[str], forgotten: str | None) -> None:
+def test_forget(names: list[str], forgotten: bool) -> None:
     """``forget`` takes names and array elements; options are skipped."""
     shell = pg.Shell(variables={"B": "x"})
     pg.forget(names, shell)
-    assert (shell.variables["B"] == "$B") is (forgotten == "B")
+    assert (shell.variables["B"] == "$B") is forgotten
