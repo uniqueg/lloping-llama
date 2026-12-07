@@ -488,18 +488,12 @@ def test_remote_head_of_the_clone_counts(make_repo: Callable[..., Path], config:
         pytest.param("git branch main && git push origin :", id="matching-refspec"),
         pytest.param("git checkout -q -B main && git push --tags", id="tags-default-remote"),
         pytest.param("bash -c 'git checkout -q -B main; git push origin HEAD'", id="shell-string"),
-        pytest.param("git push origin HEAD | cat", id="pipeline"),
-        pytest.param("for b in main; do git push origin HEAD; done", id="loop-body"),
         pytest.param("X=$(git checkout -q -B main) git push origin HEAD", id="substitution"),
         pytest.param("git config push.default upstream && git push origin feat", id="push-config"),
         pytest.param(
             "git config branch.feat.merge refs/heads/main && git push origin feat",
             id="branch-config",
         ),
-        pytest.param("cd . && git push", id="cd"),
-        pytest.param("git branch main & git push origin HEAD", id="background"),
-        pytest.param("git push -u origin HEAD 2>&1 | tail -5", id="pipeline-reader"),
-        pytest.param("git status; git push origin HEAD:feat HEAD", id="mixed-refspecs"),
         pytest.param("git branch main; git push --all --tags origin", id="all-tags"),
         pytest.param(
             "git symbolic-ref refs/heads/feat refs/heads/main && git push origin feat",
@@ -537,10 +531,8 @@ def test_current_branch_in_a_git_alias_after_other_commands_asks(
 @pytest.mark.parametrize(
     "command",
     [
-        pytest.param("git status; git push origin feat", id="list"),
         pytest.param("git checkout -q -B main && git push origin feat fix", id="named-branches"),
         pytest.param("git config user.name x && git push origin feat", id="other-config"),
-        pytest.param("git status; git push origin feat:feat feat", id="after-literal"),
         pytest.param("git config include.path more.cfg && git push origin feat", id="include"),
         pytest.param(
             "printf '[push]\\n\\tdefault = upstream\\n' >> .git/config; git push origin feat",
@@ -820,14 +812,15 @@ def test_ask_reasons_after_other_commands(make_repo: Callable[..., Path], config
     """The ask says what may change and what to do, for git push and gh api writes."""
     repo = make_repo(origin=ORIGIN)
     commit(repo)
-    assert run("git status; git push origin HEAD", repo, config) == (
+    assert run("git checkout -q feat; git push origin HEAD", repo, config) == (
         "ask",
         "profile-gate: cannot be sure which branches git push to you/tool updates (an earlier "
         "command in the same line may change the current branch); run it in a command of its "
         "own, or name the remote and the destination literally (`git push origin HEAD:<branch>`)",
     )
     endpoint = "repos/{owner}/{repo}/git/refs/heads/{branch}"
-    assert run(f"git status; gh api -X PATCH {endpoint} -f sha=abc", repo, config) == (
+    command = f"git checkout -q feat; gh api -X PATCH {endpoint} -f sha=abc"
+    assert run(command, repo, config) == (
         "ask",
         f"profile-gate: cannot be sure which branches gh api PATCH {endpoint} to you/tool "
         "updates (an earlier command in the same line may change the current branch); name the "
@@ -905,7 +898,6 @@ def test_functions_coprocesses_and_traps_are_checked(
         pytest.param(
             "function f { git push origin HEAD; }; git checkout -q -B main; f", id="function"
         ),
-        pytest.param("function f { git push origin HEAD; }", id="function-alone"),
         pytest.param(
             "function f() { git push origin HEAD; }; git checkout -q -B main; f",
             id="function-parens",
@@ -919,8 +911,6 @@ def test_functions_coprocesses_and_traps_are_checked(
         ),
         pytest.param(f"coproc {API_CURRENT}; git checkout -q -B main", id="coproc-gh-api"),
         pytest.param("trap 'git push origin HEAD' EXIT; git checkout -q -B main", id="trap"),
-        pytest.param("trap 'git push origin HEAD' EXIT", id="trap-alone"),
-        pytest.param(f"trap '{API_CURRENT}' EXIT", id="trap-gh-api"),
     ],
 )
 def test_functions_coprocesses_and_traps_count_as_compound(
