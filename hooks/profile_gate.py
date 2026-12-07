@@ -1043,9 +1043,12 @@ def repo_from_url(url: str) -> str | None:
         url: A git remote URL (https, ssh or scp-like).
 
     Returns:
-        The normalised repository, or None for local paths and URLs that
-        don't name ``owner/repo``.
+        The normalised repository, or None for local paths, ``file://``
+        URLs (also with a host, which git reads as a local path) and URLs
+        that don't name ``owner/repo``.
     """
+    if url[:7].lower() == "file://":
+        return None
     for pattern in URL_PATTERNS:
         m = pattern.match(url)
         if m:
