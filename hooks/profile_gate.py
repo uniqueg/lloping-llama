@@ -113,14 +113,21 @@ WRAPPERS: dict[str, frozenset[str]] = {
     "time": frozenset({"-f", "-o"}),
     "timeout": frozenset({"-s", "--signal", "-k", "--kill-after"}),
     "xargs": frozenset({"-a", "-d", "-E", "-I", "-L", "-n", "-P", "-s"}),
+    # zsh's precommand modifiers
+    "noglob": frozenset(),
+    "nocorrect": frozenset(),
+    "-": frozenset(),
 }
 # What xargs fills in: a word the gate treats as an unexpanded substitution
 XARGS_INPUT = "`xargs input`"
 # Wrappers whose first positional argument is not the command
 WRAPPER_POSITIONALS = {"timeout": 1}
 SHELLS = frozenset({"bash", "sh", "zsh", "dash", "ksh", "fish"})
+IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+# An array subscript ([i], [i+1], [key])
+SUBSCRIPT = re.compile(r"\[[^\]]*\]")
 # NAME=, NAME+= and NAME[...]= (groups: the name, the subscript, the +)
-ASSIGNMENT = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)(\[[^\]]*\])?(\+?)=")
+ASSIGNMENT = re.compile(rf"^({IDENTIFIER.pattern})({SUBSCRIPT.pattern})?(\+?)=")
 # The value of an assignment the gate can't tell (NAME+=, NAME[...]=): it holds
 # a $ that no variable expands, so the variable counts as unknown
 UNKNOWN_VALUE = "$"
@@ -130,11 +137,18 @@ GATED_NAMES = re.compile(r"\b(git|gh|glab)\b")
 GATED_VERBS = re.compile(r"\b(push|merge|api|mr)\b")
 # Quotes and backslashes, which the shell drops from a word (g""it is git)
 UNQUOTE = re.compile(r"[\"'\\]")
-# Escapes in $'...' (bash and zsh): \xHH, \uHHHH, \UHHHHHHHH, octal \nnn, \cX and
-# the one-letter ones; others stay as they are
-ANSI_C_ESCAPE = re.compile(
-    r"\\(x[0-9A-Fa-f]{1,2}|u[0-9A-Fa-f]{1,4}|U[0-9A-Fa-f]{1,8}|[0-7]{1,3}|c.|.)", re.DOTALL
+# Escapes in $'...' that bash and zsh decode alike: \xH and \xHH, octal \N to
+# \NNN (a byte, not NUL) and ANSI_C_LETTERS; any other escape (\x without a
+# digit, \x{..}, \c, \u, \U, \N{..}, unknown letters) they read differently
+ANSI_C_ESCAPE = re.compile(r"\\(x[0-9A-Fa-f]{1,2}|[0-7]{1,3}|.)", re.DOTALL)
+# Every escape either shell may decode, for the quick filter (see ``mentions``)
+ANY_ESCAPE = re.compile(
+    r"\\(x\{[0-9A-Fa-f]+\}|x[0-9A-Fa-f]{1,2}|u[0-9A-Fa-f]{1,4}|U[0-9A-Fa-f]{1,8}|[0-7]{1,3}|.)",
+    re.DOTALL,
 )
+# Characters taken out of a comment's text, so that it can't open a quote or
+# continue on the next line (see ``split_heredocs``)
+COMMENT_QUOTES = str.maketrans("'\"\\`", "    ")
 ANSI_C_LETTERS = {
     "a": "\a",
     "b": "\b",
@@ -153,6 +167,8 @@ ANSI_C_LETTERS = {
 # Builtins that assign the variables named in their arguments, besides read
 # and unset
 ARRAY_READERS = frozenset({"mapfile", "readarray", "getopts"})
+# Command words that hold glob characters but name one command: test brackets
+TEST_BRACKETS = frozenset({"[", "[["})
 # A redirection target after >& or <& that writes no file: a descriptor or -
 HARMLESS_DUPLICATE = re.compile(r"[0-9]+|-")
 
@@ -311,7 +327,6 @@ MID_LINE_TRAP_FUNCTIONS = frozenset({"TRAPDEBUG", "TRAPZERR", "TRAPERR", "TRAPRE
 # Commands that a mid-line trap may run without changing the directory or
 # variables (printf only without -v)
 HARMLESS_TRAP_COMMANDS = frozenset({":", "true", "false", "echo", "printf", "rm", "test", "["})
-IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 # Values that turn a boolean git setting off
 FALSE_VALUES = frozenset({"false", "no", "off", "0"})
 # Line ends that continue a command on the next line
@@ -1001,8 +1016,7 @@ def tokenize(command: str) -> list[str]:
     Raises:
         ValueError: If the command has unbalanced quotes.
     """
-    # A line continuation joins the words around it (gi\<newline>t is git)
-    text = decode_quotes(command.replace("\\\n", ""))
+    text = decode_quotes(join_continuations(command))
     lexer = shlex.shlex(
         text.replace("`", " ; "),
         posix=True,
@@ -1014,24 +1028,114 @@ def tokenize(command: str) -> list[str]:
     return list(lexer)
 
 
+def may_gate(command: str) -> bool:
+    """Tell whether a command may run a gated action: the hook's quick filter.
+
+    Args:
+        command: The command line.
+
+    Returns:
+        Whether it may name ``git``, ``gh`` or ``glab`` (see ``mentions``),
+        or names a gated verb (``push``, ``merge``, ``api``, ``mr``) and holds
+        a glob character or ``${``, which may hide the name
+        (``/usr/bin/gi[t] push``, ``${:-git} push``).
+    """
+    if mentions(GATED_NAMES, command):
+        return True
+    hides = not GLOB_CHARS.isdisjoint(command) or "${" in command
+    return hides and mentions(GATED_VERBS, command)
+
+
+def join_continuations(command: str) -> str:
+    r"""Join the lines that a backslash at their end continues, as the shell does.
+
+    A line continuation (backslash and newline) joins the words around it
+    (``gi\<newline>t`` is ``git``), outside single quotes, ANSI-C strings
+    (``$'...'``) and comments, where it is text or ends with the line.
+
+    Args:
+        command: The command line.
+
+    Returns:
+        The command line with those continuations taken out.
+    """
+    out: list[str] = []
+    quote = ""  # "'", "$'" or '"'
+    comment = backquoted = False
+    braces = 0  # open ${...}
+    i, n = 0, len(command)
+    while i < n:
+        c = command[i]
+        step = 1
+        if comment:
+            comment = c != "\n"
+        elif quote in ("'", "$'"):
+            step = 2 if quote == "$'" and c == "\\" else 1
+            quote = "" if c == "'" else quote
+        elif command.startswith("\\\n", i):
+            i += 2
+            continue
+        elif c == "\\":
+            step = 2
+        elif quote:
+            quote = "" if c == '"' else quote
+        elif command.startswith("$'", i) or c in "'\"":
+            quote = command[i : i + 2] if c == "$" else c
+            step = len(quote)
+        elif command.startswith("${", i):
+            braces, step = braces + 1, 2
+        elif c == "}" and braces:
+            braces -= 1
+        elif c == "`":
+            backquoted = not backquoted
+        elif c == "#" and not braces and not backquoted:
+            comment = _starts_word(out)
+        out.append(command[i : i + step])
+        i += step
+    return "".join(out)
+
+
 def mentions(pattern: re.Pattern[str], command: str) -> bool:
     r"""Tell whether a command may hold one of a pattern's words, as the shell reads it.
 
-    The quick filter before the full check: quotes, backslashes and line
-    continuations go first, since the shell joins ``g""it``, ``g\it`` and
-    ``gi\<newline>t`` into ``git``. An ANSI-C string (``$'...'``) always
-    counts, because its escapes can spell any word.
+    The quick filter before the full check. The command counts as it is,
+    with its lines joined (see ``join_continuations``, and also at every
+    backslash and newline), and with every escape decoded the way either
+    shell may read it in ``$'...'`` (see ``ANY_ESCAPE``); quotes and
+    backslashes go from each reading, since the shell joins ``g""it`` and
+    ``g\it`` into ``git``.
 
     Args:
         pattern: The words, e.g. ``GATED_NAMES``.
         command: The command line.
 
     Returns:
-        Whether the command may hold one of them.
+        Whether one of the readings holds one of them.
     """
-    if "$'" in command:
-        return True
-    return bool(pattern.search(UNQUOTE.sub("", command.replace("\\\n", ""))))
+    joined = (join_continuations(command), command.replace("\\\n", ""))
+    decoded = tuple(ANY_ESCAPE.sub(_any_reading, text) for text in joined)
+    return any(pattern.search(UNQUOTE.sub("", text)) for text in (command, *joined, *decoded))
+
+
+def _any_reading(m: re.Match[str]) -> str:
+    """Decode an escape as bash or zsh may read it in ``$'...'`` (see ``ANY_ESCAPE``).
+
+    Args:
+        m: The escape's match.
+
+    Returns:
+        The character it stands for; for an escape that stands for none,
+        the escaped character, as zsh reads it (bash keeps the backslash,
+        which ``mentions`` drops anyway).
+    """
+    code = m[1]
+    if code[0] in "01234567":
+        value = int(code, 8)
+    elif code[0] in "xuU" and len(code) > 1:
+        value = int(code[1:].strip("{}"), 16)
+    else:
+        return ANSI_C_LETTERS.get(code, code)
+    return chr(value) if value <= sys.maxunicode else ""
 
 
 def decode_quotes(command: str) -> str:
@@ -1040,8 +1144,8 @@ def decode_quotes(command: str) -> str:
     Bash and zsh read ``$'...'`` (ANSI-C quoting) as one quoted string with
     backslash escapes (``$'\x67it'`` is ``git``), and bash reads ``$"..."``
     (locale translation) as a double-quoted string. Both count only outside
-    other quotes and where the ``$`` isn't escaped. A decoded NUL ends the
-    string, as in bash.
+    other quotes and where the ``$`` isn't escaped. Only escapes that both
+    shells decode alike are read (see ``ANSI_C_ESCAPE``).
 
     Args:
         command: The command line.
@@ -1050,7 +1154,8 @@ def decode_quotes(command: str) -> str:
         The command line for ``shlex``.
 
     Raises:
-        ValueError: If an ``$'`` has no closing quote.
+        ValueError: If an ``$'`` has no closing quote, or holds an escape
+            that bash and zsh read differently.
     """
     out: list[str] = []
     quote = ""
@@ -1089,38 +1194,47 @@ def _ansi_c_body(command: str, start: int) -> tuple[str, int]:
         start: The index after ``$'``.
 
     Returns:
-        The decoded text, up to a NUL, and the index after the closing quote.
+        The decoded text and the index after the closing quote.
 
     Raises:
-        ValueError: If there is no closing quote.
+        ValueError: If there is no closing quote, or an escape that bash
+            and zsh read differently.
     """
     i, n = start, len(command)
     while i < n and command[i] != "'":
         i += 2 if command[i] == "\\" else 1
     if i >= n:
         raise ValueError("No closing quotation")
-    text = ANSI_C_ESCAPE.sub(_ansi_c_char, command[start:i])
-    return text.partition("\x00")[0], i + 1
+    return ANSI_C_ESCAPE.sub(_ansi_c_char, command[start:i]), i + 1
 
 
 def _ansi_c_char(m: re.Match[str]) -> str:
-    """Decode one escape of an ``$'...'`` string (see ``ANSI_C_ESCAPE``).
+    r"""Decode one escape of an ``$'...'`` string (see ``ANSI_C_ESCAPE``).
 
     Args:
         m: The escape's match.
 
     Returns:
-        The character, or the escape as it is if it stands for none.
+        The character.
+
+    Raises:
+        ValueError: If bash and zsh read the escape differently: zsh drops
+            the backslash of an unknown escape and reads ``\x`` without a
+            digit as NUL, where an argument ends; bash keeps the backslash,
+            reads ``\x{HH}`` (5.3) and drops the rest of the string after a
+            NUL.
     """
     code = m[1]
-    if code[0] in "xuU" and len(code) > 1:
+    if code in ANSI_C_LETTERS:
+        return ANSI_C_LETTERS[code]
+    value = 0
+    if code[0] == "x" and len(code) > 1:
         value = int(code[1:], 16)
-        return chr(value) if value <= sys.maxunicode else m[0]
-    if code[0] in "01234567":
-        return chr(int(code, 8) & 0xFF)
-    if code[0] == "c" and len(code) == 2:
-        return "\x7f" if code[1] == "?" else chr(ord(code[1]) & 0x1F)
-    return ANSI_C_LETTERS.get(code, m[0])
+    elif code[0] in "01234567":
+        value = int(code, 8)
+    if not 0 < value <= 0xFF:
+        raise ValueError(f"cannot read the escape {m[0]!r}: bash and zsh decode it differently")
+    return chr(value)
 
 
 def split_operators(tokens: Sequence[str]) -> list[str]:
@@ -3897,7 +4011,10 @@ def split_heredocs(command: str) -> tuple[str, str, list[Heredoc]]:
         if c == "#" and not braces and not backquoted and _starts_word(out):
             stop = command.find("\n", i)
             stop = n if stop < 0 else stop
-            keep(f" {COMMENT} {command[i:stop]}", " " * (stop - i))
+            # Quotes, backquotes and backslashes in a comment are text: they
+            # go, so that they can't open a quote or join the next line
+            piece = f" {COMMENT} {command[i:stop].translate(COMMENT_QUOTES)}"
+            keep(piece, " " * len(piece))
             i = stop
             continue
         if command.startswith("((", i):
@@ -4212,7 +4329,7 @@ def forget(names: Iterable[str], shell: Shell) -> None:
             variable counts; options (``-r``) are skipped.
         shell: The shell state, updated in place.
     """
-    for name in (re.sub(r"\[.*\]$", "", n) for n in names):
+    for name in (SUBSCRIPT.sub("", n) for n in names):
         if IDENTIFIER.fullmatch(name):
             shell.variables[name] = "$" + name
             if shell.opaque:
@@ -4286,7 +4403,7 @@ def scan_line(command: str, cwd: Path | None, depth: int = 0, shell: Shell | Non
     # Command and process substitutions, also inside double quotes, where the
     # tokenizer keeps them in one word; not inside single quotes
     for m in SUBSTITUTION.finditer(masked):
-        actions += actions_in(m[1] or m[2] or "", cwd, depth + 1, shell)
+        actions += actions_in(substitution_text(m, text), cwd, depth + 1, shell)
     for doc in heredocs:
         if doc.expands:
             for m in SUBSTITUTION.finditer(doc.body):
@@ -4311,6 +4428,8 @@ def scan_line(command: str, cwd: Path | None, depth: int = 0, shell: Shell | Non
             cwd = stack.pop() if stack else cwd
             continue
         commented = is_comment(words)
+        # A command in a comment may not run (see below)
+        uncertain = True
         if commented:
             # A command in a comment doesn't run; but if the gate misread
             # the comment, it may: its gated commands are still checked, and
@@ -4324,7 +4443,6 @@ def scan_line(command: str, cwd: Path | None, depth: int = 0, shell: Shell | Non
                 stack[:] = [None] * len(stack)
                 cwd = None
                 continue
-            uncertain = True
         if shell.lost_dir:
             cwd = None
         header = function_header(words)
@@ -4361,6 +4479,8 @@ def scan_line(command: str, cwd: Path | None, depth: int = 0, shell: Shell | Non
             shell.ran = shell.ran or counts
             continue
         raw, words = words, [expand(word, shell) for word in words]
+        if len(words) > 1 and unknown_command(words[0]) and mentions(GATED_VERBS, command):
+            raise GateError(f"cannot tell which command {words[0]!r} runs")
         name = command_name(words[0])
         if name in ("export", "declare", "typeset", "local", "readonly"):
             assigned = {
@@ -4414,6 +4534,42 @@ def scan_line(command: str, cwd: Path | None, depth: int = 0, shell: Shell | Non
     shell.opaque = opaque
     cwd = None if shell.lost_dir else cwd
     return Line(actions + recheck_traps(traps, cwd, depth, shell), cwd)
+
+
+def substitution_text(m: re.Match[str], text: str) -> str:
+    """Get a substitution's command from the command line itself.
+
+    The substitution is found in the masked line (see ``split_heredocs``),
+    where single-quoted text is blanked; its command is read from the
+    line, where it stands at the same place, so that its quotes count.
+
+    Args:
+        m: A match of ``SUBSTITUTION`` in the masked line.
+        text: The command line, as ``split_heredocs`` returns it.
+
+    Returns:
+        The substitution's command.
+    """
+    group = m.lastindex or 1
+    return text[m.start(group) : m.end(group)]
+
+
+def unknown_command(word: str) -> bool:
+    """Tell whether the gate can't tell which command a command word runs.
+
+    Args:
+        word: The command word, expanded as far as the gate can.
+
+    Returns:
+        Whether it holds a glob character (``/usr/bin/gi[t]``) or a
+        parameter expansion the gate doesn't read (``${:-git}``); the test
+        brackets ``[`` and ``[[`` are commands of their own. The caller
+        checks only words with arguments: a lone word may be a ``case``
+        pattern (``*)``), and a lone command pushes nothing.
+    """
+    if word in TEST_BRACKETS:
+        return False
+    return not GLOB_CHARS.isdisjoint(word) or "${" in word
 
 
 def eval_string(
@@ -4571,7 +4727,9 @@ def harmless_trap(script: str) -> bool:
     if not SUBSTITUTION_CHARS.isdisjoint(script):
         return False
     try:
-        tokens = tokenize(script)
+        # Comments are read as in a command line (see ``split_heredocs``);
+        # a command in one isn't harmless
+        tokens = tokenize(split_heredocs(script)[0])
     except ValueError:
         return False
     if not writes_nowhere(split_operators(tokens)):
@@ -5589,7 +5747,7 @@ def main(stdin: str, environ: Mapping[str, str]) -> str:
         if payload.get("tool_name") != "Bash":
             return ""
         command = payload.get("tool_input", {}).get("command", "")
-        if not isinstance(command, str) or not mentions(GATED_NAMES, command):
+        if not isinstance(command, str) or not may_gate(command):
             return ""
         cwd = Path(payload.get("cwd") or os.getcwd())
         session = str(payload.get("session_id") or "")

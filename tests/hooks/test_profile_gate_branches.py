@@ -1240,6 +1240,7 @@ API_UP = "gh api -X PATCH repos/{{owner}}/{{repo}}/git/refs/heads/feat -f sha=ab
         pytest.param('$"git" push origin HEAD:main', id="locale-quotes"),
         pytest.param("=git push origin HEAD:main", id="zsh-equals"),
         pytest.param("=env git push origin HEAD:main", id="zsh-equals-wrapper"),
+        pytest.param("G=gi; ${G}t push origin HEAD:main", id="name-from-a-variable"),
         pytest.param('g""h api -X PATCH repos/you/tool/git/refs/heads/main -f sha=abc', id="gh"),
         pytest.param(
             "$'gh' api -X PATCH repos/you/tool/git/refs/heads/main -f sha=abc", id="gh-ansi-c"
