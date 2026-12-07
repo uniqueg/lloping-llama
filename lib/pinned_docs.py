@@ -1,52 +1,94 @@
-"""Find places in other repositories that pin a product, and check them against a release.
+"""Find places in an org's docs repositories that pin a product, and check them against a release.
 
 Run as ``pinned-docs`` (``bin/pinned-docs``) by the pre-release review and the contract
-reviewer. It reads local clones only: the caller fetches them (read-only ``gh repo clone``)
-and finds tracking issues and PRs (``gh search issues``); this module touches no network.
+reviewer, which follow the procedure that ``pinned-docs procedure`` prints
+(``lib/pinned-docs.md``). The module touches no network and no git: the caller clones the
+repositories and looks for docs issues and PRs.
 
-Usage::
+Subcommands:
 
-    pinned-docs --release 0.7.0 --name example-service [--name example-org/example-service]
-        [--tracked example-org/docs=<issue or PR URL>] example-org/docs=<clone> ...
+- ``repos <org> --for <product>``: one ``REPO`` line per repository listed in
+  ``$LLOPING_LLAMA_OVERLAY/orgs/<org>/docs-repos.txt``, then a ``SCRATCH`` line with a fresh
+  directory for the clones (under ``$AGENT_CLONES``, default ``~/Work/agent-clones``). Without
+  the list, one ``NOT CHECKED`` line and exit 1.
+- ``scan --release <v> --name <n>... [--tracked <owner>/<repo>=<url>...] <owner>/<repo>=<dir>...``:
+  one tab-separated line per pinned place: status, repository, ``path:line``, pinned version,
+  note. Status is ``BLOCKING`` (older than the release, no docs issue or PR for the
+  repository), ``TRACKED`` (older, with one), ``CURRENT`` (the release, or a prefix of it such
+  as ``0.7`` for ``0.7.3``) or ``AHEAD``; a clone without pins gets one ``NONE`` line. Exit 1
+  if a line is ``BLOCKING``. That is advisory: the reviewer confirms each line in its file.
+- ``procedure``: print the procedure.
 
-Prints one tab-separated line per pinned place: status, repository, ``path:line``, pinned
-version, note. Status is ``BLOCKING`` (older than the release, no docs issue or PR for the
-repository), ``TRACKED`` (older, with one), ``CURRENT`` (the release, or a prefix of it such
-as ``0.7`` for ``0.7.3``) or ``AHEAD``; a clone without pins gets one ``NONE`` line. Exits
-with 1 if a place is blocking, 2 on usage errors, 0 otherwise.
+Usage errors exit with 2.
 """
 
 from __future__ import annotations
 
 import argparse
+import os
 import re
+import secrets
 import sys
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from pathlib import Path
 
 #: Files larger than this are skipped (generated or vendored content).
 MAX_BYTES = 1_000_000
-#: Lines after a product mention that may hold its version (e.g. a Helm ``tag:``).
+#: Lines before or after a product mention that may hold its version (Helm ``tag:``).
 WINDOW = 3
-#: Directories never scanned.
-SKIP_DIRS = frozenset({".git", "node_modules", ".venv", "site", "build", "dist"})
+#: Longest text between a product name and its version on the same line.
+MAX_GAP = 40
+#: Directories never scanned: tooling, builds and pages that record history.
+SKIP_DIRS = frozenset(
+    {
+        ".git",
+        ".venv",
+        "node_modules",
+        "site",
+        "build",
+        "dist",
+        "blog",
+        "news",
+        "releases",
+        "release-notes",
+        "changelog",
+        "changelogs",
+    }
+)
 #: File name stems that record history rather than pin a version.
 HISTORY_STEMS = frozenset({"changelog", "changes", "history", "news", "release-notes"})
+#: Markdown and reStructuredText files, whose ``#`` lines are headings.
+PROSE_SUFFIXES = frozenset({".md", ".markdown", ".rst"})
+#: Words allowed between a product name and its version (``--version``, ``release``).
+GAP_WORDS = frozenset({"version", "release", "tag", "chart", "image", "at"})
+#: Words right before a product name that make the version history or a requirement.
+HISTORY_RE = re.compile(
+    r"\b(?:since|added in|deprecated in|removed in|changed in|requires?|required)\s*$",
+    re.IGNORECASE,
+)
+#: Operators that make a version a constraint, not a pin.
+CONSTRAINT_RE = re.compile(r"[<>^~]|!=")
 
 VERSION = r"v?(?P<version>\d+(?:\.\d+){1,2}(?:-[0-9A-Za-z][0-9A-Za-z.-]*)?)"
 VERSION_RE = re.compile(rf"(?<![\w.]){VERSION}")
 KEY_RE = re.compile(
     rf"^\s*-?\s*[\"']?(?:tag|version|appVersion|targetRevision|ref)[\"']?\s*[:=]\s*[\"']?{VERSION}"
 )
+YAML_KEY_RE = re.compile(r"^\s*(?:-\s+)?[\"']?[\w.-]+[\"']?\s*:")
+LIST_ITEM_RE = re.compile(r"^\s*-\s")
 RELEASE_RE = re.compile(rf"^{VERSION}$")
+ORG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]*$")
+NAME_RE = re.compile(r"^[A-Za-z0-9][\w.-]*$")
+REPO_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]*/[\w.-]+$")
+PROCEDURE = Path(__file__).with_name("pinned-docs.md")
 
 
 def name_pattern(names: Sequence[str]) -> re.Pattern[str]:
     """Build the pattern of a product mention.
 
     A name counts only as a whole word: ``example-service`` matches in
-    ``example-org/example-service:0.1.0`` but not in ``example-service-ui`` or
-    ``py-example-service``.
+    ``example-org/example-service:0.1.0`` but not in ``example-service-ui``,
+    ``py-example-service`` or ``example_service_version``.
 
     Args:
         names: Repository, image and chart names of the product.
@@ -56,6 +98,28 @@ def name_pattern(names: Sequence[str]) -> re.Pattern[str]:
     """
     alternatives = "|".join(re.escape(n) for n in sorted(names, key=len, reverse=True))
     return re.compile(rf"(?<![\w.-])(?:{alternatives})(?![\w]|-[A-Za-z])", re.IGNORECASE)
+
+
+def keyed_pattern(names: Sequence[str]) -> re.Pattern[str]:
+    """Build the pattern of a variable or key named after the product that holds its version.
+
+    Matches ``EXAMPLE_SERVICE_VERSION=0.1.0``, ``example-service_tag: "0.1.0"`` and
+    ``example_service_image: registry.example.org/example-service:0.1.0``.
+
+    Args:
+        names: Repository, image and chart names of the product.
+
+    Returns:
+        The compiled pattern, case-insensitive.
+    """
+    alternatives = "|".join(
+        re.escape(n).replace(r"\-", "[-_]") for n in sorted(names, key=len, reverse=True)
+    )
+    return re.compile(
+        rf"(?<![\w.-])(?:{alternatives})[-_](?:version|tag|image)[\"']?\s*[:=]\s*[\"']?"
+        rf"(?:[^\s\"':]+:)?{VERSION}",
+        re.IGNORECASE,
+    )
 
 
 def _identifiers(pre: str) -> list[tuple[int, int | str]]:
@@ -101,60 +165,151 @@ def compare(pinned: str, release: str) -> str:
     return "outdated" if _identifiers(p_pre) < _identifiers(r_pre) else "ahead"
 
 
-def text_files(root: Path) -> Iterator[Path]:
-    """List the text files of a clone that may pin a version.
+def text_files(root: Path) -> Iterator[tuple[str, str]]:
+    """List the text files of a clone that may pin a version, with their text.
 
-    Skips version-control and build directories, symbolic links (they may point outside the
-    clone), history files (changelogs, release notes), large files and binary files.
+    Prunes tooling, build and history directories (``blog``, ``news``, ``releases`` ...) and
+    skips symbolic links (they may point outside the clone), history files (changelogs,
+    release notes), large files and binary files. Each file is read once.
 
     Args:
         root: The clone's directory.
 
     Yields:
-        The files, in sorted order.
+        The path relative to the root (with ``/``) and the text, in sorted order.
     """
-    for path in sorted(root.rglob("*")):
-        rel = path.relative_to(root)
-        if any(part in SKIP_DIRS for part in rel.parts[:-1]) or path.is_symlink():
-            continue
-        if not path.is_file():
-            continue
-        if path.stem.lower() in HISTORY_STEMS or path.stat().st_size > MAX_BYTES:
-            continue
-        data = path.read_bytes()
-        if b"\x00" not in data:
-            yield path
+    for directory, dirs, files in os.walk(root):
+        dirs[:] = sorted(d for d in dirs if d.lower() not in SKIP_DIRS)
+        for name in sorted(files):
+            path = Path(directory, name)
+            if path.is_symlink() or path.stem.lower() in HISTORY_STEMS:
+                continue
+            if path.stat().st_size > MAX_BYTES:
+                continue
+            data = path.read_bytes()
+            if b"\x00" not in data:
+                yield path.relative_to(root).as_posix(), data.decode(errors="replace")
 
 
-def pins(text: str, names: re.Pattern[str]) -> Iterator[tuple[int, str, str]]:
-    """Find the versions pinned for the product in a text.
+def _indent(line: str) -> int:
+    """Measure a line's indentation, counting a list marker as indentation of its content.
 
-    A pin is the first version after a product mention on the same line, or else a
-    ``tag:``, ``version:``, ``appVersion:``, ``targetRevision:`` or ``ref:`` key with a
-    version in the next lines (e.g. Helm values under an image's ``repository:``).
+    Args:
+        line: The line.
+
+    Returns:
+        The column where the line's content starts.
+    """
+    stripped = line.lstrip()
+    marker = re.match(r"-\s+", stripped)
+    return len(line) - len(stripped) + (marker.end() if marker else 0)
+
+
+def _inline(line: str, names: re.Pattern[str]) -> str | None:
+    """Find the version pinned right after a product mention on a line.
+
+    Takes the version nearest after a mention, if only connector words (``--version``,
+    ``release``, ``:``) stand between them; skips constraints (``>=``, ``^``, ``~``) and
+    mentions right after ``since``, ``added in``, ``requires`` and the like.
+
+    Args:
+        line: The line.
+        names: The pattern of a product mention.
+
+    Returns:
+        The version, or None.
+    """
+    for mention in names.finditer(line):
+        if HISTORY_RE.search(line[: mention.start()]):
+            return None
+        version = VERSION_RE.search(line, mention.end())
+        if not version:
+            return None
+        gap = line[mention.end() : version.start()]
+        if CONSTRAINT_RE.search(gap):
+            return None
+        words = {w.lower() for w in re.findall(r"[A-Za-z]{2,}", gap)}
+        if len(gap) <= MAX_GAP and words <= GAP_WORDS:
+            return version["version"]
+    return None
+
+
+def _nearby(
+    lines: Sequence[str], i: int, step: int, names: re.Pattern[str]
+) -> tuple[int, str] | None:
+    """Find a version key next to a product mention, within the same block.
+
+    Walks up to ``WINDOW`` lines in one direction and stops at a blank line, a line indented
+    less than the mention, another product mention, or a list item (looking up, the item's
+    own first line still counts).
+
+    Args:
+        lines: The file's lines.
+        i: Index of the line with the mention.
+        step: 1 to look below, -1 to look above.
+        names: The pattern of a product mention.
+
+    Returns:
+        Index of the line with the version key and the version, or None.
+    """
+    indent = _indent(lines[i])
+    for j in range(i + step, i + step * (WINDOW + 1), step):
+        if not 0 <= j < len(lines):
+            return None
+        line = lines[j]
+        if not line.strip() or _indent(line) < indent or names.search(line):
+            return None
+        item = LIST_ITEM_RE.match(line)
+        if item and step > 0:
+            return None
+        key = KEY_RE.search(line)
+        if key:
+            return j, key["version"]
+        if item:
+            return None
+    return None
+
+
+def pins(
+    text: str, names: re.Pattern[str], keyed: re.Pattern[str], prose: bool = False
+) -> Iterator[tuple[int, str, str]]:
+    """Find the versions pinned for the product in a text, at most one per line.
+
+    A pin is a variable or key named after the product (``NAME_VERSION=``,
+    ``name_tag:``), the nearest version after a product mention on the same line, or a
+    ``tag:``, ``version:``, ``appVersion:``, ``targetRevision:`` or ``ref:`` key in the same
+    block below a mention, or above a mention in a key (Helm values in any order).
 
     Args:
         text: The file's text.
         names: The pattern of a product mention.
+        keyed: The pattern of a key named after the product.
+        prose: Whether ``#`` lines are headings (Markdown), which are skipped.
 
     Yields:
         Line number (1-based) of the version, the version without a leading ``v``, and the
         stripped line.
     """
     lines = text.splitlines()
+    seen: set[int] = set()
     for i, line in enumerate(lines):
-        mention = names.search(line)
-        if not mention:
+        if prose and line.lstrip().startswith("#"):
             continue
-        same = VERSION_RE.search(line, mention.end())
-        if same:
-            yield i + 1, same["version"].rstrip(".-"), line.strip()
-            continue
-        for j in range(i + 1, min(i + 1 + WINDOW, len(lines))):
-            key = KEY_RE.search(lines[j])
-            if key:
-                yield j + 1, key["version"].rstrip(".-"), lines[j].strip()
-                break
+        hit: tuple[int, str] | None = None
+        key = keyed.search(line)
+        if key:
+            hit = i, key["version"]
+        elif names.search(line):
+            version = _inline(line, names)
+            if version:
+                hit = i, version
+            else:
+                hit = _nearby(lines, i, 1, names)
+                if hit is None and YAML_KEY_RE.match(line):
+                    hit = _nearby(lines, i, -1, names)
+        if hit is not None and hit[0] not in seen:
+            seen.add(hit[0])
+            yield hit[0] + 1, hit[1].rstrip(".-"), lines[hit[0]].strip()
 
 
 def _pairs(values: Sequence[str], what: str, parser: argparse.ArgumentParser) -> dict[str, str]:
@@ -177,34 +332,19 @@ def _pairs(values: Sequence[str], what: str, parser: argparse.ArgumentParser) ->
     return pairs
 
 
-def main(argv: Sequence[str] | None = None, out: Callable[[str], None] = print) -> int:
-    """Scan clones for pinned versions of a product and print one line per place.
+def _scan(
+    args: argparse.Namespace, parser: argparse.ArgumentParser, out: Callable[[str], None]
+) -> int:
+    """Run the scan subcommand.
 
     Args:
-        argv: Command-line arguments (default: ``sys.argv[1:]``).
+        args: The parsed arguments.
+        parser: The parser that reports errors.
         out: Function that prints one output line.
 
     Returns:
-        1 if a place is blocking, 0 otherwise (usage errors exit with 2).
+        1 if a place is blocking, 0 otherwise.
     """
-    parser = argparse.ArgumentParser(prog="pinned-docs", description=__doc__.splitlines()[0])
-    parser.add_argument("--release", required=True, help="the release version, e.g. 0.7.0")
-    parser.add_argument(
-        "--name",
-        action="append",
-        required=True,
-        help="a repository, image or chart name of the product (repeatable)",
-    )
-    parser.add_argument(
-        "--tracked",
-        action="append",
-        default=[],
-        metavar="OWNER/REPO=URL",
-        help="a docs issue or PR that covers the repository's outdated places (repeatable)",
-    )
-    parser.add_argument("clones", nargs="+", metavar="OWNER/REPO=DIR", help="a local clone")
-    args = parser.parse_args(sys.argv[1:] if argv is None else argv)
-
     if not RELEASE_RE.match(args.release):
         parser.error(f"--release is not a version: {args.release!r}")
     tracked = _pairs(args.tracked, "--tracked", parser)
@@ -214,25 +354,114 @@ def main(argv: Sequence[str] | None = None, out: Callable[[str], None] = print) 
             parser.error(f"clone of {repo} not found: {directory}")
 
     names = name_pattern(args.name)
+    keyed = keyed_pattern(args.name)
     blocking = False
     for repo, directory in clones.items():
-        root = Path(directory)
         found = False
-        for path in text_files(root):
-            text = path.read_text(errors="replace")
-            for line_no, version, line in pins(text, names):
+        for rel, text in text_files(Path(directory)):
+            prose = Path(rel).suffix.lower() in PROSE_SUFFIXES
+            for line_no, version, line in pins(text, names, keyed, prose):
                 found = True
                 status = compare(version, args.release).upper()
                 note = line
                 if status == "OUTDATED" and repo in tracked:
-                    status, note = "TRACKED", f"tracked by {tracked[repo]}: {line}"
+                    status = "TRACKED"
+                    note = f"tracked by {tracked[repo]} (check that it names the release): {line}"
                 elif status == "OUTDATED":
                     status, blocking = "BLOCKING", True
-                rel = path.relative_to(root).as_posix()
                 out(f"{status}\t{repo}\t{rel}:{line_no}\t{version}\t{note}")
         if not found:
             out(f"NONE\t{repo}\t-\t-\tno pinned version of the product found")
     return 1 if blocking else 0
+
+
+def _repos(
+    args: argparse.Namespace,
+    parser: argparse.ArgumentParser,
+    out: Callable[[str], None],
+    environ: Mapping[str, str],
+) -> int:
+    """Run the repos subcommand.
+
+    Args:
+        args: The parsed arguments.
+        parser: The parser that reports errors.
+        out: Function that prints one output line.
+        environ: The environment.
+
+    Returns:
+        0 if the overlay lists docs repositories, 1 otherwise.
+    """
+    if not ORG_RE.match(args.org):
+        parser.error(f"not an org name: {args.org!r}")
+    if not NAME_RE.match(args.product):
+        parser.error(f"not a product name: {args.product!r}")
+    overlay = environ.get("LLOPING_LLAMA_OVERLAY")
+    if not overlay:
+        out("NOT CHECKED\tLLOPING_LLAMA_OVERLAY is not set, so the docs repositories are unknown")
+        return 1
+    listing = Path(overlay).expanduser() / "orgs" / args.org / "docs-repos.txt"
+    if not listing.is_file():
+        out(f"NOT CHECKED\tno docs-repos.txt for {args.org} in the overlay ({listing})")
+        return 1
+    for raw in listing.read_text().splitlines():
+        repo = raw.split("#", 1)[0].strip()
+        if REPO_RE.match(repo):
+            out(f"REPO\t{repo}")
+    clones = environ.get("AGENT_CLONES") or str(
+        Path(environ.get("HOME", str(Path.home()))) / "Work" / "agent-clones"
+    )
+    scratch = Path(clones).expanduser() / f"{args.product}-pinned-{secrets.token_hex(3)}"
+    out(f"SCRATCH\t{scratch}")
+    return 0
+
+
+def main(
+    argv: Sequence[str] | None = None,
+    out: Callable[[str], None] = print,
+    environ: Mapping[str, str] | None = None,
+) -> int:
+    """Run a subcommand.
+
+    Args:
+        argv: Command-line arguments (default: ``sys.argv[1:]``).
+        out: Function that prints one output line.
+        environ: The environment (default: ``os.environ``).
+
+    Returns:
+        The exit status (usage errors exit with 2).
+    """
+    parser = argparse.ArgumentParser(prog="pinned-docs", description=__doc__.splitlines()[0])
+    sub = parser.add_subparsers(dest="command", required=True)
+    scan = sub.add_parser("scan", help="list the places in local clones that pin a product")
+    scan.add_argument("--release", required=True, help="the release version, e.g. 0.7.0")
+    scan.add_argument(
+        "--name",
+        action="append",
+        required=True,
+        help="a repository, image or chart name of the product (repeatable)",
+    )
+    scan.add_argument(
+        "--tracked",
+        action="append",
+        default=[],
+        metavar="OWNER/REPO=URL",
+        help="a docs issue or PR that covers the repository's outdated places (repeatable)",
+    )
+    scan.add_argument("clones", nargs="+", metavar="OWNER/REPO=DIR", help="a local clone")
+    repos = sub.add_parser("repos", help="list the org's docs repositories and a scratch path")
+    repos.add_argument("org", help="the GitHub organization")
+    repos.add_argument("--for", dest="product", required=True, help="the product's repository")
+    sub.add_parser("procedure", help="print the procedure the reviewers follow")
+    args = parser.parse_args(sys.argv[1:] if argv is None else argv)
+
+    if args.command == "scan":
+        return _scan(args, scan, out)
+    if args.command == "repos":
+        return _repos(args, repos, out, os.environ if environ is None else environ)
+    for line in PROCEDURE.read_text().splitlines():
+        out(line)
+    return 0
 
 
 if __name__ == "__main__":  # pragma: no cover

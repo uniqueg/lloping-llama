@@ -1,11 +1,13 @@
-#!/usr/bin/env bash
-# Find places in local clones of other repositories that pin a product, and
-# check each pinned version against a release (lib/pinned_docs.py; see its
-# docstring and docs/reviewers.md). Reads local files only.
-#
-# Usage: pinned-docs --release <version> --name <name> [--name <name>...]
-#          [--tracked <owner>/<repo>=<url>...] <owner>/<repo>=<clone>...
-set -euo pipefail
+#!/usr/bin/env python3
+"""Entry point of the ``pinned-docs`` command (Python 3.10+, stdlib only)."""
 
-here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-exec python3 "$here/../lib/pinned_docs.py" "$@"
+import os
+import sys
+
+if sys.version_info < (3, 10):  # noqa: UP036 (the guard is for older interpreters)
+    sys.exit("pinned-docs: Python 3.10 or later required")
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "lib"))
+
+from pinned_docs import main  # noqa: E402
+
+sys.exit(main())

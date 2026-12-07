@@ -101,9 +101,9 @@ def run(*argv: str) -> tuple[int, list[str]]:
     return status, lines
 
 
-def scan(clone: Path, *extra: str, release: str = "0.7.0", name: str = "example-service") -> tuple[
-    int, list[list[str]]
-]:
+def scan(
+    clone: Path, *extra: str, release: str = "0.7.0", name: str = "example-service"
+) -> tuple[int, list[list[str]]]:
     """Run the scan subcommand on one clone.
 
     Args:
@@ -242,8 +242,9 @@ def test_pin_forms(tmp_path: Path, text: str, line_no: int, version: str) -> Non
         "a:\n  repository: example-org/tesk\nb:\n  tag: 0.1.0\n",
         "a:\n  repository: example-org/tesk\n\n  tag: 0.1.0\n",
         "b:\n  tag: 0.1.0\na:\n  repository: example-org/tesk\n",
-        "Install tesk:\n  tag: 0.1.0\n",
-        "  tag: 0.1.0\n  mirror: org/tesk\n  repository: org/tesk\n",
+        "  tag: 0.1.0\n  # org/tesk mirror\n  repository: org/tesk\n",
+        "- name: x\n  repository: org/tesk\n",
+        "a:\n  repository: org/tesk\n  b: 1\n  c: 2\n  d: 3\n  tag: 0.1.0\n",
     ],
 )
 def test_window_stops_at_block_ends(tmp_path: Path, text: str) -> None:
@@ -295,7 +296,8 @@ def test_compare(pinned: str, release: str, expected: str) -> None:
         ["scan", "--release", "1.0.0", "--name", "x", "no-equals-sign"],
         ["scan", "--release", "1.0.0", "--name", "x", "--tracked", "o/r", "o/r=."],
         ["scan", "--release", "1.0.0", "--name", "x", "o/r=/nonexistent/path"],
-        ["repos", "../escape"],
+        ["repos", "../escape", "--for", "x"],
+        ["repos", "example-org", "--for", "../x"],
     ],
 )
 def test_usage_errors(argv: list[str]) -> None:
@@ -310,10 +312,10 @@ def test_usage_errors(argv: list[str]) -> None:
 
 
 def test_repos_lists_docs_repositories_and_scratch(tmp_path: Path) -> None:
-    """repos prints the overlay's docs repositories and a fresh scratch path."""
+    """The repos subcommand prints the overlay's docs repositories and a fresh scratch path."""
     overlay = write(
         tmp_path / "overlay",
-        {"orgs/example-org/docs-repos.txt": "# docs\n\nexample-org/docs  # main\nexample-org/ops\n"},
+        {"orgs/example-org/docs-repos.txt": "# docs\n\nexample-org/docs  # main\nexample-org/ops"},
     )
     lines: list[str] = []
     env = {"LLOPING_LLAMA_OVERLAY": str(overlay), "AGENT_CLONES": str(tmp_path / "clones")}
@@ -360,7 +362,7 @@ def test_repos_not_checked(env: dict[str, str], reason: str) -> None:
 
 
 def test_procedure_prints_the_reference() -> None:
-    """procedure prints the shared procedure that the reviewers follow."""
+    """The procedure subcommand prints the shared procedure that the reviewers follow."""
     status, lines = run("procedure")
     assert status == 0
     text = "\n".join(lines)
