@@ -335,6 +335,19 @@ def test_help_needs_no_target(tmp_path: Path, config: Path, command: str) -> Non
     assert run(command, tmp_path, config) is None, command
 
 
+@pytest.mark.parametrize(
+    "command",
+    [
+        pytest.param("gh pr merge 1 --repo upstream-org/tool --body -h", id="body"),
+        pytest.param("gh pr merge 1 --repo upstream-org/tool -- --help", id="after-dashes"),
+        pytest.param("git push origin HEAD:main -o --help", id="push-option"),
+    ],
+)
+def test_help_as_a_value_is_checked(repo: Path, config: Path, command: str) -> None:
+    """A ``-h`` or ``--help`` that is an option's value or after ``--`` runs the command."""
+    assert run(command, repo, config) is not None, command
+
+
 # 5. Pushes to local repositories
 
 

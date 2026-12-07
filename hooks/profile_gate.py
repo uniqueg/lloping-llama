@@ -2666,7 +2666,7 @@ def git_actions(words: Sequence[str], ctx: Context, depth: int) -> list[Action]:
         # git {push,origin} main, git pu?h: the shell may make a push of it
         raise GateError(f"cannot tell which git command {sub!r} runs")
     if sub == "push":
-        return push_action(args, git_opts, ctx)
+        return [] if asks_help(args) else push_action(args, git_opts, ctx)
     if sub == "remote":
         record_remote(args, ctx)
     if sub == "config":
@@ -2773,6 +2773,30 @@ def gh_default_repos(ctx: Context) -> tuple[str, ...]:
     return tuple(dict.fromkeys(repos))
 
 
+def asks_help(args: Sequence[str]) -> bool:
+    """Tell whether a git, gh or glab command only prints its help.
+
+    ``git push --help`` and ``-h``, and cobra's ``--help`` and ``-h`` in gh
+    and glab, print help instead of running the command, wherever they
+    stand before ``--``; not as the value of an option
+    (``--body -h``, see ``HELP_VALUE_OPTIONS``).
+
+    Args:
+        args: The command's arguments.
+
+    Returns:
+        Whether one of them asks for help.
+    """
+    value = False
+    for arg in args:
+        if arg == "--":
+            return False
+        if not value and (arg in ("-h", "--help") or arg.startswith("--help=")):
+            return True
+        value = not value and arg in HELP_VALUE_OPTIONS
+    return False
+
+
 def command_head(words: Sequence[str]) -> tuple[list[str], list[str]]:
     """Split a gh or glab command into its command words and its arguments.
 
@@ -2825,6 +2849,8 @@ def gh_actions(words: Sequence[str], ctx: Context) -> list[Action]:
         GateError: If a gated action's target can't be determined.
     """
     head, rest = command_head(words)
+    if asks_help(rest):
+        return []
     if head == ["pr", "merge"]:
         return gh_pr_merge(rest, ctx)
     if head == ["pr", "edit"]:
@@ -2883,6 +2909,18 @@ GH_PR_EDIT_VALUE_OPTIONS = frozenset(
         "--add-reviewer",
         "--remove-reviewer",
     }
+)
+# Options of the gated commands that take a value: a -h or --help after one
+# is its value, not a request for help (see ``asks_help``)
+HELP_VALUE_OPTIONS = (
+    PUSH_VALUE_OPTIONS
+    | GH_PR_MERGE_VALUE_OPTIONS
+    | GH_PR_EDIT_VALUE_OPTIONS
+    | GH_API_VALUE_OPTIONS
+    | GLAB_MR_MERGE_VALUE_OPTIONS
+    | GLAB_MR_CREATE_VALUE_OPTIONS
+    | GLAB_API_VALUE_OPTIONS
+    | frozenset().union(*GLAB_PUSH_COMMANDS.values())
 )
 
 
@@ -4109,6 +4147,8 @@ def glab_actions(words: Sequence[str], ctx: Context) -> list[Action]:
         GateError: If a gated action's target can't be determined.
     """
     head, rest = command_head(words)
+    if asks_help(rest):
+        return []
     if head in (["mr", "merge"], ["mr", "accept"]):
         options, positionals = split_cobra(rest, GLAB_MR_MERGE_VALUE_OPTIONS)
         check_expanded(options, positionals)
