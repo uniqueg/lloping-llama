@@ -370,3 +370,28 @@ def test_local_remote_names_pass(repo: Path, config: Path) -> None:
     """A remote whose URL is a ``file://`` URL is local too."""
     git(repo, "remote", "add", "backup", "file://localhost/srv/b.git")
     assert run("git push backup HEAD:main", repo, config) is None
+
+
+# 6. Here-document bodies that aren't shell code
+
+
+def test_heredoc_of_another_command_is_data(repo: Path, config: Path) -> None:
+    """A Python body after ``. env.sh;`` on the same line is data, not shell code."""
+    command = "git status; . ./env.sh; python3 - <<'EOF'\nprint({1,2}, 'merge')\nEOF"
+    assert run(command, repo, config) is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        pytest.param("cat <<'EOF' | bash\ngit push origin HEAD:main\nEOF", id="pipe-to-shell"),
+        pytest.param(". /dev/stdin <<'EOF'\ngit push origin HEAD:main\nEOF", id="dot"),
+        pytest.param("true; bash 2>&1 <<'EOF'\ngit push origin HEAD:main\nEOF", id="shell"),
+        pytest.param("<<'EOF' bash\ngit push origin HEAD:main\nEOF", id="leading-redirection"),
+    ],
+)
+def test_heredocs_read_by_a_shell_are_checked(repo: Path, config: Path, command: str) -> None:
+    """A body that a shell, ``source`` or ``.`` reads is checked as commands."""
+    result = run(command, repo, config)
+    assert result is not None, command
+    assert result[0] == "deny", command
