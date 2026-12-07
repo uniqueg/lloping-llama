@@ -315,6 +315,37 @@ def test_api_writes_that_may_reach_a_gated_route_ask(
     assert "isn't expanded" in result[1], command
 
 
+U = pg.UNEXPANDED
+
+
+@pytest.mark.parametrize(
+    ("endpoint", "methods", "expected"),
+    [
+        pytest.param(f"repos/o/r/pulls/{U}/merge", frozenset({"PUT"}), True, id="merge"),
+        pytest.param(f"repos/o/r/pulls/{U}/merge", frozenset({"OPTIONS"}), False, id="no-rule"),
+        pytest.param(f"user/{U}", frozenset({"PUT"}), False, id="outside-repos"),
+        pytest.param("repos/o/r/" + "/".join([U] * 5), None, True, id="many-parts"),
+        pytest.param(f"repos/{U}/issues/{U}/comments", frozenset({"POST"}), False, id="comment"),
+    ],
+)
+def test_may_be_route(endpoint: str, methods: frozenset[str] | None, expected: bool) -> None:
+    """Unexpanded parts are tried as any one path part of a gated route."""
+    assert pg.may_be_route(endpoint, methods, pg.API_RULES) is expected
+
+
+@pytest.mark.parametrize(
+    ("word", "expected"),
+    [
+        pytest.param("repos/$(echo o/r)/pulls", f"repos/{U}/pulls", id="substitution"),
+        pytest.param("a/${X}/`b`/$1/$@", f"a/{U}/{U}/{U}/{U}", id="parameters"),
+        pytest.param("a/$(echo b", f"a/{U}", id="unbalanced"),
+    ],
+)
+def test_mark_unexpanded(word: str, expected: str) -> None:
+    """Each expansion becomes one ``UNEXPANDED`` mark."""
+    assert pg.mark_unexpanded(word) == expected
+
+
 # 4. --help
 
 

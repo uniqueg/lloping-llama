@@ -3069,12 +3069,8 @@ def gh_api(args: Sequence[str], ctx: Context) -> list[Action]:
     methods = option_values(options, "-X", "--method")
     check_shell_expanded(options, positionals, methods)
     fields = option_values(options, "-f", "--raw-field", "-F", "--field")
-    if methods:
-        method = methods[-1].upper()
-    elif fields or "--input" in options:
-        method = "POST"
-    else:
-        method = "GET"
+    # Reads returned above: without -X, fields or --input make it a POST
+    method = methods[-1].upper() if methods else "POST"
     endpoints = gh_endpoints(positionals[0])
     inputs = options.get("--input", [])
     # GitHub.com serves GraphQL at graphql, GitHub Enterprise Server at
@@ -4245,12 +4241,8 @@ def glab_api(args: Sequence[str], ctx: Context) -> list[Action]:
     check_api_expanded(options, positionals, GLAB_TEXT_OPTIONS, "glab", GITLAB_API_RULES)
     fields = option_values(options, "-f", "--raw-field", "-F", "--field")
     methods = option_values(options, "-X", "--method")
-    if methods:
-        method = methods[-1].upper()
-    elif fields or "--form" in options or "--input" in options:
-        method = "POST"
-    else:
-        method = "GET"
+    # Reads returned above: without -X, fields, --form or --input make it a POST
+    method = methods[-1].upper() if methods else "POST"
     endpoint = positionals[0]
     hostnames = options.get("--hostname", [])
     url = re.match(r"^https?://([^/]+)/(.*)$", endpoint, re.IGNORECASE)
