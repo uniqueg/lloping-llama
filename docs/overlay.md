@@ -29,6 +29,7 @@ overlay/
 │   └── collect-machine/          collectors for Linux, macOS and Windows
 ├── orgs/<org>/
 │   ├── conventions.md            branching, labels, CI, releases, docs
+│   ├── docs-repos.txt            optional: repositories whose docs pin the org's releases
 │   └── repo-policy.md            desired state of every repository (align-repo)
 ├── projects/<project>/
 │   ├── state.md                  current state: single source, kept current

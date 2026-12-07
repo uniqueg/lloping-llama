@@ -107,4 +107,5 @@ Then tell the plugin's hooks where the overlay is, in `~/.claude/settings.json`:
 ```
 
 Without it, the Slack send guard blocks every Slack send (drafts still work); see
-[Messages](messages.md).
+[Messages](messages.md). The reviewers read your org's docs repositories from there too (see
+[Reviewers](reviewers.md#docs-elsewhere-that-pin-a-release)).

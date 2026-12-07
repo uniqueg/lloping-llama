@@ -1,0 +1,7 @@
+# Docs repositories of example-org (optional): repositories whose docs may pin
+# this org's products (release, image tag, chart version), e.g. a central docs
+# or deployment repository. One <owner>/<repo> per line; # starts a comment.
+# pre-release-review and the contract reviewer check these first, then any
+# other repository that GitHub's code search finds. Delete this file if the org
+# has none.
+example-org/example-docs

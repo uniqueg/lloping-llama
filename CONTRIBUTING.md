@@ -45,6 +45,8 @@ skills/<name>/SKILL.md    skills, with reference files and scripts in the same f
 hooks/hooks.json          event hooks; scripts next to it, via ${CLAUDE_PLUGIN_ROOT}
 workflows/<name>.js       Workflow tool scripts
 bin/<name>                executables, on the Bash tool's PATH while the plugin is enabled
+lib/                      Python modules behind bin/ executables (standard library only), tested
+                          in tests/
 sweeper/                  Python package behind bin/agent-sweep and bin/agent-ledger, with tests
 policy/                   the repo-policy engine (Python package), its JSON Schema, sample spec and tests
 rules/                    global rules users import (not loaded by the plugin)

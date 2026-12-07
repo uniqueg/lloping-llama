@@ -54,12 +54,55 @@ Ecosystem conventions  e.g. Helm values keys in camelCase, Kubernetes labels, Co
                        CONTRIBUTING.md, AGENTS.md or CLAUDE.md
 Docs coverage          every change of behaviour, configuration, API, CLI, UI, deployment or
                        upgrade path has matching docs in the same branch
+Pinned docs elsewhere  when the diff changes a version, an upgrade path or deployment
+                       settings: places in the org's other repositories that pin the product
+                       and have no docs issue or PR (see below)
 PR-body claims         title and body match the diff: what changed, how it was verified (and
                        on which commit), Closes #<n>, declined review findings, scope
 ```
 
 Give it the PR number (it reads the body with `gh pr view`, read-only) or, before the PR exists,
 the path of the draft PR body. Without either it skips the PR-body checks.
+
+## Docs elsewhere that pin a release
+
+Docs in the same repository are covered by the docs-coverage check. Docs in other repositories,
+for example operator tutorials in a central docs repository that name a release, an image tag or a
+chart version, fall behind silently. Two checks catch them (Claude's proposal):
+
+- The `pre-release-review` workflow has a `pinned-docs` reviewer. Each place that pins the product
+  at a version older than the release is a **high, release-blocking** finding until the repository
+  that holds it has a docs issue or PR.
+- The contract reviewer does the same for PRs that change the product's version, an upgrade path
+  or deployment settings, and reports such places as medium findings.
+
+Both work the same way, with read-only commands only:
+
+1. Repositories: those listed in your overlay's `orgs/<org>/docs-repos.txt` (optional; one
+   `<owner>/<repo>` per line, `#` starts a comment; found via `LLOPING_LLAMA_OVERLAY`), plus every
+   repository of the org that `gh search code "<name>" --owner <org>` finds for the repository,
+   image or chart name. The list keeps the search cheap and covers docs that the code search
+   index misses.
+2. Each is cloned shallowly (`gh repo clone <owner>/<repo> <dir> -- --depth 1`) into a scratch
+   directory, and `gh search issues "<name>" --repo <owner>/<repo> --include-prs` looks for a docs
+   issue or PR.
+3. `pinned-docs` (in `bin/`) scans the clones and prints one line per pinned place:
+
+    ```text
+    BLOCKING  example-org/docs  deploy/example-service.md:5  0.6.1  helm install ... --version 0.6.1
+    TRACKED   example-org/docs  deploy/values.yaml:3         0.6.1  tracked by <url>: tag: "0.6.1"
+    CURRENT   example-org/docs  quickstart.md:12             0.7.0  docker pull ...:v0.7.0
+    ```
+
+    A pin is the first version after a mention of a product name on the same line, or a `tag:`,
+    `version:`, `appVersion:`, `targetRevision:` or `ref:` key with a version in the three lines
+    below a mention (Helm values). Versions compare by SemVer precedence; a shorter pin covers
+    its prefix (`0.7` is current for `0.7.3`). Changelogs and release notes, binary, large and
+    linked files are skipped. The exit status is 1 if a place is blocking. The reviewer checks
+    each `BLOCKING` line in its file before it reports it.
+
+Added in 0.8.0: the `pinned-docs` reviewer of `pre-release-review`, the contract reviewer's check
+and `bin/pinned-docs`.
 
 ## How to combine them
 

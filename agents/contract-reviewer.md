@@ -49,6 +49,24 @@ only).
   reference, upgrade notes, README, changelog, examples, screenshots
   where the repository has them. Docs that now contradict the code are at
   least medium.
+- **Docs elsewhere that pin the product:** only when the diff changes
+  the product's version (manifest, image tag, chart `version` or
+  `appVersion`), an upgrade path or deployment settings. Read-only, one
+  `gh` call per command, clones in `<repo>-pinned-scratch` next to the
+  checkout (remove it afterwards). Repositories: the `<owner>/<repo>`
+  lines of `$LLOPING_LLAMA_OVERLAY/orgs/<org>/docs-repos.txt` (if it
+  exists), plus those that
+  `gh search code "<name>" --owner <org> --json repository,path` finds
+  for the repository, image and chart names. Clone each with
+  `gh repo clone <owner>/<repo> <dir> -- --depth 1 --quiet`, look for a
+  docs issue or PR there with
+  `gh search issues "<name>" --repo <owner>/<repo> --include-prs --json url,state,title`,
+  then run
+  `pinned-docs --release <new or current version> --name <name> [--tracked <owner>/<repo>=<url>] <owner>/<repo>=<dir> ...`.
+  Each confirmed `BLOCKING` place is a medium finding (location
+  `<owner>/<repo>:<path>:<line>`); for upgrade-path or settings changes,
+  so is each `CURRENT` place in a docs repository that shows the changed
+  settings and has no docs issue or PR.
 - **PR-body claims vs diff:** every claim in the PR title and body (what
   changed, what was verified and how, which issue it closes, what is out
   of scope) matches the diff and the commits. Flag claims without

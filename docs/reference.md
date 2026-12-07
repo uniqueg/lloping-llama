@@ -70,6 +70,12 @@ agent-sweep         Linux,     autonomous cleanup of the agent clone root: build
 agent-ledger        POSIX,     records which agent owns which clone and resources
                     python3
                     >= 3.12
+pinned-docs         python3    pinned-docs --release <version> --name <name>... [--tracked
+                    >= 3.10    <owner>/<repo>=<url>] <owner>/<repo>=<clone>...: lists the
+                               places in local clones that pin a product, as BLOCKING,
+                               TRACKED, CURRENT or AHEAD with path:line (exit 1 if blocking);
+                               used by pre-release-review and the contract reviewer, see
+                               Reviewers; module in lib/pinned_docs.py
 claude-notify       bash, jq,  claude-notify "<message>": push notification via ntfy; the URL
                     curl       (and an optional token) come from ~/.config/claude-notify/config
                                (NTFY_URL=..., NTFY_TOKEN=...; override: CLAUDE_NOTIFY_CONFIG),
@@ -87,6 +93,8 @@ dependencies (PyYAML, jsonschema): install it with `pip install ./policy`. See
 Files in `bin/` are on the Bash tool's PATH while the plugin is enabled. Plugins can't set the
 status line; see [Getting started](getting-started.md#add-the-status-line). The activity time uses
 GNU `find -printf` and is left out where that is missing (e.g. macOS).
+
+`pinned-docs` was added in 0.8.0; see [Reviewers](reviewers.md#docs-elsewhere-that-pin-a-release).
 
 ## Output styles
 
@@ -248,8 +256,11 @@ pre-release-review  /lloping-llama:pre-release-review     {repo, since?, context
 
 `pre-release-review` reviews a release candidate before the tag: a scout maps the repository (or
 the changes since `since`), four reviewers check security, function, best practice and how the
-parts work together, an adversarial verifier tries to refute each high and medium finding, and a
-last agent writes a ranked Markdown report with a release recommendation. `repo` is the absolute
+parts work together, a fifth looks for docs in the org's other repositories that pin the product at
+an older version (release-blocking until a docs issue or PR exists; see
+[Reviewers](reviewers.md#docs-elsewhere-that-pin-a-release)), an adversarial verifier tries to
+refute each high and medium finding, and a last agent writes a ranked Markdown report with a
+release recommendation (the pinned-docs reviewer was added in 0.8.0). `repo` is the absolute
 path of a clean checkout of the candidate; `context` is free text such as the version and the API
 standard it implements. The agents don't change the repository and post nothing; the functional
 reviewer runs the checks and the app locally. Scratch data goes into `<repo>-review-scratch` next to

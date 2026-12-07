@@ -1,10 +1,10 @@
 export const meta = {
   name: 'pre-release-review',
-  description: 'Pre-release review of a repo (security, functional, best practice, integration), with adversarial verification',
+  description: 'Pre-release review of a repo (security, functional, best practice, integration, docs elsewhere that pin it), with adversarial verification',
   whenToUse: 'Before releasing a backend service or library (e.g., a service that implements a published API standard): checks that the parts work together, not just each PR. args: {repo, since?, context?}',
   phases: [
     { title: 'Scout', detail: 'map the repo or the changes since a ref' },
-    { title: 'Review', detail: 'one reviewer per dimension' },
+    { title: 'Review', detail: 'one reviewer per dimension, and docs elsewhere that pin the product' },
     { title: 'Verify', detail: 'adversarial check of high and medium findings' },
     { title: 'Report', detail: 'ranked report' },
   ],
@@ -123,6 +123,10 @@ const DIMENSIONS = [
   {
     key: 'integration',
     prompt: `Integration review ("the sum of the parts"). Individual changes were reviewed one by one; look for problems that only appear when they are combined: features interacting badly (e.g., access control with uniqueness checks, rollbacks with concurrent requests), configuration layers overriding each other unexpectedly (defaults, overlays, Helm values, environment), migrations and startup tasks in combination, behavior differences between local, Compose and Kubernetes deployments, and clients (UIs, scripts, other services) that the combined changes break.`,
+  },
+  {
+    key: 'pinned-docs',
+    prompt: `Pinned-docs review: places in the org's OTHER repositories (docs first) that pin this product (repository, image or chart name) and would be outdated after the release. Run only read-only commands, one \`gh\` call per command. (1) Release version: from the context, else from the repository's manifests; product names: the repository name and its image and chart names (see the map); org: the owner in \`git -C ${repo} remote get-url origin\`. (2) Repositories: the \`<owner>/<repo>\` lines of \`$LLOPING_LLAMA_OVERLAY/orgs/<org>/docs-repos.txt\` if that file exists, plus every other repository of the org that \`gh search code "<name>" --owner <org> --json repository,path\` finds for a product name. (3) Clone each into your scratch subdirectory: \`gh repo clone <owner>/<repo> <dir> -- --depth 1 --quiet\`. (4) Per repository, look for a docs issue or PR that updates the product: \`gh search issues "<name>" --repo <owner>/<repo> --include-prs --json url,state,title\` (an open one, or a PR merged for this release). (5) Run \`pinned-docs --release <version> --name <name> [--name ...] [--tracked <owner>/<repo>=<url> ...] <owner>/<repo>=<dir> ...\` (a command of this plugin). Check each BLOCKING line in its file (drop versions of something else on the same line) and report it as a high finding: release-blocking until a docs issue or PR exists; location \`<owner>/<repo>:<path>:<line>\` with the pinned version; fix: a docs issue or PR in that repository. List TRACKED places, and searches or clones that failed, under not_checked.`,
   },
 ]
 
