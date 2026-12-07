@@ -1,5 +1,5 @@
 {
-  "description": "Block Slack sends that the people file doesn't allow (lloping-llama message-drafts); exit_plan_guard: holds ExitPlanMode once per turn while the user's last message asks a question or offers material; profile-gate: applies the repository profiles of the overlay's profiles.yaml to gh and git commands (opt-in via LLOPING_LLAMA_PROFILES); pre-push-checks: semgrep and ast-grep before git push; deny-env-files: no file tools on .env files; claude-notify: a push notification on permission prompts (opt-in via its config file)",
+  "description": "Block Slack sends that the people file doesn't allow (lloping-llama message-drafts); exit_plan_guard: holds ExitPlanMode once per turn while the user's last message asks a question or offers material; profile-gate: applies the repository profiles of the overlay's profiles.yaml to gh and git commands (opt-in via LLOPING_LLAMA_PROFILES); pre-push-checks: semgrep and ast-grep before git push; deny-env-files: no file tools on .env files; claude-notify: a push notification on permission prompts (opt-in via its config file); precompact-instructions: standing instructions for the compaction summary on /compact and auto-compaction",
   "hooks": {
     "PreToolUse": [
       {
@@ -48,6 +48,18 @@
           {
             "type": "command",
             "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/deny-env-files.sh\"",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PreCompact": [
+      {
+        "matcher": "manual|auto",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/precompact_instructions.py\"",
             "timeout": 10
           }
         ]

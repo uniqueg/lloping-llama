@@ -117,6 +117,29 @@ def test_bad_input_still_prints(payload: str) -> None:
     assert out == hook.INSTRUCTIONS.read_text(encoding="utf-8").strip() + "\n"
 
 
+class _BrokenStdin(io.StringIO):
+    """A stdin that fails to read, like undecodable bytes."""
+
+    def read(self, size: int | None = -1) -> str:
+        """Fail.
+
+        Args:
+            size: Ignored.
+
+        Raises:
+            UnicodeDecodeError: Always.
+        """
+        raise UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte")
+
+
+def test_unreadable_stdin_still_prints() -> None:
+    """Undecodable input still yields the standing instructions."""
+    stdout, stderr = io.StringIO(), io.StringIO()
+    status = hook.main(_BrokenStdin(), stdout, stderr)
+    assert status == 0
+    assert stdout.getvalue() == hook.INSTRUCTIONS.read_text(encoding="utf-8").strip() + "\n"
+
+
 def test_missing_file_fails_open(tmp_path: Path) -> None:
     """A missing instructions file prints nothing and exits 0.
 
