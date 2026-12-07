@@ -30,15 +30,15 @@ test = [
 [tool.setuptools]
 packages = []
 
-# Skill scripts: add each skill's scripts/ folder to pytest's pythonpath and mypy_path
+# Skill scripts and lib/ (modules behind bin/ commands): add each skill's scripts/ folder to pytest's pythonpath and mypy_path
 # (module names must be unique across skills) and its modules to known-first-party
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["hooks", "skills/implement-issue/scripts"]
+pythonpath = ["hooks", "lib", "skills/implement-issue/scripts"]
 addopts = "--cov --cov-branch --cov-report=term-missing --cov-fail-under=100"
 
 [tool.coverage.run]
-source = ["hooks", "skills"]
+source = ["hooks", "lib", "skills"]
 
 [tool.ruff]
 line-length = 100
@@ -57,9 +57,15 @@ convention = "google"
 "tests/**" = ["S101", "S603", "S607"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["codeowners", "exit_plan_guard", "profile_gate", "slack_send_guard"]
+known-first-party = [
+  "codeowners",
+  "exit_plan_guard",
+  "pinned_docs",
+  "profile_gate",
+  "slack_send_guard",
+]
 
 [tool.mypy]
 strict = true
-files = ["hooks", "skills", "tests"]
-mypy_path = "hooks:skills/implement-issue/scripts"
+files = ["hooks", "lib", "skills", "tests"]
+mypy_path = "hooks:lib:skills/implement-issue/scripts"
