@@ -1,27 +1,24 @@
 # Summary instructions (lloping-llama PreCompact hook)
 
 This summary replaces the conversation: the session continues the same work from it alone. Keep
-what the next turns need to act correctly, and drop what they can look up again.
+everything the default summary keeps; in addition to it, keep the state below, with exact values
+(ids, numbers, branch names, commit SHAs, links, paths), each under its own heading:
 
-Keep, with exact values (ids, numbers, branch names, commit SHAs, links, paths):
-
-- The user's latest instructions and limits, in their own words where they are short: the task,
-  scope, priorities, things the user said not to do, agent or concurrency limits, and suspend,
-  pause or freeze notices. A later instruction replaces an earlier one; keep only the one in force.
-- Running and stopped background agents: their ids or names, tasks, clones or branches, and what
-  each is waiting for, so they can be resumed or stopped instead of started again.
-- Open pull requests and branches: repository, number, head commit, draft or ready, CI state,
-  review round and open review threads, and the merge gate (what or whom the merge waits for).
-- Pending decisions and open questions for the user, and the answers the user already gave, so
-  nothing is asked twice.
-- Commitments made to the user in this session (what was promised, by when) and work handed over
+- **Instructions in force**: the user's requests, instructions and limits, verbatim where they
+  are short: task, scope, priorities, things not to do, agent or concurrency limits, suspend,
+  pause or freeze notices. Drop an instruction only when a later one replaces it.
+- **Work in progress**: uncommitted or unpushed changes with their paths, the error or test
+  being worked on, and the last step taken.
+- **Agents**: running and stopped background agents with their ids or names, tasks, clones or
+  branches, and what each waits for, so they can be resumed or stopped instead of started again.
+- **Pull requests and branches**: repository, number, head commit, draft or ready, CI state,
+  review round, open review threads, and the merge gate (what or whom the merge waits for).
+- **Decisions and questions**: pending decisions and open questions for the user, the answers
+  already given (so nothing is asked twice), commitments made to the user, and work handed over
   to other people.
-- The next step of every open line of work, and what blocks it.
+- **Next steps**: the next step of every open line of work, and what blocks it.
 
-Drop: tool output, file contents and diffs (they can be read again), search results, finished
-threads whose outcome is recorded elsewhere (merged pull requests, closed issues, saved files:
-keep one line with the link), and the reasoning that led to settled decisions (keep the decision).
-
-Write the summary as short lists under these headings: Instructions in force, Agents, Pull
-requests and branches, Decisions and questions, Next steps. Leave out a heading that has nothing
-under it.
+Leave out a heading that has nothing under it. Shorten what can be looked up again: tool output,
+file contents and diffs, search results, and finished threads (merged pull requests, closed
+issues, saved files) become one line with the link; settled decisions keep the decision, not the
+reasoning that led to it.

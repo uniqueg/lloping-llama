@@ -59,7 +59,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/precompact_instructions.py\"",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/precompact_instructions.py\" || true",
             "timeout": 10
           }
         ]
