@@ -76,9 +76,14 @@ strings, substitutions and refspecs), bash's `$"..."` read as a double-quoted st
 `\a`, `\b`, `\e`, `\E`, `\f`, `\n`, `\r`, `\t`, `\v`, `\\`, `\'`, `\"`, `\?`, `\x` with one or two
 hex digits and octal `\N` to `\NNN` (not NUL, at most `\377`); any other escape (an unknown letter
 such as `\m`, `\x` without a digit, `\x{6d}`, `\c`, `\u`, `\U`, `\N{...}`) or a NUL makes the
-command unreadable where it may push, so it asks. A command word with a glob character or a `${` the
-gate doesn't read (`/usr/bin/gi[t] push`, `${:-git} push`) asks where the line names `push`,
-`merge`, `api` or `mr`. A `gh api` or `glab api` call with a word the gate can't expand (an unknown
+command unreadable where it may push, so it asks. Outside `$'...'`, a backslash only quotes the next
+character (`\t` is `t`). A command word with a brace expansion (`{git,push} origin main`) asks. One
+with a glob character or a `${` the gate doesn't read (`/usr/bin/gi[t] push`, `${:-git} push`) asks
+where an argument may be a gated verb: `push`, `merge`, `api`, `mr`, `edit` after `pr`, a glob that
+matches one (`m?rge`), a brace expansion or a `${...}` that names one; a word that only holds one
+doesn't count (`"${VENV}/bin/python" -m pytest tests/api` passes). A brace expansion or glob in a
+`git`, `gh` or `glab` word up to the subcommand asks (`git {push,origin} main`, `git pu?h`, `gh
+{pr,merge} 1`). A `gh api` or `glab api` call with a word the gate can't expand (an unknown
 variable, a command substitution) asks, reads included, because the word may turn into a flag,
 method or endpoint; values of fields (`-f`, `-F`), headers, `--jq`, `--template` and `--input` don't
 count (for `glab`, see [GitLab](#gitlab)), except the fields and bodies that name a branch in the
@@ -266,9 +271,12 @@ merge 5 # --repo org/other` merges in the current repository), and what stands i
 run, so its `cd`, `;`, `&&`, parentheses and block words (`fi`, `}`) change neither the directory
 nor the blocks and chains around it (`cd ~/a # ; cd ~/b`). The gate still checks gated commands in a
 comment, and a `cd` or an unbalanced parenthesis in it makes the directory unknown, so that a
-misread comment can only make the gate ask more. A `#` word right after a `)` (`(x)#y`, a comment in
-bash and a word in fish) is skipped as a command of its own, as before. The `)` that ends a `case`
-pattern (`case x in x) ...`) doesn't close a subshell.
+misread comment can only make the gate ask more. Right after a `)` that closes a subshell or
+`((...))`, a `#` starts a comment, as in bash and zsh (`(:)#x`); after `$(...)`, `$((...))`,
+`<(...)`, `>(...)`, zsh's `=(...)` or a zsh glob group (`a(b)`) the word goes on (`$(date)#x`).
+After a zsh array (`x=(a)#`, a word in bash) or a `)` without its `(` (a `case` pattern, also in a
+substitution), the gate can't tell, so the line is unreadable and asks where it may push. The `)`
+that ends a `case` pattern (`case x in x) ...`) doesn't close a subshell.
 
 A leading `~` expands where the shell expands it: in the separate value of `-C`, `--git-dir` and
 `--work-tree` (`git -C ~/clone push`), in `cd`, at the start of an assignment value
@@ -426,14 +434,14 @@ A `git push` that may overwrite remote history is denied in every profile, `owne
 `--force`, `-f` (also in a cluster such as `-fu`), `--force-with-lease`, `--force-if-includes`,
 `--mirror` (also abbreviated, e.g. `--forc`), refspecs that start with `+`, and settings with the
 same effect (`remote.<name>.push=+...`, `remote.<name>.mirror`; given with `-c` or stored in the
-repository's config), also through `git -C <dir>` and git aliases. The deny names the rule
-("never force-push"). Push options (`-o <option>`) never count as force. A push argument the gate
-can't expand (a variable it doesn't know, a command substitution, a brace expansion) may turn
-into a force push, so such a push asks. An ANSI-C string is decoded first, so `$'+x'` is a force
-push and denied; one with an escape the gate doesn't read asks. Pushes to local paths are not gated. Deleting a branch
-(`git push origin :x`, `--delete`) isn't a force push; deleting a protected branch is denied (see
-[Protected branches](#protected-branches)). This backs up the force-push deny rules of your
-settings, which match only the command forms they spell out.
+repository's config), also through `git -C <dir>` and git aliases. The deny names the rule ("never
+force-push"). Push options (`-o <option>`) never count as force. A push argument the gate can't
+expand (a variable it doesn't know, a command substitution, a brace expansion, a glob character) may
+turn into a force push, so such a push asks. An ANSI-C string is decoded first, so `$'+x'` is a
+force push and denied; one with an escape the gate doesn't read asks. Pushes to local paths are not
+gated. Deleting a branch (`git push origin :x`, `--delete`) isn't a force push; deleting a protected
+branch is denied (see [Protected branches](#protected-branches)). This backs up the force-push deny
+rules of your settings, which match only the command forms they spell out.
 
 ## Protected branches
 
@@ -583,12 +591,15 @@ were read as variables, line continuations split a word (`gi\` and a newline, th
 appends, array elements, `printf -v`, `print -v`, `mapfile`, `readarray` and `getopts` didn't make a
 variable unknown, assignments in a `bash -c` string counted for the commands after it, `source` and
 `.` changed neither the directory, the variables nor git's environment, and a harmless `DEBUG`,
-`ERR` or `RETURN` trap could redirect into a file. Quotes and a trailing backslash in a comment
-could swallow the next lines, and a substitution's quoted parts were blanked (`cat <(git push origin
-HEAD:'main')` passed). An ANSI-C string in a push argument asked; it is decoded now (`$'+x'` is a
-force push), and an escape that bash and zsh read differently asks. zsh's `noglob`, `nocorrect` and
-`-`, and a `.exe` suffix on a wrapper (`env.exe`), are read as wrappers, and a command word with a
-glob or `${` asks where the line may push. All of these are read as above.
+`ERR` or `RETURN` trap could redirect into a file or hold a comment (neither counts as harmless
+now). Quotes and a trailing backslash in a comment could swallow the next lines, and a
+substitution's quoted parts were blanked (`cat <(git push origin HEAD:'main')` passed). An ANSI-C
+string in a push argument asked; it is decoded now (`$'+x'` is a force push), and an escape that
+bash and zsh read differently asks. zsh's `noglob`, `nocorrect` and `-`, and a `.exe` suffix on a
+wrapper (`env.exe`), are read as wrappers, a command word with a brace expansion asks, and one with
+a glob character or a `${` the gate doesn't read asks where an argument may be a gated verb. A brace
+expansion or glob up to a `git`, `gh` or `glab` subcommand, and a glob in a push argument, ask. A
+`#` right after the `)` of a subshell or `((...))` starts a comment. All of these are read as above.
 
 ### API writes
 
@@ -690,17 +701,18 @@ agents write: chains (`&&`, `||`, `;`, `|`, newlines), subshells, command and pr
 function bodies, coprocesses, `trap` strings, `VAR=value` prefixes, wrappers such as `env`, `sudo`,
 `timeout` and `command`, `bash -c`, `eval`, `source` (as unknown), quotes and escapes in names,
 redirections and git aliases. It does not see through scripts in files, functions defined elsewhere
-(a call of `f` alone), `xargs` input or gh and glab aliases (`gh alias set`, `glab alias set`), and
+(a call of `f` alone), `xargs` input or gh and glab aliases (`gh alias set`, `glab alias set`),
 command names from command substitutions or unknown plain variables (`$(echo git) push`, `$CMD
-push`); variables assigned in a `{ ...; }` group count as set. A `trap` set in an `eval` string is
-checked again where that string ends, not where the line ends. A function body is read where it is
-defined, with the variables unknown and the directory as unknown after a `cd` in it; where the
-function is called isn't followed, but what it assigns stays unknown for the rest of the line. After
-a fish `function f` header or a body that isn't a `{ }` group (`f() ( ... )`), the rest of the line
-counts as the body. Words that hold the replace string of `xargs -I`, `-i` or `--replace` count as
-unexpanded, because xargs fills its input in there (`echo main | xargs -I@ gh api
-.../git/refs/heads/@` asks). A quoted argument made only of operator characters (e.g. `-o ";"`)
-splits the command there.
+push`), and shell aliases defined earlier in the line (`alias g=git; g push`, see
+[#98](https://github.com/uniqueg/lloping-llama/issues/98)); variables assigned in a `{ ...; }` group
+count as set. A `trap` set in an `eval` string is checked again where that string ends, not where
+the line ends. A function body is read where it is defined, with the variables unknown and the
+directory as unknown after a `cd` in it; where the function is called isn't followed, but what it
+assigns stays unknown for the rest of the line. After a fish `function f` header or a body that
+isn't a `{ }` group (`f() ( ... )`), the rest of the line counts as the body. Words that hold the
+replace string of `xargs -I`, `-i` or `--replace` count as unexpanded, because xargs fills its input
+in there (`echo main | xargs -I@ gh api .../git/refs/heads/@` asks). A quoted argument made only of
+operator characters (e.g. `-o ";"`) splits the command there.
 
 The gate reads files, the current branch and git settings when the hook runs, before any command of
 the line; `git push` and `gh api` branch writes ask where another command may change them first
