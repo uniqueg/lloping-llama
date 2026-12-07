@@ -53,22 +53,36 @@ def run(payload: str, path: Path = hook.INSTRUCTIONS) -> tuple[int, str, str]:
     return status, stdout.getvalue(), stderr.getvalue()
 
 
+#: The headings the summary adds, one for each kind of state the instructions keep.
+HEADINGS = (
+    "Instructions in force",
+    "Work in progress",
+    "Agents",
+    "Pull requests and branches",
+    "Decisions and questions",
+    "Next steps",
+)
+
+
 def test_instructions_file() -> None:
-    """The shipped text covers what the issue asks for and fits the cap with room to spare."""
+    """The shipped text names its headings and fits the cap with room to spare."""
     text = hook.INSTRUCTIONS.read_text(encoding="utf-8")
-    assert text.strip()
+    assert text.startswith("# Summary instructions")
     assert len(text) + len(hook.CUSTOM_NOTE) + 2 < hook.LIMIT
-    lowered = text.lower()
+    for heading in HEADINGS:
+        assert f"**{heading}**" in text
+
+
+def test_instructions_add_to_default() -> None:
+    """The text adds to Claude Code's default summary instead of replacing it."""
+    text = " ".join(hook.INSTRUCTIONS.read_text(encoding="utf-8").split()).lower()
     for needle in (
-        "latest instructions",
-        "agent",
-        "pull request",
-        "merge gate",
-        "decision",
-        "next step",
-        "tool output",
+        "in addition to",
+        "verbatim",
+        "uncommitted",
+        "only when a later one replaces it",
     ):
-        assert needle in lowered
+        assert needle in text
 
 
 @pytest.mark.parametrize("trigger", ["manual", "auto"])
@@ -180,12 +194,17 @@ def test_long_text_is_cut(tmp_path: Path) -> None:
 def test_output_is_not_json() -> None:
     """Stdout is plain text: a JSON object would be read as a hook decision."""
     _, out, _ = run(json.dumps(event("manual", "x")))
-    with pytest.raises(ValueError, match=r".*"):
+    assert out.startswith("# Summary instructions")
+    with pytest.raises(json.JSONDecodeError):
         json.loads(out)
 
 
 def test_registered_for_both_triggers() -> None:
-    """``hooks.json`` runs the hook on manual and automatic compaction, never blocking."""
+    """``hooks.json`` runs the hook on manual and automatic compaction, never blocking.
+
+    A missing script makes ``python3`` exit 2, which would block compaction: the command
+    must turn every failure into exit 0.
+    """
     config = json.loads(HOOKS_JSON.read_text(encoding="utf-8"))
     entries = config["hooks"]["PreCompact"]
     assert len(entries) == 1
@@ -193,7 +212,7 @@ def test_registered_for_both_triggers() -> None:
     (command,) = entries[0]["hooks"]
     assert command["type"] == "command"
     assert "hooks/precompact_instructions.py" in command["command"]
-    assert "exit 2" not in command["command"]
+    assert command["command"].endswith(" || true")
     assert command["timeout"] <= 10
 
 
