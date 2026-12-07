@@ -1103,7 +1103,9 @@ def join_continuations(command: str) -> str:
 
     A line continuation (backslash and newline) joins the words around it
     (``gi\<newline>t`` is ``git``), outside single quotes, ANSI-C strings
-    (``$'...'``) and comments, where it is text or ends with the line.
+    (``$'...'``) and comments, where it is text or ends with the line. A
+    ``$(...)`` or backquoted substitution in double quotes has quotes of
+    its own (see ``_Nesting``).
 
     One of the scanners that track quotes and comments, with
     ``split_heredocs`` and ``decode_quotes``: a change to how one reads
@@ -1124,6 +1126,7 @@ def join_continuations(command: str) -> str:
     comment = backquoted = False
     braces = 0  # open ${...}
     parens = _Parens()
+    nest = _Nesting()
     i, n = 0, len(command)
     while i < n:
         c = command[i]
@@ -1139,7 +1142,10 @@ def join_continuations(command: str) -> str:
         elif c == "\\":
             step = 2
         elif quote:
-            quote = "" if c == '"' else quote
+            if nest.enters(command, i, parens):
+                quote, backquoted = "", c == "`"
+            else:
+                quote = "" if c == '"' else quote
         elif command.startswith("$'", i) or c in "'\"":
             quote = command[i : i + 2] if c == "$" else c
             step = len(quote)
@@ -1149,10 +1155,12 @@ def join_continuations(command: str) -> str:
             braces -= 1
         elif c == "`":
             backquoted = not backquoted
+            quote = nest.leaves_backquotes(backquoted)
         elif c == "(" and not braces:
             parens.opening(out)
         elif c == ")" and not braces:
             parens.closing(out)
+            quote = nest.leaves(parens)
         elif c == "#" and not braces and not backquoted:
             comment = parens.comment_at(out)
         out.append(command[i : i + step])
@@ -4106,7 +4114,9 @@ def split_heredocs(command: str) -> tuple[str, str, list[Heredoc]]:
 
     A comment starts with a ``#`` at the start of a word, outside quotes,
     ``${...}`` and backquotes, and runs to the end of the line; after a
-    ``)``, that depends on its ``(`` (see ``_Parens``).
+    ``)``, that depends on its ``(`` (see ``_Parens``). A ``$(...)`` or
+    backquoted substitution in double quotes has quotes of its own (see
+    ``_Nesting``).
 
     One of the scanners that track quotes and comments, with
     ``join_continuations`` and ``decode_quotes``: a change to how one reads
@@ -4133,6 +4143,7 @@ def split_heredocs(command: str) -> tuple[str, str, list[Heredoc]]:
     braces = 0  # open ${...} outside quotes
     backquoted = False  # in `...` outside quotes
     parens = _Parens()
+    nest = _Nesting()
     line = 0
     i, n = 0, len(command)
 
@@ -4152,8 +4163,15 @@ def split_heredocs(command: str) -> tuple[str, str, list[Heredoc]]:
             i += 1
             continue
         if c == "\\" and i + 1 < n:
-            keep(command[i : i + 2])
+            # An escaped backquote or $ starts no substitution: masked
+            escaped = command[i : i + 2]
+            keep(escaped, "  " if escaped[1] in SUBSTITUTION_CHARS else None)
             i += 2
+            continue
+        if quote and nest.enters(command, i, parens):
+            quote, backquoted = "", c == "`"
+            keep(c)
+            i += 1
             continue
         if c == '"':
             quote = "" if quote else '"'
@@ -4183,6 +4201,11 @@ def split_heredocs(command: str) -> tuple[str, str, list[Heredoc]]:
             braces -= 1
         if c == "`":
             backquoted = not backquoted
+            if nest.leaves_backquotes(backquoted):
+                quote = '"'
+                keep(c)
+                i += 1
+                continue
         # Not a comment: a # in ${...} (${x:- #}) or in backquotes (where a
         # comment would end at the closing backquote)
         try:
@@ -4221,6 +4244,7 @@ def split_heredocs(command: str) -> tuple[str, str, list[Heredoc]]:
             parens.opening(out)
         elif c == ")" and not braces:
             parens.closing(out)
+            quote = nest.leaves(parens)
         keep(c)
         i += 1
         if c == "\n":
@@ -4257,6 +4281,77 @@ def _starts_word(pieces: Sequence[str]) -> bool:
             return False
         return piece[-1:] in WORD_BREAKS
     return True
+
+
+class _Nesting:
+    """Substitutions in double quotes, whose text has quotes and comments of its own.
+
+    In ``"$(cmd 'a"b')"`` and ``"`cmd 'a"b'`"``, the shell reads the
+    substitution's command as a line of its own: its single quotes count,
+    and its double quotes don't close the outer ones. A scanner that meets
+    ``$(`` (not ``$((``) or a backquote in double quotes leaves the quotes
+    (``enters``) and returns to them where the substitution ends
+    (``leaves``, ``leaves_backquotes``). Used by ``join_continuations`` and
+    ``split_heredocs``.
+
+    Attributes:
+        stack: For each substitution entered from double quotes, the number
+            of open parentheses (see ``_Parens``) before its ``(``, or -1
+            for backquotes.
+    """
+
+    def __init__(self) -> None:
+        """Start outside substitutions."""
+        self.stack: list[int] = []
+
+    def enters(self, command: str, i: int, parens: _Parens) -> bool:
+        """Tell whether a substitution in double quotes starts at ``command[i]``.
+
+        Args:
+            command: The command line.
+            i: The index, in double quotes.
+            parens: The scanner's parentheses.
+
+        Returns:
+            Whether ``$(`` or a backquote starts there; if so, it is entered.
+        """
+        if command.startswith("$(", i) and not command.startswith("$((", i):
+            self.stack.append(len(parens.open))
+            return True
+        if command[i] == "`":
+            self.stack.append(-1)
+            return True
+        return False
+
+    def leaves(self, parens: _Parens) -> str:
+        """Tell the quote after a ``)`` that the scanner just closed.
+
+        Args:
+            parens: The scanner's parentheses, after the ``)``.
+
+        Returns:
+            ``'"'`` if the ``)`` ends a substitution entered from double
+            quotes, which is left; otherwise an empty string.
+        """
+        if self.stack and self.stack[-1] == len(parens.open):
+            self.stack.pop()
+            return '"'
+        return ""
+
+    def leaves_backquotes(self, backquoted: bool) -> str:
+        """Tell the quote after a backquote outside quotes.
+
+        Args:
+            backquoted: Whether the backquote opened backquotes.
+
+        Returns:
+            ``'"'`` if it closes backquotes entered from double quotes,
+            which are left; otherwise an empty string.
+        """
+        if not backquoted and self.stack and self.stack[-1] == -1:
+            self.stack.pop()
+            return '"'
+        return ""
 
 
 class _Parens:
