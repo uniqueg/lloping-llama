@@ -266,9 +266,10 @@ Variables assigned or exported earlier in the same command
 environment. A variable counts as unknown when it is set by `read`, `unset` or a command
 substitution, or where the assignment may not run in the command's own shell: after `&&` or `||`,
 in a pipeline, a subshell, a conditional, a loop, a function body or a coprocess. In a function
-body, every variable counts as unknown, since the body expands them where the function is called.
-A variable that a `trap` string assigns counts as unknown for the rest of the line, and so does
-the directory if the string may change it (see
+body (also zsh's anonymous `function { ...; }`), every variable counts as unknown, since the body
+expands them where the function is called, and a variable the body assigns stays unknown for the
+rest of the line, also after a later assignment (`g() { B=main; }; B=feat; g; ...`). After a
+`DEBUG`, `ERR` or `RETURN` trap, every variable and the directory may count as unknown (see
 [Pushes after other commands](#pushes-after-other-commands)).
 
 A `for` loop over a literal list (`for r in a b; do gh pr merge 1 --repo org/$r; done`) is checked
@@ -485,16 +486,12 @@ assignments included; every other command of the line if it holds a pipeline (`|
 `2>&1 | tail -5`), a background command (`&`) or a coprocess (`coproc`), a command substitution,
 a loop or a here-document body that the gate reads as commands (`bash <<EOF`, `$(...)` in a body);
 and the commands before a git `!` alias. Commands in a function body (`f() { ...; }`, `function f
-{ ...; }`, zsh's `function f g { ...; }`, also when the line never calls it) and in a `trap`
-string (`trap '...' EXIT`, any signal) are checked like those of a `bash -c` string, and always
-count as running after other commands: they run wherever the function is called, or when the
-signal comes. Every `trap` string is checked where it is set, and again with the directory and the
-variables the line ends with, where an `EXIT` trap runs. `DEBUG`, `ERR` and `RETURN` traps run
-between the line's commands, so a `trap` string that changes the directory (`cd`, `pushd`,
-`popd`) leaves it unknown for the rest of the line, and the variables it assigns stay unknown,
-whatever the signal. Traps that reset, print or ignore signals (`trap - EXIT`, `trap EXIT`,
-`trap -p`, `trap -l`, `trap '' INT`) run no commands of their own; like any other command, they
-still count before a push. Commands after the push
+{ ...; }`, `time function f { ...; }`, zsh's `function f g { ...; }` and anonymous `function {
+...; }`, also when the line never calls it) and in a `trap` string (`trap '...' EXIT`, any signal)
+are checked like those of a `bash -c` string, and always count as running after other commands:
+they run wherever the function is called, or when the signal comes. Traps that reset, print or
+ignore signals (`trap - EXIT`, `trap EXIT`, `trap -p`, `trap -l`, `trap '' INT`) run no commands
+of their own; like any other command, they still count before a push. Commands after the push
 (`git push -u origin HEAD && echo done`) and comments don't
 count. Then a push asks where a refspec has no destination, because git decides where it goes from
 that state:
@@ -511,6 +508,17 @@ push in a command of its own, as the kit's workflow does, or name the remote and
 (`git push origin HEAD:<branch>`, `git push origin feat:feat`). Destinations named literally
 (`HEAD:feat`, `@:refs/heads/fix`, `feat:feat`) and tags are read as before, and a protected branch
 that the gate reads still denies.
+
+Every `trap` string is checked where it is set, and again with the directory and the variables
+the line ends with, where an `EXIT` trap runs; so are traps on signals (`INT`, `TERM`, ...).
+`DEBUG`, `ERR` (zsh: `ZERR`) and `RETURN` traps, in any case and with or without `SIG`, and zsh's
+`TRAPDEBUG`, `TRAPZERR` and `TRAPRETURN` functions, run between the line's commands, in its shell.
+Unless such a trap's string only runs `:`, `true`, `false`, `echo`, `printf` (without `-v`), `rm`,
+`test` or `[`, with no `$` or backquote left after the gate's expansion, the directory and every
+variable count as unknown for the rest of the line: a later push or `gh api` branch write asks. A
+function name as the string (`trap f DEBUG`) and a string the gate can't read count as changing
+both. A push to a protected branch in such a trap asks too, since the line-end check can't tell
+the directory.
 
 A push or a `gh api` branch write (see [API writes](#api-writes)) also asks when an earlier command
 of the line changes git's environment, so that the gate's git calls may read another repository or
@@ -538,10 +546,11 @@ counted as commands; both pass.
 Changed in 0.7.3: before, commands in a function body defined with the keyword (`function f {
 git push origin HEAD:main; }`), in a coprocess (`coproc git push origin HEAD:main`) and in a `trap`
 string weren't checked, and a coprocess didn't count like `&`. All three are checked as above.
-Variables in a function body count as unknown, and assignments in one (`function f { B=main; }`)
-no longer count as set for the commands after it. Every `trap` string is checked again where the
-line ends, and a `trap` string that changes the directory or assigns variables leaves them unknown
-for the rest of the line.
+Variables in a function body count as unknown, and assignments after the body's first command
+(`function f { :; B=main; }`) no longer count as set for the commands after it; names a body
+assigns stay unknown for the rest of the line. Every `trap` string is checked again where the line
+ends, and a `DEBUG`, `ERR` or `RETURN` trap that runs more than harmless commands leaves the
+directory and every variable unknown for the rest of the line.
 
 ### API writes
 
@@ -646,7 +655,8 @@ redirections and git aliases. It does not see through scripts in files, function
 elsewhere (a call of `f` alone), `xargs` input
 or gh and glab aliases (`gh alias set`, `glab alias set`); variables assigned in a `{ ...; }` group
 count as set. A function body is read where it is defined, with the variables unknown and the
-directory as unknown after a `cd` in it; where the function is called isn't followed. After a
+directory as unknown after a `cd` in it; where the function is called isn't followed, but what it
+assigns stays unknown for the rest of the line. After a
 fish `function f` header or a body that isn't a `{ }` group (`f() ( ... )`), the rest of the line
 counts as the body. Words that hold the replace string of `xargs -I`, `-i` or
 `--replace` count as unexpanded, because xargs fills its input in there (`echo main | xargs -I@ gh
