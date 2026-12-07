@@ -31,6 +31,7 @@ from __future__ import annotations
 import contextlib
 import copy
 import dataclasses
+import fnmatch
 import functools
 import glob
 import itertools
@@ -135,13 +136,18 @@ UNKNOWN_VALUE = "$"
 # quick filters (see ``mentions``)
 GATED_NAMES = re.compile(r"\b(git|gh|glab)\b")
 GATED_VERBS = re.compile(r"\b(push|merge|api|mr)\b")
+# The same verbs as whole words, after an unknown command word (see ``hidden_command``)
+GATED_VERB_WORDS = frozenset({"push", "merge", "api", "mr"})
 # Quotes and backslashes, which the shell drops from a word (g""it is git)
 UNQUOTE = re.compile(r"[\"'\\]")
 # Escapes in $'...' that bash and zsh decode alike: \xH and \xHH, octal \N to
 # \NNN (a byte, not NUL) and ANSI_C_LETTERS; any other escape (\x without a
-# digit, \x{..}, \c, \u, \U, \N{..}, unknown letters) they read differently
+# digit, \x{..}, \c, \u, \U, \N{..}, unknown letters) they read differently.
+# Read strictly by _ansi_c_char; ANY_ESCAPE and _any_reading are the lenient
+# reading of the same strings, for the quick filter: keep both in step
 ANSI_C_ESCAPE = re.compile(r"\\(x[0-9A-Fa-f]{1,2}|[0-7]{1,3}|.)", re.DOTALL)
-# Every escape either shell may decode, for the quick filter (see ``mentions``)
+# Every escape either shell may decode in $'...', for the quick filter (see
+# ``mentions`` and ANSI_C_ESCAPE)
 ANY_ESCAPE = re.compile(
     r"\\(x\{[0-9A-Fa-f]+\}|x[0-9A-Fa-f]{1,2}|u[0-9A-Fa-f]{1,4}|U[0-9A-Fa-f]{1,8}|[0-7]{1,3}|.)",
     re.DOTALL,
@@ -276,7 +282,8 @@ HEREDOC_DELIMITER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 # continues the word (<<E"OF"), which the gate doesn't read
 HEREDOC_DELIMITER_END = frozenset(" \t\n;&|<>()")
 # Characters before a word: a # after one of them starts a comment
-WORD_BREAKS = frozenset(" \t\n;&|(<>")  # not ")": $(x)#y goes on as one word
+# (not ")": whether one ends a word depends on its "(", see ``_Parens``)
+WORD_BREAKS = frozenset(" \t\n;&|(<>")
 # A word that split_heredocs puts before each comment, so that command_list
 # can tell a comment from a quoted word that starts with # ('#1'); a NUL word
 # in the command itself also starts one, which only makes the gate stricter
@@ -1053,16 +1060,25 @@ def join_continuations(command: str) -> str:
     (``gi\<newline>t`` is ``git``), outside single quotes, ANSI-C strings
     (``$'...'``) and comments, where it is text or ends with the line.
 
+    One of the scanners that track quotes and comments, with
+    ``split_heredocs`` and ``decode_quotes``: a change to how one reads
+    quotes, comments or parentheses belongs in the others too.
+
     Args:
         command: The command line.
 
     Returns:
         The command line with those continuations taken out.
+
+    Raises:
+        ValueError: If the gate can't tell whether a ``#`` starts a comment
+            (see ``_Parens``).
     """
     out: list[str] = []
     quote = ""  # "'", "$'" or '"'
     comment = backquoted = False
     braces = 0  # open ${...}
+    parens = _Parens()
     i, n = 0, len(command)
     while i < n:
         c = command[i]
@@ -1088,8 +1104,12 @@ def join_continuations(command: str) -> str:
             braces -= 1
         elif c == "`":
             backquoted = not backquoted
+        elif c == "(" and not braces:
+            parens.opening(out)
+        elif c == ")" and not braces:
+            parens.closing(out)
         elif c == "#" and not braces and not backquoted:
-            comment = _starts_word(out)
+            comment = parens.comment_at(out)
         out.append(command[i : i + step])
         i += step
     return "".join(out)
@@ -1100,10 +1120,12 @@ def mentions(pattern: re.Pattern[str], command: str) -> bool:
 
     The quick filter before the full check. The command counts as it is,
     with its lines joined (see ``join_continuations``, and also at every
-    backslash and newline), and with every escape decoded the way either
-    shell may read it in ``$'...'`` (see ``ANY_ESCAPE``); quotes and
-    backslashes go from each reading, since the shell joins ``g""it`` and
-    ``g\it`` into ``git``.
+    backslash and newline), and with the escapes in its ``$'...'`` strings
+    decoded the way either shell may read them (``decode_quotes`` with
+    ``strict=False``); quotes and backslashes go from each reading, since
+    the shell joins ``g""it`` and ``g\it`` into ``git``. Outside
+    ``$'...'``, a backslash only quotes the next character (``\t`` is
+    ``t``).
 
     Args:
         pattern: The words, e.g. ``GATED_NAMES``.
@@ -1112,13 +1134,17 @@ def mentions(pattern: re.Pattern[str], command: str) -> bool:
     Returns:
         Whether one of the readings holds one of them.
     """
-    joined = (join_continuations(command), command.replace("\\\n", ""))
-    decoded = tuple(ANY_ESCAPE.sub(_any_reading, text) for text in joined)
+    joined = [command.replace("\\\n", "")]
+    with contextlib.suppress(ValueError):
+        joined.append(join_continuations(command))
+    decoded = [decode_quotes(text, strict=False) for text in joined]
     return any(pattern.search(UNQUOTE.sub("", text)) for text in (command, *joined, *decoded))
 
 
 def _any_reading(m: re.Match[str]) -> str:
     """Decode an escape as bash or zsh may read it in ``$'...'`` (see ``ANY_ESCAPE``).
+
+    The lenient sibling of ``_ansi_c_char``, for the quick filter.
 
     Args:
         m: The escape's match.
@@ -1138,24 +1164,31 @@ def _any_reading(m: re.Match[str]) -> str:
     return chr(value) if value <= sys.maxunicode else ""
 
 
-def decode_quotes(command: str) -> str:
+def decode_quotes(command: str, strict: bool = True) -> str:
     r"""Turn ``$'...'`` into a single-quoted string with its escapes decoded, and ``$"`` into ``"``.
 
     Bash and zsh read ``$'...'`` (ANSI-C quoting) as one quoted string with
     backslash escapes (``$'\x67it'`` is ``git``), and bash reads ``$"..."``
     (locale translation) as a double-quoted string. Both count only outside
-    other quotes and where the ``$`` isn't escaped. Only escapes that both
-    shells decode alike are read (see ``ANSI_C_ESCAPE``).
+    other quotes and where the ``$`` isn't escaped. Strictly, only escapes
+    that both shells decode alike are read (see ``ANSI_C_ESCAPE``).
+
+    One of the scanners that track quotes, with ``join_continuations`` and
+    ``split_heredocs``: a change to how one reads quotes or escapes belongs
+    in the others too.
 
     Args:
         command: The command line.
+        strict: If False, read every escape as either shell may (see
+            ``ANY_ESCAPE``), and an unclosed ``$'`` up to the end, for the
+            quick filter.
 
     Returns:
         The command line for ``shlex``.
 
     Raises:
-        ValueError: If an ``$'`` has no closing quote, or holds an escape
-            that bash and zsh read differently.
+        ValueError: If ``strict`` and an ``$'`` has no closing quote, or
+            holds an escape that bash and zsh read differently.
     """
     out: list[str] = []
     quote = ""
@@ -1171,7 +1204,7 @@ def decode_quotes(command: str) -> str:
         elif quote == '"':
             quote = "" if c == '"' else quote
         elif command.startswith("$'", i):
-            body, i = _ansi_c_body(command, i + 2)
+            body, i = _ansi_c_body(command, i + 2, strict)
             out.append("'" + body.replace("'", "'\"'\"'") + "'")
             continue
         elif command.startswith('$"', i):
@@ -1186,23 +1219,27 @@ def decode_quotes(command: str) -> str:
     return "".join(out)
 
 
-def _ansi_c_body(command: str, start: int) -> tuple[str, int]:
+def _ansi_c_body(command: str, start: int, strict: bool) -> tuple[str, int]:
     """Read and decode the text of an ``$'...'`` string.
 
     Args:
         command: The command line.
         start: The index after ``$'``.
+        strict: Whether to read only escapes that bash and zsh decode alike
+            (see ``decode_quotes``).
 
     Returns:
         The decoded text and the index after the closing quote.
 
     Raises:
-        ValueError: If there is no closing quote, or an escape that bash
-            and zsh read differently.
+        ValueError: If ``strict`` and there is no closing quote, or an
+            escape that bash and zsh read differently.
     """
     i, n = start, len(command)
     while i < n and command[i] != "'":
         i += 2 if command[i] == "\\" else 1
+    if not strict:
+        return ANY_ESCAPE.sub(_any_reading, command[start:i]), i + 1
     if i >= n:
         raise ValueError("No closing quotation")
     return ANSI_C_ESCAPE.sub(_ansi_c_char, command[start:i]), i + 1
@@ -1210,6 +1247,8 @@ def _ansi_c_body(command: str, start: int) -> tuple[str, int]:
 
 def _ansi_c_char(m: re.Match[str]) -> str:
     r"""Decode one escape of an ``$'...'`` string (see ``ANSI_C_ESCAPE``).
+
+    The strict sibling of ``_any_reading``.
 
     Args:
         m: The escape's match.
@@ -1962,8 +2001,8 @@ def push_action(args: Sequence[str], git_opts: Sequence[str], ctx: Context) -> l
         remote = default_push_remote(git_opts, ctx)
     force = force or stored_forces(remote, len(positionals) > 1, git_opts, ctx)
     repos = remote_repos(remote, git_opts, ctx)
-    if repos and any(may_expand(a, SUBSTITUTION_CHARS) for a in args):
-        # A substitution or expansion may turn into -f or +refspec
+    if repos and any(may_expand(a, SUBSTITUTION_CHARS | GLOB_CHARS) for a in args):
+        # A substitution, expansion or glob may turn into -f, +refspec or another branch
         raise GateError("cannot tell what `git push` pushes: an argument isn't expanded")
     if not repos:
         return []
@@ -2484,6 +2523,9 @@ def git_actions(words: Sequence[str], ctx: Context, depth: int) -> list[Action]:
     if i >= len(words):
         return []
     sub, args = words[i], list(words[i + 1 :])
+    if may_expand(sub, GLOB_CHARS):
+        # git {push,origin} main, git pu?h: the shell may make a push of it
+        raise GateError(f"cannot tell which git command {sub!r} runs")
     if sub == "push":
         return push_action(args, git_opts, ctx)
     if sub == "remote":
@@ -2598,6 +2640,10 @@ def command_head(words: Sequence[str]) -> tuple[list[str], list[str]]:
 
     Returns:
         The command words (e.g. ``["pr", "merge"]``) and the other arguments.
+
+    Raises:
+        GateError: If a word up to the command words may expand into others
+            (``gh {pr,merge}``, ``gh p? merge``).
     """
     head: list[str] = []
     moved: list[str] = []
@@ -2613,6 +2659,10 @@ def command_head(words: Sequence[str]) -> tuple[list[str], list[str]]:
         else:
             head.append(arg)
             i += 1
+    for word in words[1:i]:
+        if may_expand(word, GLOB_CHARS):
+            tool = command_name(words[0])
+            raise GateError(f"cannot tell which {tool} command {word!r} runs")
     return head, list(words[i:]) + moved
 
 
@@ -3935,12 +3985,18 @@ def split_heredocs(command: str) -> tuple[str, str, list[Heredoc]]:
     starts with ``#``.
 
     A comment starts with a ``#`` at the start of a word, outside quotes,
-    ``${...}`` and backquotes, and runs to the end of the line.
+    ``${...}`` and backquotes, and runs to the end of the line; after a
+    ``)``, that depends on its ``(`` (see ``_Parens``).
+
+    One of the scanners that track quotes and comments, with
+    ``join_continuations`` and ``decode_quotes``: a change to how one reads
+    quotes, comments or parentheses belongs in the others too.
 
     A ``<<`` in a comment or in arithmetic (``$((1<<2))``, ``((x<<1))``), or
     whose delimiter isn't a plain word, is not a here-document. If a
     delimiter word goes on past what the gate reads (``<<E"OF"``) or a
-    delimiter line is missing, nothing is taken out.
+    delimiter line is missing, nothing is taken out; nor if the gate can't
+    tell whether a ``#`` starts a comment (``tokenize`` then fails on it).
 
     Args:
         command: The command line.
@@ -3956,6 +4012,7 @@ def split_heredocs(command: str) -> tuple[str, str, list[Heredoc]]:
     quote = ""  # "'" in single quotes, "$'" in ANSI-C quotes, '"' in double quotes
     braces = 0  # open ${...} outside quotes
     backquoted = False  # in `...` outside quotes
+    parens = _Parens()
     line = 0
     i, n = 0, len(command)
 
@@ -4008,7 +4065,11 @@ def split_heredocs(command: str) -> tuple[str, str, list[Heredoc]]:
             backquoted = not backquoted
         # Not a comment: a # in ${...} (${x:- #}) or in backquotes (where a
         # comment would end at the closing backquote)
-        if c == "#" and not braces and not backquoted and _starts_word(out):
+        try:
+            comment = c == "#" and not braces and not backquoted and parens.comment_at(out)
+        except ValueError:
+            return command, command, []
+        if comment:
             stop = command.find("\n", i)
             stop = n if stop < 0 else stop
             # Quotes, backquotes and backslashes in a comment are text: they
@@ -4019,6 +4080,8 @@ def split_heredocs(command: str) -> tuple[str, str, list[Heredoc]]:
             continue
         if command.startswith("((", i):
             stop = _arithmetic_end(command, i)
+            parens.opening(out)
+            parens.closing(out)
             keep(command[i:stop])
             i = stop
             continue
@@ -4034,6 +4097,10 @@ def split_heredocs(command: str) -> tuple[str, str, list[Heredoc]]:
             keep(heredoc[0])
             i = heredoc.end()
             continue
+        if c == "(" and not braces:
+            parens.opening(out)
+        elif c == ")" and not braces:
+            parens.closing(out)
         keep(c)
         i += 1
         if c == "\n":
@@ -4070,6 +4137,86 @@ def _starts_word(pieces: Sequence[str]) -> bool:
             return False
         return piece[-1:] in WORD_BREAKS
     return True
+
+
+class _Parens:
+    """What the parentheses a scanner meets open, to tell where a ``#`` starts a comment.
+
+    A ``)`` that closes a subshell or ``((...))`` ends a word, so a ``#``
+    right after it starts a comment, as in bash and zsh. One that closes
+    ``$(``, ``$((``, ``<(``, ``>(``, zsh's ``=(`` or a zsh glob group
+    (``a(b)``) is part of a word, and the word goes on (``$(x)#y``). After
+    an array (``x=(a)#``: a word in bash, a comment in zsh) or a ``)``
+    without a ``(`` (a ``case`` pattern, also in a substitution), the gate
+    can't tell. Used by ``join_continuations`` and ``split_heredocs``.
+
+    Attributes:
+        open: What each ``(`` not yet closed opened: ``"word"``,
+            ``"group"`` or ``"unsure"``.
+        closed: What the ``)`` at each index of the scanner's pieces closed.
+    """
+
+    def __init__(self) -> None:
+        """Start with no parentheses."""
+        self.open: list[str] = []
+        self.closed: dict[int, str] = {}
+
+    def opening(self, pieces: Sequence[str]) -> None:
+        """Record a ``(`` after these pieces of the command.
+
+        Args:
+            pieces: The pieces before it (see ``_starts_word``).
+        """
+        last = _last_piece(pieces)
+        before = pieces[last] if last >= 0 else ""
+        if before in ("$", "<", ">"):
+            kind = "word"
+        elif before == "=":
+            kind = "word" if _starts_word(pieces[:last]) else "unsure"
+        else:
+            kind = "group" if _starts_word(pieces) else "word"
+        self.open.append(kind)
+
+    def closing(self, pieces: Sequence[str]) -> None:
+        """Record a ``)`` that comes next after these pieces of the command.
+
+        Args:
+            pieces: The pieces before it; it becomes the next one.
+        """
+        self.closed[len(pieces)] = self.open.pop() if self.open else "unsure"
+
+    def comment_at(self, pieces: Sequence[str]) -> bool:
+        """Tell whether a ``#`` after these pieces starts a comment.
+
+        Args:
+            pieces: The pieces before it.
+
+        Returns:
+            Whether it starts a word (see ``_starts_word``), or follows a
+            ``)`` that closed a subshell or ``((...))``.
+
+        Raises:
+            ValueError: If it follows a ``)`` the gate can't tell.
+        """
+        kind = self.closed.get(_last_piece(pieces))
+        if kind == "unsure":
+            raise ValueError("cannot tell whether a # after ) starts a comment")
+        return kind == "group" if kind else _starts_word(pieces)
+
+
+def _last_piece(pieces: Sequence[str]) -> int:
+    """Find the last piece that isn't a line continuation.
+
+    Args:
+        pieces: Pieces of a command (see ``_starts_word``).
+
+    Returns:
+        Its index, or -1 if there is none.
+    """
+    i = len(pieces) - 1
+    while i >= 0 and pieces[i] == "\\\n":
+        i -= 1
+    return i
 
 
 def _arithmetic_end(command: str, start: int) -> int:
@@ -4479,7 +4626,7 @@ def scan_line(command: str, cwd: Path | None, depth: int = 0, shell: Shell | Non
             shell.ran = shell.ran or counts
             continue
         raw, words = words, [expand(word, shell) for word in words]
-        if len(words) > 1 and unknown_command(words[0]) and mentions(GATED_VERBS, command):
+        if hidden_command(words):
             raise GateError(f"cannot tell which command {words[0]!r} runs")
         name = command_name(words[0])
         if name in ("export", "declare", "typeset", "local", "readonly"):
@@ -4561,15 +4708,59 @@ def unknown_command(word: str) -> bool:
         word: The command word, expanded as far as the gate can.
 
     Returns:
-        Whether it holds a glob character (``/usr/bin/gi[t]``) or a
-        parameter expansion the gate doesn't read (``${:-git}``); the test
-        brackets ``[`` and ``[[`` are commands of their own. The caller
-        checks only words with arguments: a lone word may be a ``case``
-        pattern (``*)``), and a lone command pushes nothing.
+        Whether it holds a glob character (``/usr/bin/gi[t]``), a parameter
+        expansion the gate doesn't read (``${:-git}``) or a brace expansion
+        (``{git,push}``); the test brackets ``[`` and ``[[`` are commands of
+        their own.
     """
     if word in TEST_BRACKETS:
         return False
-    return not GLOB_CHARS.isdisjoint(word) or "${" in word
+    return may_expand(word, GLOB_CHARS) or "${" in word
+
+
+def hidden_command(words: Sequence[str]) -> bool:
+    """Tell whether a command may run a gated action the gate can't see.
+
+    A brace expansion in the command word may make any command of its
+    words (``{git,push} origin main``). A glob or ``${`` in it hides the
+    command when an argument may be a gated verb (``push``, ``merge``,
+    ``api``, ``mr``, or ``edit`` after ``pr``; see ``_may_be_verb``): ``gh``
+    and ``glab`` gate nothing else. A lone glob word may be a ``case``
+    pattern (``*)``).
+
+    Args:
+        words: The command's words, expanded as far as the gate can.
+
+    Returns:
+        Whether the gate can't tell what it runs.
+    """
+    if BRACE_EXPANSION.search(words[0]):
+        return True
+    if len(words) < 2 or not unknown_command(words[0]):
+        return False
+    return any(_may_be_verb(word, before) for before, word in itertools.pairwise(words))
+
+
+def _may_be_verb(word: str, before: str) -> bool:
+    """Tell whether an argument may be a gated verb (see ``hidden_command``).
+
+    Args:
+        word: The argument, expanded as far as the gate can.
+        before: The word before it.
+
+    Returns:
+        Whether it is a gated verb (``edit`` after ``pr``), a glob that
+        matches one (``m?rge``), a brace expansion, or a parameter
+        expansion that names one (``${V:-merge}``); not a word that only
+        holds one (``scripts/merge.py``).
+    """
+    if word in GATED_VERB_WORDS or (before == "pr" and word == "edit"):
+        return True
+    if BRACE_EXPANSION.search(word):
+        return True
+    if not GLOB_CHARS.isdisjoint(word):
+        return any(fnmatch.fnmatchcase(verb, word) for verb in GATED_VERB_WORDS)
+    return "$" in word and bool(GATED_VERBS.search(word))
 
 
 def eval_string(

@@ -236,12 +236,14 @@ def test_pushes_to_other_branches_pass(
 def test_unclear_destinations_ask(
     make_repo: Callable[..., Path], config: Path, command: str
 ) -> None:
-    """A pattern or HEAD as destination asks."""
+    """A pattern or HEAD as destination asks (a pattern also as a glob the shell may expand)."""
     repo = make_repo(origin=ORIGIN)
     result = run(command, repo, config)
     assert verdict(result) == "ask", command
     assert result is not None
-    assert "cannot tell which branches" in result[1]
+    assert "cannot tell what `git push` pushes" in result[1] or (
+        "cannot tell which branches" in result[1]
+    )
 
 
 # Pushes without refspecs
