@@ -65,7 +65,8 @@ def docs(tmp_path: Path) -> Path:
     Returns:
         The clone's directory.
     """
-    return write(
+    outside = write(tmp_path / "outside", {"secret.md": "example-service 0.1.0\n"})
+    root = write(
         tmp_path / "docs",
         {
             "deploy/example-service.md": DEPLOY_MD,
@@ -80,6 +81,8 @@ def docs(tmp_path: Path) -> Path:
             "big.txt": "example-service 0.1.0\n" + "x" * pinned_docs.MAX_BYTES,
         },
     )
+    (root / "link.md").symlink_to(outside / "secret.md")
+    return root
 
 
 def scan(docs: Path, *extra: str) -> tuple[int, list[list[str]]]:

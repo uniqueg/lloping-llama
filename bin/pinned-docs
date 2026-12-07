@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# Find places in local clones of other repositories that pin a product, and
+# check each pinned version against a release (lib/pinned_docs.py; see its
+# docstring and docs/reviewers.md). Reads local files only.
+#
+# Usage: pinned-docs --release <version> --name <name> [--name <name>...]
+#          [--tracked <owner>/<repo>=<url>...] <owner>/<repo>=<clone>...
+set -euo pipefail
+
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+exec python3 "$here/../lib/pinned_docs.py" "$@"
