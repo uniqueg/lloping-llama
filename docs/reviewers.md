@@ -55,7 +55,7 @@ Ecosystem conventions  e.g. Helm values keys in camelCase, Kubernetes labels, Co
 Docs coverage          every change of behaviour, configuration, API, CLI, UI, deployment or
                        upgrade path has matching docs in the same branch
 Pinned docs elsewhere  when the diff changes a version, an upgrade path or deployment
-                       settings: places in the org's other repositories that pin the product
+                       settings: places in the org's docs repositories that pin the product
                        and have no docs issue or PR (see below)
 PR-body claims         title and body match the diff: what changed, how it was verified (and
                        on which commit), Closes #<n>, declined review findings, scope
@@ -68,41 +68,43 @@ the path of the draft PR body. Without either it skips the PR-body checks.
 
 Docs in the same repository are covered by the docs-coverage check. Docs in other repositories,
 for example operator tutorials in a central docs repository that name a release, an image tag or a
-chart version, fall behind silently. Two checks catch them (Claude's proposal):
+chart version, fall behind silently. Two checks catch them:
 
 - The `pre-release-review` workflow has a `pinned-docs` reviewer. Each place that pins the product
   at a version older than the release is a **high, release-blocking** finding until the repository
-  that holds it has a docs issue or PR.
+  that holds it has a docs issue or PR that names the release.
 - The contract reviewer does the same for PRs that change the product's version, an upgrade path
   or deployment settings, and reports such places as medium findings.
 
-Both work the same way, with read-only commands only:
+Both follow one procedure, which `pinned-docs procedure` prints (source: `lib/pinned-docs.md`), with
+commands that only read, apart from shallow clones into a scratch directory:
 
-1. Repositories: those listed in your overlay's `orgs/<org>/docs-repos.txt` (optional; one
-   `<owner>/<repo>` per line, `#` starts a comment; found via `LLOPING_LLAMA_OVERLAY`), plus every
-   repository of the org that `gh search code "<name>" --owner <org>` finds for the repository,
-   image or chart name. The list keeps the search cheap and covers docs that the code search
-   index misses.
-2. Each is cloned shallowly (`gh repo clone <owner>/<repo> <dir> -- --depth 1`) into a scratch
-   directory, and `gh search issues "<name>" --repo <owner>/<repo> --include-prs` looks for a docs
-   issue or PR.
-3. `pinned-docs` (in `bin/`) scans the clones and prints one line per pinned place:
+1. `pinned-docs repos <org> --for <repository>` lists the docs repositories from your overlay's
+   `orgs/<org>/docs-repos.txt` (one `<owner>/<repo>` per line, `#` starts a comment; found via
+   `LLOPING_LLAMA_OVERLAY`) and a fresh scratch path under the agent clone root (`AGENT_CLONES`,
+   default `~/Work/agent-clones`). Without the file, the check reports "not checked" as a low
+   finding; it never passes silently.
+2. Each repository is cloned with `git clone git@github.com:<owner>/<repo>.git <path> --depth 1
+   -q`; `gh issue list` and `gh pr list` with `--search "<name> <version>"` look for a docs issue
+   or PR that names the release.
+3. `pinned-docs scan` reads the clones and prints one line per pinned place:
 
     ```text
     BLOCKING  example-org/docs  deploy/example-service.md:5  0.6.1  helm install ... --version 0.6.1
-    TRACKED   example-org/docs  deploy/values.yaml:3         0.6.1  tracked by <url>: tag: "0.6.1"
+    TRACKED   example-org/docs  deploy/values.yaml:3         0.6.1  tracked by <url> (...): tag: "0.6.1"
     CURRENT   example-org/docs  quickstart.md:12             0.7.0  docker pull ...:v0.7.0
     ```
 
-    A pin is the first version after a mention of a product name on the same line, or a `tag:`,
-    `version:`, `appVersion:`, `targetRevision:` or `ref:` key with a version in the three lines
-    below a mention (Helm values). Versions compare by SemVer precedence; a shorter pin covers
-    its prefix (`0.7` is current for `0.7.3`). Changelogs and release notes, binary, large and
-    linked files are skipped. The exit status is 1 if a place is blocking. The reviewer checks
-    each `BLOCKING` line in its file before it reports it.
-
-Added in 0.8.0: the `pinned-docs` reviewer of `pre-release-review`, the contract reviewer's check
-and `bin/pinned-docs`.
+    A pin is a key or variable named after the product (`EXAMPLE_SERVICE_VERSION=`,
+    `example_service_tag:`), the nearest version after a product name on the same line with only
+    connector words such as `--version` or `release` between them, or a `tag:`, `version:`,
+    `appVersion:`, `targetRevision:` or `ref:` key next to a mention in the same block (Helm
+    values, in either order). Constraints (`>=`, `^`, `~`), versions after "since", "added in" or
+    "requires", Markdown headings, history folders (`blog`, `news`, `releases`, `release-notes`,
+    `changelog`) and changelog files don't count. Versions compare by SemVer precedence; a shorter
+    pin covers its prefix (`0.7` is current for `0.7.3`). Exit status 1 means a line is blocking:
+    that is advisory, the reviewer confirms each `BLOCKING` line in its file before it reports it.
+4. The scratch directory is removed by its full path.
 
 ## How to combine them
 

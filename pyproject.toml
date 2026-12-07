@@ -30,8 +30,9 @@ test = [
 [tool.setuptools]
 packages = []
 
-# Skill scripts and lib/ (modules behind bin/ commands): add each skill's scripts/ folder to pytest's pythonpath and mypy_path
-# (module names must be unique across skills) and its modules to known-first-party
+# Skill scripts and lib/ (the modules behind bin/ commands): add each skill's scripts/
+# folder to pytest's pythonpath and mypy_path (module names must be unique across skills
+# and lib/) and its modules to known-first-party
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["hooks", "lib", "skills/implement-issue/scripts"]
