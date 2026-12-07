@@ -4706,24 +4706,68 @@ def _heredoc_body(command: str, start: int, doc: _Pending) -> tuple[str | None, 
             return None, i
 
 
+def heredoc_readers(tokens: Sequence[str]) -> list[list[str]]:
+    """Find the commands of a line that read its here-document bodies.
+
+    Args:
+        tokens: Output of ``tokenize`` for the operator's line.
+
+    Returns:
+        Each command with a ``<<`` and each command it pipes into (``|``,
+        ``|&``), without redirections; none if no command has a ``<<``.
+    """
+    segments: list[list[str]] = [[]]
+    separators: list[str] = []
+    for token in split_operators(tokens):
+        if token in SEPARATORS:
+            segments.append([])
+            separators.append(token)
+        else:
+            segments[-1].append(token)
+    readers: list[list[str]] = []
+    for i, segment in enumerate(segments):
+        if not any(t.startswith("<<") and not t.startswith("<<<") for t in segment):
+            continue
+        readers.append(segment)
+        while i < len(separators) and separators[i] in ("|", "|&"):
+            i += 1
+            readers.append(segments[i])
+    words: list[list[str]] = []
+    for segment in readers:
+        kept: list[str] = []
+        redirect = False
+        for token in segment:
+            operator = bool(token) and set(token) <= OPERATOR_CHARS
+            if not redirect and not operator:
+                kept.append(token)
+            redirect = operator and not set(token).isdisjoint("<>")
+        words.append(kept)
+    return words
+
+
 def body_is_code(line: str) -> bool:
     """Tell whether a here-document's line runs its body as shell code.
 
     Args:
         line: The command text of the operator's line (see ``Heredoc``).
 
+    Only the commands that read the body count: the one with the ``<<``
+    and those it pipes into (``heredoc_readers``), so that ``. env.sh;
+    python3 - <<'EOF'`` reads a Python script, not shell code.
+
     Returns:
         True when a shell without ``-c`` (``bash``, ``sh -s``, ``cat | sh``),
-        ``source``, ``.``, ``eval`` or ``xargs`` is in the line, when the line
+        ``source``, ``.``, ``eval`` or ``xargs`` reads the body, when the line
         goes on after the body (it ends in ``|``, ``&&``, ``||`` or a backslash),
         and when the line can't be read; False otherwise.
     """
     if line.rstrip().endswith(CONTINUATIONS):
         return True
     try:
-        commands = simple_commands(tokenize(line))
+        tokens = tokenize(line)
     except ValueError:
         return True
+    commands = heredoc_readers(tokens) or simple_commands(tokens)
     for words in commands:
         # A comment counts too, in case the gate misread it
         words = words[1:] if is_comment(words) else words
