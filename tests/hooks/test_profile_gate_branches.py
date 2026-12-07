@@ -859,7 +859,7 @@ API_CURRENT = "gh api -X PATCH repos/{owner}/{repo}/git/refs/heads/{branch} -f s
         pytest.param(f"coproc {API_WRITE}", id="coproc-gh-api"),
         pytest.param("trap 'git push origin HEAD:main' EXIT", id="trap"),
         pytest.param("trap -- 'git push origin HEAD:main' INT TERM", id="trap-dashes"),
-        pytest.param('trap "git push origin HEAD:main" ERR', id="trap-double-quotes"),
+        pytest.param('trap "git push origin HEAD:main" TERM', id="trap-double-quotes"),
         pytest.param(f"trap '{API_WRITE}' EXIT", id="trap-gh-api"),
         pytest.param("function f g { git push origin HEAD:main; }; f", id="zsh-names"),
         pytest.param("time function f { git push origin HEAD:main; }; f", id="time-function"),
@@ -1009,8 +1009,14 @@ def test_traps_are_checked_with_the_variables_the_line_ends_with(
         pytest.param("trap 'cd {up}' SIGDEBUG; git push origin HEAD:feat", id="sig-prefix"),
         pytest.param("trap 'cd {up}' ZERR; git push origin HEAD:feat", id="zsh-zerr"),
         pytest.param("trap 'cd {up}' INT DEBUG; git push origin HEAD:feat", id="several-signals"),
-        pytest.param("TRAPDEBUG() { :; }; git push origin HEAD:feat", id="zsh-trap-function"),
-        pytest.param("function TRAPZERR { :; }; git push origin HEAD:feat", id="zsh-trap-keyword"),
+        pytest.param("TRAPDEBUG() {{ :; }}; git push origin HEAD:feat", id="zsh-trap-function"),
+        pytest.param(
+            "function TRAPZERR {{ :; }}; git push origin HEAD:feat", id="zsh-trap-keyword"
+        ),
+        pytest.param("trap 'echo $NO_SUCH_VAR_96' DEBUG; git push origin HEAD:feat", id="unknown"),
+        pytest.param(
+            'trap "git push origin HEAD:main" ERR; git push origin HEAD:feat', id="push-in-trap"
+        ),
     ],
 )
 def test_traps_that_change_the_directory_make_it_unknown(
@@ -1052,13 +1058,20 @@ def test_traps_that_change_the_directory_make_it_unknown(
 def test_traps_that_assign_variables_make_them_unknown(
     make_repo: Callable[..., Path], config: Path, command: str
 ) -> None:
-    """A variable that a trap assigns may change before any later command."""
+    """A mid-line trap may assign any variable before any later command.
+
+    It leaves the directory unknown too, so the push asks for that first;
+    the variable's state is checked on its own.
+    """
     repo = make_repo(origin=ORIGIN)
     commit(repo)
     result = run(command, repo, config)
     assert verdict(result) == "ask", command
     assert result is not None
-    assert "isn't expanded" in result[1], command
+    assert "cannot resolve the remote 'origin'" in result[1], command
+    shell = pg.Shell()
+    pg.actions_in(command.rpartition("; ")[0], repo, shell=shell)
+    assert pg.expand("$B", shell) == "$B", command
 
 
 @pytest.mark.parametrize(
@@ -1123,6 +1136,7 @@ def test_time_before_function_definitions(
         pytest.param("g() { B=main; }; B=feat; g; git push origin HEAD:$B", id="posix"),
         pytest.param("function g { :; B=main; }; B=feat; g; git push origin HEAD:$B", id="keyword"),
         pytest.param("g() { read B; }; B=feat; g; git push origin HEAD:$B", id="read"),
+        pytest.param("g() { eval B=main; }; B=feat; g; git push origin HEAD:$B", id="eval"),
     ],
 )
 def test_assignments_in_function_bodies_stay_unknown(
