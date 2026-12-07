@@ -7,10 +7,12 @@ repositories and looks for docs issues and PRs.
 
 Subcommands:
 
-- ``repos <org> --for <product>``: one ``REPO`` line per repository listed in
-  ``$LLOPING_LLAMA_OVERLAY/orgs/<org>/docs-repos.txt``, then a ``SCRATCH`` line with a fresh
-  directory for the clones (under ``$AGENT_CLONES``, default ``~/Work/agent-clones``). Without
-  the list, one ``NOT CHECKED`` line and exit 1.
+- ``repos <org> --for <product> --release <v>``: one ``REPO`` line per repository listed in
+  ``$LLOPING_LLAMA_OVERLAY/orgs/<org>/docs-repos.txt``, with the ``gh api search/issues`` call
+  that finds its open docs issues and PRs (a ``NOT CHECKED`` line instead if a name holds a word
+  that a ``gh api`` deny rule matches), then a ``SCRATCH`` line with a fresh directory for the
+  clones (under ``$AGENT_CLONES``, default ``~/Work/agent-clones``). Without the list, one
+  ``NOT CHECKED`` line and exit 1.
 - ``scan --release <v> --name <n>... [--tracked <owner>/<repo>=<url>...] <owner>/<repo>=<dir>...``:
   one tab-separated line per pinned place: status, repository, ``path:line``, pinned version,
   note. Status is ``BLOCKING`` (older than the release, no docs issue or PR for the
@@ -81,6 +83,14 @@ ORG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]*$")
 NAME_RE = re.compile(r"^[A-Za-z0-9][\w.-]*$")
 REPO_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]*/[\w.-]+$")
 PROCEDURE = Path(__file__).with_name("pinned-docs.md")
+#: Words that the ``gh api`` deny rules of the kit's settings example match: a search call
+#: with one of them in a name would be denied, so it isn't offered.
+DENIED_RE = re.compile(
+    r"merge|delete|protection|ruleset|collaborators|secrets|hooks|environments|force"
+    r"|visibility|archived|/keys|_keys",
+    re.IGNORECASE,
+)
+SEARCH = 'gh api "search/issues?q=repo:{repo}+is:open+{product}+{release}" --jq ".items[].html_url"'
 
 
 def name_pattern(names: Sequence[str]) -> re.Pattern[str]:
@@ -396,6 +406,9 @@ def _repos(
         parser.error(f"not an org name: {args.org!r}")
     if not NAME_RE.match(args.product):
         parser.error(f"not a product name: {args.product!r}")
+    if not RELEASE_RE.match(args.release):
+        parser.error(f"--release is not a version: {args.release!r}")
+    release = args.release.lstrip("v")
     overlay = environ.get("LLOPING_LLAMA_OVERLAY")
     if not overlay:
         out("NOT CHECKED\tLLOPING_LLAMA_OVERLAY is not set, so the docs repositories are unknown")
@@ -406,8 +419,13 @@ def _repos(
         return 1
     for raw in listing.read_text().splitlines():
         repo = raw.split("#", 1)[0].strip()
-        if REPO_RE.match(repo):
-            out(f"REPO\t{repo}")
+        if not REPO_RE.match(repo):
+            continue
+        search = SEARCH.format(repo=repo, product=args.product, release=release)
+        if DENIED_RE.search(search):
+            out(f"NOT CHECKED\t{repo}\tname triggers a deny rule of gh api")
+        else:
+            out(f"REPO\t{repo}\t{search}")
     clones = environ.get("AGENT_CLONES") or str(
         Path(environ.get("HOME", str(Path.home()))) / "Work" / "agent-clones"
     )
@@ -452,6 +470,7 @@ def main(
     repos = sub.add_parser("repos", help="list the org's docs repositories and a scratch path")
     repos.add_argument("org", help="the GitHub organization")
     repos.add_argument("--for", dest="product", required=True, help="the product's repository")
+    repos.add_argument("--release", required=True, help="the release version, e.g. 0.7.0")
     sub.add_parser("procedure", help="print the procedure the reviewers follow")
     args = parser.parse_args(sys.argv[1:] if argv is None else argv)
 

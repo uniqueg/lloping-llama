@@ -12,18 +12,19 @@ scratch directory.
    (contract reviewer; for a PR that only changes an upgrade path or deployment settings, the
    current version). The product names: the repository name and its image and chart names. The
    org: the owner of the repository's `origin` remote (read `.git/config`).
-2. **Docs repositories:** `pinned-docs repos <org> --for <repository name>`. It prints one
-   `REPO <owner>/<repo>` line per repository in the overlay's `orgs/<org>/docs-repos.txt` and a
-   `SCRATCH <path>` line. If it prints `NOT CHECKED <reason>`, stop and report one low finding,
-   "docs elsewhere not checked: <reason>"; never report the check as passed.
-3. **Clones**, one per repository:
+2. **Docs repositories:** `pinned-docs repos <org> --for <repository name> --release <version>`.
+   It prints one `REPO <owner>/<repo> <search call>` line per repository in the overlay's
+   `orgs/<org>/docs-repos.txt` and a `SCRATCH <path>` line. If it prints only
+   `NOT CHECKED <reason>`, stop and report one low finding, "docs elsewhere not checked:
+   <reason>"; never report the check as passed. A `NOT CHECKED <owner>/<repo> <reason>` line is
+   one low finding for that repository (its name holds a word that a `gh api` deny rule
+   matches, so the search would be denied); check the others.
+3. **Clones**, one per `REPO` line:
    `git clone git@github.com:<owner>/<repo>.git <scratch>/<owner>/<repo> --depth 1 -q`.
-4. **Docs issues and PRs**, per repository:
-   `gh issue list --repo <owner>/<repo> --search "<name> <version>" --state open --json url,title`
-   and
-   `gh pr list --repo <owner>/<repo> --search "<name> <version>" --state all --json url,title,state`.
-   One counts only if it names the release version (or says it updates the docs for it) and is
-   an open issue, or an open or merged PR.
+4. **Docs issues and PRs:** run the search call from each `REPO` line exactly as printed
+   (`gh api "search/issues?q=repo:<owner>/<repo>+is:open+<name>+<version>" --jq ".items[].html_url"`;
+   it finds open issues and PRs). One counts only if it names the release version (or says it
+   updates the docs for it).
 5. **Scan:** `pinned-docs scan --release <version> --name <name> [--name <name> ...]
    [--tracked <owner>/<repo>=<url> ...] <owner>/<repo>=<scratch>/<owner>/<repo> ...`.
 6. **Confirm.** Exit status 1 means a line says `BLOCKING`; it is advisory. Open each `BLOCKING`

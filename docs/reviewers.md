@@ -79,14 +79,17 @@ chart version, fall behind silently. Two checks catch them:
 Both follow one procedure, which `pinned-docs procedure` prints (source: `lib/pinned-docs.md`), with
 commands that only read, apart from shallow clones into a scratch directory:
 
-1. `pinned-docs repos <org> --for <repository>` lists the docs repositories from your overlay's
-   `orgs/<org>/docs-repos.txt` (one `<owner>/<repo>` per line, `#` starts a comment; found via
-   `LLOPING_LLAMA_OVERLAY`) and a fresh scratch path under the agent clone root (`AGENT_CLONES`,
-   default `~/Work/agent-clones`). Without the file, the check reports "not checked" as a low
-   finding; it never passes silently.
+1. `pinned-docs repos <org> --for <repository> --release <version>` lists the docs repositories
+   from your overlay's `orgs/<org>/docs-repos.txt` (one `<owner>/<repo>` per line, `#` starts a
+   comment; found via `LLOPING_LLAMA_OVERLAY`), each with the one
+   `gh api "search/issues?q=repo:<owner>/<repo>+is:open+<name>+<version>"` call that finds its
+   open docs issues and PRs, and a fresh scratch path under the agent clone root
+   (`AGENT_CLONES`, default `~/Work/agent-clones`). Without the file, the check reports "not
+   checked" as a low finding; it never passes silently. A repository or product name with a word
+   that the `gh api` deny rules of `templates/settings.example.json` match (`merge`, `delete`,
+   `hooks`, `secrets` ...) gets a "not checked" line instead of a search call.
 2. Each repository is cloned with `git clone git@github.com:<owner>/<repo>.git <path> --depth 1
-   -q`; `gh issue list` and `gh pr list` with `--search "<name> <version>"` look for a docs issue
-   or PR that names the release.
+   -q`, and its search call looks for a docs issue or PR that names the release.
 3. `pinned-docs scan` reads the clones and prints one line per pinned place:
 
     ```text
