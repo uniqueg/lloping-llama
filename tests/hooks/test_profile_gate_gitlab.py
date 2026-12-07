@@ -662,10 +662,9 @@ def test_glab_file_named_graphql_is_gated(tmp_path: Path, profiles: Path) -> Non
     assert verdict(run(command, tmp_path, profiles)) == "deny"
 
 
-def test_glab_api_reads_with_unexpanded_words_ask(tmp_path: Path, profiles: Path) -> None:
-    """An unexpanded endpoint may split into a method and a route: even reads ask."""
-    result = run("glab api projects/$ID/pipelines", tmp_path, profiles)
-    assert verdict(result) == "ask"
+def test_glab_api_reads_with_unexpanded_words_pass(tmp_path: Path, profiles: Path) -> None:
+    """A read with an unexpanded endpoint passes: no gated route takes GET (0.7.5)."""
+    assert run("glab api projects/$ID/pipelines", tmp_path, profiles) is None
     assert run("glab api projects/team%2Fapp/pipelines", tmp_path, profiles) is None
 
 

@@ -581,6 +581,23 @@ GITLAB_API_RULES: tuple[tuple[re.Pattern[str], frozenset[str], Kind], ...] = (
     # Creates the release's tag if it doesn't exist
     (re.compile(r"^releases$"), frozenset({"POST"}), "push"),
 )
+# Options that give gh api and glab api a body: without -X, the call is a POST
+GH_API_BODY_OPTIONS = frozenset({"-f", "--raw-field", "-F", "--field", "--input"})
+GLAB_API_BODY_OPTIONS = GH_API_BODY_OPTIONS | {"--form"}
+# A PATCH of a PR, gated where it may set the base (see gh_api)
+PULL_BASE_RULE: tuple[re.Pattern[str], frozenset[str], Kind] = (
+    re.compile(r"^pulls/\d+$", re.I),
+    frozenset({"PATCH"}),
+    "push",
+)
+# Where an API endpoint names its repository: the first path part and how
+# many parts follow it before the route (repos/<owner>/<repo>/...,
+# repositories/<id>/..., projects/<id>/...)
+API_PREFIXES = {"repos": 2, "repositories": 1, "projects": 1}
+# What check_api_expanded puts in place of an unexpanded part of an endpoint
+UNEXPANDED = "\x01"
+# At most this many unexpanded path parts are tried word by word
+MAX_UNEXPANDED_PARTS = 4
 # Options whose values only carry text (titles, bodies): an unexpanded value
 # there can't change what the gate checks
 GLAB_TEXT_OPTIONS = frozenset(
@@ -3000,11 +3017,16 @@ def gh_api(args: Sequence[str], ctx: Context) -> list[Action]:
             be read.
     """
     options, positionals = split_cobra(args, GH_API_VALUE_OPTIONS)
-    check_expanded(options, positionals, GH_API_TEXT_OPTIONS, "gh")
+    if not positionals or api_methods(options, GH_API_BODY_OPTIONS) == frozenset({"GET"}):
+        # A read: no gated route takes GET
+        return []
+    keys = [f.partition("=")[0] for f in option_values(options, *GH_API_FIELD_OPTIONS)]
+    rules = API_RULES
+    if any(k == "base" or "$" in k or "`" in k for k in keys) or "--input" in options:
+        rules += (PULL_BASE_RULE,)
+    check_api_expanded(options, positionals, GH_API_TEXT_OPTIONS, "gh", rules)
     methods = option_values(options, "-X", "--method")
     check_shell_expanded(options, positionals, methods)
-    if not positionals:
-        return []
     fields = option_values(options, "-f", "--raw-field", "-F", "--field")
     if methods:
         method = methods[-1].upper()
@@ -3885,6 +3907,166 @@ def glab_target(options: Mapping[str, list[str]], selector: str, ctx: Context) -
     return tuple(dict.fromkeys(repos)) or glab_default_repos(ctx)
 
 
+def api_methods(
+    options: Mapping[str, list[str]], body_options: frozenset[str]
+) -> frozenset[str] | None:
+    """Tell which HTTP methods a ``gh api`` or ``glab api`` call may use.
+
+    Args:
+        options: The call's options (see ``split_cobra``).
+        body_options: The options that make a call without ``-X`` a POST.
+
+    Returns:
+        The last ``-X``/``--method`` value, upper case; else POST with a
+        body option and GET without one; None if the method isn't expanded.
+    """
+    methods = option_values(options, "-X", "--method")
+    if methods:
+        method = methods[-1]
+        return None if "$" in method or "`" in method else frozenset({method.upper()})
+    return frozenset({"POST" if body_options & options.keys() else "GET"})
+
+
+def mark_unexpanded(word: str) -> str:
+    """Put ``UNEXPANDED`` in place of each part of a word that the shell expands.
+
+    Parts: ``$(...)`` and ``${...}`` (to their matching close), backquoted
+    text, ``$name``, ``$1`` and the special parameters (``$@``, ``$#``, ...).
+
+    Args:
+        word: A word, as the gate expanded it.
+
+    Returns:
+        The word with each such part marked.
+    """
+    out: list[str] = []
+    i, n = 0, len(word)
+    while i < n:
+        c = word[i]
+        if c == "`":
+            end = word.find("`", i + 1)
+            i = n if end < 0 else end + 1
+            out.append(UNEXPANDED)
+        elif c == "$" and i + 1 < n and word[i + 1] in "({":
+            close = ")" if word[i + 1] == "(" else "}"
+            depth, j = 0, i + 1
+            while j < n:
+                depth += (word[j] == word[i + 1]) - (word[j] == close)
+                j += 1
+                if depth == 0:
+                    break
+            i = j
+            out.append(UNEXPANDED)
+        elif c == "$" and i + 1 < n:
+            m = IDENTIFIER.match(word, i + 1)
+            i = m.end() if m else i + 2
+            out.append(UNEXPANDED)
+        else:
+            out.append(c)
+            i += 1
+    return "".join(out)
+
+
+def may_be_route(
+    endpoint: str,
+    methods: frozenset[str] | None,
+    rules: Sequence[tuple[re.Pattern[str], frozenset[str], Kind]],
+) -> bool:
+    """Tell whether an endpoint with unexpanded parts may be a gated route.
+
+    Each unexpanded part (``UNEXPANDED``, see ``mark_unexpanded``) counts as
+    one path part of any value, the way variables and substitutions are
+    used in practice (``repos/$R/issues/$N``); in the repository part, one
+    may also stand for ``<owner>/<repo>`` (``repos/$R/...``), and one that
+    starts the endpoint for the whole repository part (``$R/pulls/1/merge``
+    with ``R=repos/o/r``). The gate is no defence against a variable that
+    hides more path parts on purpose (``$PR/merge`` with
+    ``PR=repos/o/r/pulls/1``), except one that is the whole endpoint
+    (``-X PUT "$URL"``), which may be any route.
+
+    Args:
+        endpoint: The normalised endpoint, with unexpanded parts marked.
+        methods: The methods the call may use, or None for any.
+        rules: The gated routes below the repository (``API_RULES``,
+            ``GITLAB_API_RULES``).
+
+    Returns:
+        Whether a value of the unexpanded parts makes it a gated route.
+    """
+    rules = [r for r in rules if methods is None or methods & r[1]]
+    if not rules:
+        return False
+    # The literal words of the routes, and a number and a name for the others
+    words = {w for r in rules for w in re.findall(r"[A-Za-z_-]{2,}", r[0].pattern)} | {"1", "x"}
+    parts = endpoint.split("/")
+    if len(parts) == 1 and UNEXPANDED in parts[0]:
+        return True
+    if UNEXPANDED in parts[0]:
+        rests = [parts[1:]]
+    elif parts[0].lower() in API_PREFIXES:
+        skip = API_PREFIXES[parts[0].lower()]
+        rests = [parts[1 + skip :]]
+        if skip == 2 and UNEXPANDED in parts[1]:
+            rests.append(parts[2:])
+    else:
+        return False
+    for rest in rests:
+        open_parts = [i for i, part in enumerate(rest) if UNEXPANDED in part]
+        if len(open_parts) > MAX_UNEXPANDED_PARTS:
+            return True
+        for values in itertools.product(sorted(words), repeat=len(open_parts)):
+            filled = list(rest)
+            for i, value in zip(open_parts, values, strict=True):
+                filled[i] = value
+            path = "/".join(filled)
+            if any(pattern.match(path) for pattern, _, _ in rules):
+                return True
+    return False
+
+
+def check_api_expanded(
+    options: Mapping[str, list[str]],
+    positionals: Sequence[str],
+    text_options: frozenset[str],
+    tool: str,
+    rules: Sequence[tuple[re.Pattern[str], frozenset[str], Kind]],
+) -> None:
+    """Make sure an unexpanded word can't make a ``gh api`` or ``glab api`` write gated.
+
+    Reads pass before this check (no gated route takes GET). A write with
+    an unexpanded endpoint part, method or other option that isn't text
+    asks only if the endpoint may be a gated route (``may_be_route``):
+    review replies, comments and issue edits through variables pass.
+
+    Args:
+        options: The call's options.
+        positionals: The call's positional arguments; the first is the
+            endpoint.
+        text_options: The options whose values only carry text.
+        tool: ``gh`` or ``glab``, for the message.
+        rules: The gated routes of the tool's API.
+
+    Raises:
+        GateError: If such a word is unexpanded and the call may be gated.
+    """
+    words = [*positionals, *options]
+    words += [v for name, values in options.items() if name not in text_options for v in values]
+    unexpanded = [w for w in words if "$" in w or "`" in w]
+    if not unexpanded:
+        return
+    body = GLAB_API_BODY_OPTIONS if tool == "glab" else GH_API_BODY_OPTIONS
+    methods = api_methods(options, body)
+    marked = mark_unexpanded(positionals[0])
+    if tool == "glab":
+        marked = re.sub(r"^https?://[^/]+/", "", marked, flags=re.IGNORECASE)
+        marked = re.sub(r"/+", "/", re.split(r"[?#]", marked, maxsplit=1)[0]).strip("/")
+        endpoints = [re.sub(r"^(?:[^/]+/)*?api/v4/", "", marked).strip("/").removesuffix(".json")]
+    else:
+        endpoints = gh_endpoints(marked)
+    if any(may_be_route(e, methods, rules) for e in endpoints):
+        raise GateError(f"cannot tell what {tool} does: {unexpanded[0]!r} isn't expanded")
+
+
 def check_expanded(
     options: Mapping[str, list[str]],
     positionals: Sequence[str],
@@ -4014,9 +4196,10 @@ def glab_api(args: Sequence[str], ctx: Context) -> list[Action]:
             is a GraphQL mutation (whose target the gate can't tell).
     """
     options, positionals = split_cobra(args, GLAB_API_VALUE_OPTIONS)
-    check_expanded(options, positionals)
-    if not positionals:
+    if not positionals or api_methods(options, GLAB_API_BODY_OPTIONS) == frozenset({"GET"}):
+        # A read: no gated route takes GET
         return []
+    check_api_expanded(options, positionals, GLAB_TEXT_OPTIONS, "glab", GITLAB_API_RULES)
     fields = option_values(options, "-f", "--raw-field", "-F", "--field")
     methods = option_values(options, "-X", "--method")
     if methods:
