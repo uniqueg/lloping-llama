@@ -210,6 +210,11 @@ def test_protected_branches_still_deny(make_repo: Callable[..., Path], config: P
             id="blocker-loop",
         ),
         pytest.param('echo "`gh api x --jq \'"\\(.a)#\\(.b)"\'`"', id="backquotes"),
+        pytest.param(
+            "python3 -c \"s='run \\`git push\\` or \\`gh api *merge*\\` \\$(x)'\"",
+            id="escaped-backquotes",
+        ),
+        pytest.param('echo "a $((1 + 2)) b" | gh api x --jq "#\\(.a)"', id="arithmetic"),
     ],
 )
 def test_substitutions_in_double_quotes_are_read(
