@@ -6,6 +6,7 @@ The tests scan fixture directories under ``tmp_path``; no test calls gh, git or 
 from __future__ import annotations
 
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -13,7 +14,7 @@ import pytest
 import pinned_docs
 
 ROOT = Path(__file__).resolve().parent.parent
-WRAPPER = ROOT / "bin" / "pinned-docs"
+ENTRY = ROOT / "bin" / "pinned-docs"
 
 DEPLOY_MD = """\
 # Deploy example-service
@@ -82,32 +83,54 @@ def docs(tmp_path: Path) -> Path:
         },
     )
     (root / "link.md").symlink_to(outside / "secret.md")
+    (root / "linked-dir").symlink_to(outside, target_is_directory=True)
     return root
 
 
-def scan(docs: Path, *extra: str) -> tuple[int, list[list[str]]]:
-    """Run the helper's main function on the docs fixture for release 0.7.0.
+def run(*argv: str) -> tuple[int, list[str]]:
+    """Run the helper's main function.
 
     Args:
-        docs: The docs clone.
+        *argv: Command-line arguments.
+
+    Returns:
+        The exit status and the output lines.
+    """
+    lines: list[str] = []
+    status = pinned_docs.main(list(argv), out=lines.append)
+    return status, lines
+
+
+def scan(clone: Path, *extra: str, release: str = "0.7.0", name: str = "example-service") -> tuple[
+    int, list[list[str]]
+]:
+    """Run the scan subcommand on one clone.
+
+    Args:
+        clone: The clone.
         *extra: Further command-line arguments.
+        release: The release version.
+        name: The product name.
 
     Returns:
         The exit status and the output lines, split at tabs.
     """
-    lines: list[str] = []
-    status = pinned_docs.main(
-        [
-            "--release",
-            "0.7.0",
-            "--name",
-            "example-service",
-            *extra,
-            f"example-org/docs={docs}",
-        ],
-        out=lines.append,
+    status, lines = run(
+        "scan", "--release", release, "--name", name, *extra, f"example-org/docs={clone}"
     )
     return status, [line.split("\t") for line in lines]
+
+
+def places(rows: list[list[str]]) -> list[tuple[str, str, str]]:
+    """Reduce output rows to status, location and version, sorted.
+
+    Args:
+        rows: The output rows.
+
+    Returns:
+        The reduced rows.
+    """
+    return sorted((r[0], r[2], r[3]) for r in rows)
 
 
 def test_outdated_pins_block_the_release(docs: Path) -> None:
@@ -122,8 +145,7 @@ def test_outdated_pins_block_the_release(docs: Path) -> None:
 def test_current_and_ahead_pins_pass(docs: Path) -> None:
     """Pins at the release (also as a prefix) or ahead of it are listed, not blocking."""
     _, rows = scan(docs)
-    others = sorted((r[0], r[2], r[3]) for r in rows if r[0] != "BLOCKING")
-    assert others == [
+    assert [p for p in places(rows) if p[0] != "BLOCKING"] == [
         ("AHEAD", "ahead.md:1", "0.8.0-rc.1"),
         ("CURRENT", "current.md:1", "0.7.0"),
         ("CURRENT", "minor.md:1", "0.7"),
@@ -137,19 +159,103 @@ def test_tracked_repository_passes(docs: Path) -> None:
     tracked = [r for r in rows if r[0] == "TRACKED"]
     assert status == 0
     assert len(tracked) == 2
-    assert all(url in r[4] for r in tracked)
+    assert all(url in r[4] and "names the release" in r[4] for r in tracked)
 
 
 def test_no_pins(tmp_path: Path) -> None:
     """A clone without pins prints a single note and passes."""
-    lines: list[str] = []
     clone = write(tmp_path / "c", {"README.md": "Nothing here.\n"})
-    status = pinned_docs.main(
-        ["--release", "1.0.0", "--name", "example-service", f"example-org/c={clone}"],
-        out=lines.append,
-    )
+    status, lines = run("scan", "--release", "1.0.0", "--name", "x", f"example-org/c={clone}")
     assert status == 0
     assert lines == ["NONE\texample-org/c\t-\t-\tno pinned version of the product found"]
+
+
+@pytest.mark.parametrize(
+    ("rel", "line"),
+    [
+        ("blog/2026-11-tesk.md", "TESK 0.9.0 blog"),
+        ("news/tesk.md", "TESK 0.9.0 is out"),
+        ("Releases/0.8.0.md", "TESK 0.8.0 release page"),
+        ("release-notes/0.8.md", "TESK 0.8.0"),
+        ("changelogs/tesk.md", "TESK 0.8.0"),
+        ("guide.md", "# TESK 0.8.0 release page"),
+        ("guide.md", "Requires tesk >= 0.6.0"),
+        ("guide.md", "Since tesk 0.6.0, tasks can be cancelled."),
+        ("guide.md", "Added in tesk 0.6.0."),
+        ("guide.md", "Deprecated in TESK 0.6.0."),
+        ("guide.md", "Deploy tesk on Kubernetes 1.28 with release 2.0.0"),
+        ("package.json", '"tesk": ">=0.9.0"'),
+        ("values.yaml", "tesk: ~0.10"),
+        ("values.yaml", 'tesk_version: "^0.9.0"'),
+        ("values.yaml", "tesk: <1.0"),
+    ],
+)
+def test_no_false_blockers(tmp_path: Path, rel: str, line: str) -> None:
+    """History pages, headings, constraints and other tools' versions are no pins.
+
+    Args:
+        tmp_path: pytest's temporary directory.
+        rel: The file's path in the clone.
+        line: Its only line.
+    """
+    clone = write(tmp_path / "c", {rel: line + "\n"})
+    status, rows = scan(clone, release="1.0.0", name="tesk")
+    assert status == 0
+    assert [r[0] for r in rows] == ["NONE"]
+
+
+@pytest.mark.parametrize(
+    ("text", "line_no", "version"),
+    [
+        ("TESK_VERSION=0.9.0\n", 1, "0.9.0"),
+        ("tesk_version: 0.9.0\n", 1, "0.9.0"),
+        ('tesk_tag: "v0.9.0"\n', 1, "0.9.0"),
+        ("tesk_image: ghcr.io/example-org/tesk:0.9.0  # tesk 0.9.0\n", 1, "0.9.0"),
+        ("TESK-VERSION = 0.9.0\n", 1, "0.9.0"),
+        ("image:\n  tag: 0.9.0\n  repository: example-org/tesk\n", 2, "0.9.0"),
+        ("- tag: 0.9.0\n  repository: example-org/tesk\n", 1, "0.9.0"),
+        ("docker run example-org/tesk:0.9.0 --port 8080 1.2.3\n", 1, "0.9.0"),
+        ("Pull tesk release 0.9.0 and other 1.0.0\n", 1, "0.9.0"),
+        ("  repository: org/tesk\n  mirror: org/tesk\n  tag: 0.9.0\n", 3, "0.9.0"),
+    ],
+)
+def test_pin_forms(tmp_path: Path, text: str, line_no: int, version: str) -> None:
+    """Keyed variables, Helm values in any key order and inline pins are found, once each.
+
+    Args:
+        tmp_path: pytest's temporary directory.
+        text: The file's text.
+        line_no: The expected line of the pin.
+        version: The expected pinned version.
+    """
+    clone = write(tmp_path / "c", {"deploy.yaml": text})
+    status, rows = scan(clone, release="1.0.0", name="tesk")
+    assert status == 1
+    assert places(rows) == [("BLOCKING", f"deploy.yaml:{line_no}", version)]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "images:\n  - repository: example-org/tesk\n  - repository: example-org/other\n"
+        "    tag: 0.1.0\n",
+        "a:\n  repository: example-org/tesk\nb:\n  tag: 0.1.0\n",
+        "a:\n  repository: example-org/tesk\n\n  tag: 0.1.0\n",
+        "b:\n  tag: 0.1.0\na:\n  repository: example-org/tesk\n",
+        "Install tesk:\n  tag: 0.1.0\n",
+        "  tag: 0.1.0\n  mirror: org/tesk\n  repository: org/tesk\n",
+    ],
+)
+def test_window_stops_at_block_ends(tmp_path: Path, text: str) -> None:
+    """Keys of another list item, block or paragraph don't count as the product's pin.
+
+    Args:
+        tmp_path: pytest's temporary directory.
+        text: The file's text.
+    """
+    clone = write(tmp_path / "c", {"values.yaml": text})
+    _, rows = scan(clone, release="1.0.0", name="tesk")
+    assert [r[0] for r in rows] == ["NONE"]
 
 
 @pytest.mark.parametrize(
@@ -184,10 +290,12 @@ def test_compare(pinned: str, release: str, expected: str) -> None:
 @pytest.mark.parametrize(
     "argv",
     [
-        ["--release", "not-a-version", "--name", "x", "o/r=."],
-        ["--release", "1.0.0", "--name", "x", "no-equals-sign"],
-        ["--release", "1.0.0", "--name", "x", "--tracked", "o/r", "o/r=."],
-        ["--release", "1.0.0", "--name", "x", "o/r=/nonexistent/path"],
+        [],
+        ["scan", "--release", "not-a-version", "--name", "x", "o/r=."],
+        ["scan", "--release", "1.0.0", "--name", "x", "no-equals-sign"],
+        ["scan", "--release", "1.0.0", "--name", "x", "--tracked", "o/r", "o/r=."],
+        ["scan", "--release", "1.0.0", "--name", "x", "o/r=/nonexistent/path"],
+        ["repos", "../escape"],
     ],
 )
 def test_usage_errors(argv: list[str]) -> None:
@@ -201,12 +309,73 @@ def test_usage_errors(argv: list[str]) -> None:
     assert exc.value.code == 2
 
 
-def test_wrapper_runs_the_module(docs: Path) -> None:
-    """The bin/ wrapper runs the module and passes the exit status on."""
+def test_repos_lists_docs_repositories_and_scratch(tmp_path: Path) -> None:
+    """repos prints the overlay's docs repositories and a fresh scratch path."""
+    overlay = write(
+        tmp_path / "overlay",
+        {"orgs/example-org/docs-repos.txt": "# docs\n\nexample-org/docs  # main\nexample-org/ops\n"},
+    )
+    lines: list[str] = []
+    env = {"LLOPING_LLAMA_OVERLAY": str(overlay), "AGENT_CLONES": str(tmp_path / "clones")}
+    status = pinned_docs.main(
+        ["repos", "example-org", "--for", "example-service"], out=lines.append, environ=env
+    )
+    assert status == 0
+    assert lines[:2] == ["REPO\texample-org/docs", "REPO\texample-org/ops"]
+    kind, scratch = lines[2].split("\t")
+    assert kind == "SCRATCH"
+    assert scratch.startswith(str(tmp_path / "clones" / "example-service-pinned-"))
+    assert not Path(scratch).exists()
+
+
+def test_repos_scratch_defaults_to_agent_clones(tmp_path: Path) -> None:
+    """Without AGENT_CLONES, the scratch path lies under ~/Work/agent-clones."""
+    overlay = write(tmp_path / "o", {"orgs/example-org/docs-repos.txt": "example-org/docs\n"})
+    lines: list[str] = []
+    env = {"LLOPING_LLAMA_OVERLAY": str(overlay), "HOME": str(tmp_path / "home")}
+    pinned_docs.main(["repos", "example-org", "--for", "x"], out=lines.append, environ=env)
+    assert lines[-1].startswith(f"SCRATCH\t{tmp_path / 'home' / 'Work' / 'agent-clones'}/x-pinned-")
+
+
+@pytest.mark.parametrize(
+    ("env", "reason"),
+    [
+        ({}, "LLOPING_LLAMA_OVERLAY is not set"),
+        ({"LLOPING_LLAMA_OVERLAY": "/nonexistent"}, "no docs-repos.txt"),
+    ],
+)
+def test_repos_not_checked(env: dict[str, str], reason: str) -> None:
+    """Without the overlay's list, repos says the check didn't run, with exit 1.
+
+    Args:
+        env: The environment.
+        reason: Text the reason must contain.
+    """
+    lines: list[str] = []
+    status = pinned_docs.main(["repos", "example-org", "--for", "x"], out=lines.append, environ=env)
+    assert status == 1
+    assert len(lines) == 1
+    assert lines[0].startswith("NOT CHECKED\t")
+    assert reason in lines[0]
+
+
+def test_procedure_prints_the_reference() -> None:
+    """procedure prints the shared procedure that the reviewers follow."""
+    status, lines = run("procedure")
+    assert status == 0
+    text = "\n".join(lines)
+    assert "pinned-docs repos" in text
+    assert "gh issue list" in text
+    assert "advisory" in text
+
+
+def test_entry_point_runs_the_module(docs: Path) -> None:
+    """The bin/ entry point runs the module and passes the exit status on."""
     result = subprocess.run(
         [
-            "bash",
-            str(WRAPPER),
+            sys.executable,
+            str(ENTRY),
+            "scan",
             "--release",
             "0.7.0",
             "--name",
@@ -224,7 +393,7 @@ def test_wrapper_runs_the_module(docs: Path) -> None:
 def test_main_prints_to_stdout(docs: Path, capsys: pytest.CaptureFixture[str]) -> None:
     """Without an output function, main prints to stdout."""
     status = pinned_docs.main(
-        ["--release", "0.7.0", "--name", "example-service", f"example-org/docs={docs}"]
+        ["scan", "--release", "0.7.0", "--name", "example-service", f"example-org/docs={docs}"]
     )
     assert status == 1
     assert "BLOCKING" in capsys.readouterr().out
