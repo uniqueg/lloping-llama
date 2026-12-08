@@ -71,12 +71,13 @@ agent-ledger        POSIX,     records which agent owns which clone and resource
                     python3
                     >= 3.12
 pinned-docs         python3    pinned-docs repos <org> --for <repo> --release <v>: per docs
-                    >= 3.10,   repository from the overlay, the clone (below AGENT_CLONES, no
-                    $AGENT_    .env files) and gh api search commands to run; pinned-docs
+                    >= 3.10,   repository from the overlay, the clone (below AGENT_CLONES,
+                    $AGENT_    without checkout) and gh api search commands to run; pinned-docs
                     CLONES     scan --release <v> --name <name>... [--tracked
-                               <owner>/<repo>=<url>] <owner>/<repo>=<clone>...: places that
-                               pin the product, BLOCKING, TRACKED, CURRENT or AHEAD with
-                               path:line (exit 1, advisory, if blocking); pinned-docs
+                               <owner>/<repo>=<url>] <owner>/<repo>=<clone>...: places in
+                               the clones' git objects (or plain folders) that pin the
+                               product, BLOCKING, TRACKED, CURRENT or AHEAD with path:line
+                               (exit 1, advisory, if blocking); pinned-docs
                                procedure: the reviewers' procedure; see Reviewers; module in
                                lib/pinned_docs.py
 claude-notify       bash, jq,  claude-notify "<message>": push notification via ntfy; the URL

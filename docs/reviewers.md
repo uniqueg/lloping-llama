@@ -82,9 +82,10 @@ commands that only read, apart from shallow clones into a scratch directory:
 1. `pinned-docs repos <org> --for <repository> --release <version>` reads the docs repositories
    from your overlay's `orgs/<org>/docs-repos.txt` (one `<owner>/<repo>` per line, `#` starts a
    comment; found via `LLOPING_LLAMA_OVERLAY`) and prints, per repository, the exact commands to
-   run: a shallow, partial clone without checkout into a fresh scratch directory below
-   `AGENT_CLONES` (the agent clone root, see [Agent sweeper](sweeper.md)), a sparse checkout
-   that leaves out `.env` and `.env.*` files, the checkout, and one
+   run: a shallow clone without checkout
+   (`git clone git@github.com:<owner>/<repo>.git <dir> --depth 1 -q --no-checkout`) into a fresh
+   scratch directory below `AGENT_CLONES` (the agent clone root, see
+   [Agent sweeper](sweeper.md)), and one
    `gh api "search/issues?q=repo:<owner>/<repo>+is:open+<name>+<version>"` call for its open
    docs issues and PRs. Without the file, `AGENT_CLONES` or any usable repository, the check
    reports "not checked" as a low finding; it never passes silently. A line that isn't
@@ -92,7 +93,8 @@ commands that only read, apart from shallow clones into a scratch directory:
    `templates/settings.example.json` would match (`merge`, `hooks`, `secrets`, `..`, `-nc` ...),
    gets a "not checked" line instead of commands.
 2. The reviewer runs the printed commands; a docs issue or PR counts if it names the release.
-3. `pinned-docs scan` reads the clones and prints one line per pinned place:
+3. `pinned-docs scan` reads HEAD's files from each clone's git objects (`git ls-tree`,
+   `git cat-file --batch`; locally, without fetching) and prints one line per pinned place:
 
     ```text
     BLOCKING  example-org/docs  deploy/example-service.md:5  0.6.1  helm install ... --version 0.6.1
@@ -106,12 +108,13 @@ commands that only read, apart from shallow clones into a scratch directory:
     `appVersion:`, `targetRevision:` or `ref:` key next to a mention in the same block (Helm
     values, in either order). Constraints (`>=`, `^`, `~`), versions after "since", "added in" or
     "requires", Markdown headings, history folders (`blog`, `news`, `releases`, `release-notes`,
-    `changelog`) and changelog files don't count; `.env` files are never read, and a file that
-    can't be read is listed as "not checked". Versions compare by SemVer precedence; a shorter
-    pin covers its prefix (`0.7` is current for `0.7.3`). Exit status 1 means a line is blocking:
-    that is advisory, the reviewer confirms each `BLOCKING` line in its file before it reports it.
-4. The scratch directory is removed by its full path; a failed removal is reported, never retried
-   with other rights.
+    `changelog`) and changelog files don't count; `.env` files, symbolic links and submodules are
+    never read, and a file that can't be read is listed as "not checked". Versions compare by
+    SemVer precedence; a shorter pin covers its prefix (`0.7` is current for `0.7.3`). Exit
+    status 1 means a line is blocking: that is advisory, the reviewer confirms each `BLOCKING`
+    line in its file before it reports it.
+4. The scratch directory, which holds only git's objects, is removed by its full path; a failed
+   removal is reported, never retried with other rights.
 
 ## How to combine them
 
