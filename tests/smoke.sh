@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Smoke tests of the plugin's shell scripts: the status line, the align-repo
 # scripts, the Linux machine-file collector, the hooks and the version check;
-# and a syntax check of the workflow scripts (with node, if installed). Needs
+# and a syntax check of the workflow scripts and a stub run of pre-release-review
+# (with node, if installed). Needs
 # bash, jq; touches no network and no GitHub (a stub `gh` is put first on the
 # PATH).
 #
@@ -381,6 +382,8 @@ if command -v node >/dev/null; then
   # shellcheck disable=SC2016 # backticks for JavaScript, not this shell
   printf 'const x = `a`b`;\n' >"$work/broken.js"
   check "workflow syntax check catches a stray backtick" fails parses "$work/broken.js"
+  check "pre-release-review runs with stub agents (pinned-docs path)" \
+    node "$root/tests/workflow-stub.js" "$root/workflows/pre-release-review.js"
 else
   echo "skip  workflow syntax (no node)"
 fi

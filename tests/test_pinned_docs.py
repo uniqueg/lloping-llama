@@ -171,22 +171,24 @@ def test_env_files_are_never_read(tmp_path: Path) -> None:
     clone = write(
         tmp_path / "c",
         {
-            ".env": "TESK_VERSION=0.1.0\n",
-            "deploy/.env.local": "TESK_VERSION=0.1.0\n",
-            "deploy/.env.example": "TESK_VERSION=0.1.0\n",
+            ".env": "EXAMPLE_SERVICE_VERSION=0.1.0\n",
+            "deploy/.env.local": "EXAMPLE_SERVICE_VERSION=0.1.0\n",
+            "deploy/.env.example": "EXAMPLE_SERVICE_VERSION=0.1.0\n",
         },
     )
-    _, rows = scan(clone, release="1.0.0", name="tesk")
+    _, rows = scan(clone, release="1.0.0", name="example-service")
     assert places(rows) == [("BLOCKING", "deploy/.env.example:1", "0.1.0")]
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root reads files without permission")
 def test_unreadable_file_is_reported(tmp_path: Path) -> None:
     """A file that can't be read is reported as not checked; the scan goes on."""
-    clone = write(tmp_path / "c", {"a.md": "tesk 0.1.0\n", "b.md": "tesk 0.1.0\n"})
+    clone = write(
+        tmp_path / "c", {"a.md": "example-service 0.1.0\n", "b.md": "example-service 0.1.0\n"}
+    )
     (clone / "a.md").chmod(0)
     try:
-        status, rows = scan(clone, release="1.0.0", name="tesk")
+        status, rows = scan(clone, release="1.0.0", name="example-service")
     finally:
         (clone / "a.md").chmod(0o600)
     assert status == 1
@@ -226,15 +228,15 @@ def test_scan_reads_a_clone_without_checkout(tmp_path: Path) -> None:
     src = write(
         tmp_path / "src",
         {
-            "deploy/guide.md": "Install tesk 0.1.0 first.\n",
-            "deploy/.env.example": "TESK_VERSION=0.2.0\n",
-            ".env": "TESK_VERSION=0.3.0\n",
-            "deploy/.env.local": "TESK_VERSION=0.3.0\n",
-            "blog/tesk.md": "tesk 0.3.0\n",
-            "CHANGELOG.md": "tesk 0.3.0\n",
-            "logo.png": b"\x89PNG\x00tesk 0.3.0",
-            "big.txt": "tesk 0.3.0\n" + "x" * pinned_docs.MAX_BYTES,
-            "current.md": "tesk 1.0.0\n",
+            "deploy/guide.md": "Install example-service 0.1.0 first.\n",
+            "deploy/.env.example": "EXAMPLE_SERVICE_VERSION=0.2.0\n",
+            ".env": "EXAMPLE_SERVICE_VERSION=0.3.0\n",
+            "deploy/.env.local": "EXAMPLE_SERVICE_VERSION=0.3.0\n",
+            "blog/example-service.md": "example-service 0.3.0\n",
+            "CHANGELOG.md": "example-service 0.3.0\n",
+            "logo.png": b"\x89PNG\x00example-service 0.3.0",
+            "big.txt": "example-service 0.3.0\n" + "x" * pinned_docs.MAX_BYTES,
+            "current.md": "example-service 1.0.0\n",
         },
     )
     (src / "link.md").symlink_to("deploy/guide.md")
@@ -252,7 +254,7 @@ def test_scan_reads_a_clone_without_checkout(tmp_path: Path) -> None:
         env=GIT_ENV,
     )
     assert sorted(p.name for p in clone.iterdir()) == [".git"]
-    status, rows = scan(clone, release="1.0.0", name="tesk")
+    status, rows = scan(clone, release="1.0.0", name="example-service")
     assert status == 1
     assert places(rows) == [
         ("BLOCKING", "deploy/.env.example:1", "0.2.0"),
@@ -263,7 +265,9 @@ def test_scan_reads_a_clone_without_checkout(tmp_path: Path) -> None:
 
 def test_scan_never_fetches_missing_objects(tmp_path: Path) -> None:
     """Files whose objects a partial clone lacks are reported, not fetched."""
-    src = write(tmp_path / "src", {"a.md": "tesk 0.1.0\n", "b.md": "tesk 0.1.0\n"})
+    src = write(
+        tmp_path / "src", {"a.md": "example-service 0.1.0\n", "b.md": "example-service 0.1.0\n"}
+    )
     git(src, "init", "-q", "-b", "main")
     git(src, "config", "uploadpack.allowFilter", "true")
     git(src, "add", "--all")
@@ -275,7 +279,7 @@ def test_scan_never_fetches_missing_objects(tmp_path: Path) -> None:
         capture_output=True,
         env=GIT_ENV,
     )
-    status, rows = scan(clone, release="1.0.0", name="tesk")
+    status, rows = scan(clone, release="1.0.0", name="example-service")
     assert status == 0
     assert [r[:4] for r in rows] == [
         ["NOT CHECKED", "example-org/docs", "a.md", "unreadable"],
@@ -288,7 +292,7 @@ def test_scan_reports_a_clone_git_cannot_read(tmp_path: Path) -> None:
     """A clone whose git objects can't be listed is reported as not checked."""
     clone = tmp_path / "broken"
     (clone / ".git").mkdir(parents=True)
-    status, rows = scan(clone, release="1.0.0", name="tesk")
+    status, rows = scan(clone, release="1.0.0", name="example-service")
     assert status == 0
     assert rows[0][:4] == ["NOT CHECKED", "example-org/docs", ".git", "unreadable"]
 
@@ -304,21 +308,21 @@ def test_no_pins(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     ("rel", "line"),
     [
-        ("blog/2026-11-tesk.md", "TESK 0.9.0 blog"),
-        ("news/tesk.md", "TESK 0.9.0 is out"),
-        ("Releases/0.8.0.md", "TESK 0.8.0 release page"),
-        ("release-notes/0.8.md", "TESK 0.8.0"),
-        ("changelogs/tesk.md", "TESK 0.8.0"),
-        ("guide.md", "# TESK 0.8.0 release page"),
-        ("guide.md", "Requires tesk >= 0.6.0"),
-        ("guide.md", "Since tesk 0.6.0, tasks can be cancelled."),
-        ("guide.md", "Added in tesk 0.6.0."),
-        ("guide.md", "Deprecated in TESK 0.6.0."),
-        ("guide.md", "Deploy tesk on Kubernetes 1.28 with release 2.0.0"),
-        ("package.json", '"tesk": ">=0.9.0"'),
-        ("values.yaml", "tesk: ~0.10"),
-        ("values.yaml", 'tesk_version: "^0.9.0"'),
-        ("values.yaml", "tesk: <1.0"),
+        ("blog/2026-11-example-service.md", "EXAMPLE_SERVICE 0.9.0 blog"),
+        ("news/example-service.md", "EXAMPLE_SERVICE 0.9.0 is out"),
+        ("Releases/0.8.0.md", "EXAMPLE_SERVICE 0.8.0 release page"),
+        ("release-notes/0.8.md", "EXAMPLE_SERVICE 0.8.0"),
+        ("changelogs/example-service.md", "EXAMPLE_SERVICE 0.8.0"),
+        ("guide.md", "# EXAMPLE_SERVICE 0.8.0 release page"),
+        ("guide.md", "Requires example-service >= 0.6.0"),
+        ("guide.md", "Since example-service 0.6.0, tasks can be cancelled."),
+        ("guide.md", "Added in example-service 0.6.0."),
+        ("guide.md", "Deprecated in EXAMPLE_SERVICE 0.6.0."),
+        ("guide.md", "Deploy example-service on Kubernetes 1.28 with release 2.0.0"),
+        ("package.json", '"example-service": ">=0.9.0"'),
+        ("values.yaml", "example-service: ~0.10"),
+        ("values.yaml", 'example_service_version: "^0.9.0"'),
+        ("values.yaml", "example-service: <1.0"),
     ],
 )
 def test_no_false_blockers(tmp_path: Path, rel: str, line: str) -> None:
@@ -330,7 +334,7 @@ def test_no_false_blockers(tmp_path: Path, rel: str, line: str) -> None:
         line: Its only line.
     """
     clone = write(tmp_path / "c", {rel: line + "\n"})
-    status, rows = scan(clone, release="1.0.0", name="tesk")
+    status, rows = scan(clone, release="1.0.0", name="example-service")
     assert status == 0
     assert [r[0] for r in rows] == ["NONE"]
 
@@ -338,19 +342,28 @@ def test_no_false_blockers(tmp_path: Path, rel: str, line: str) -> None:
 @pytest.mark.parametrize(
     ("text", "line_no", "version"),
     [
-        ("TESK_VERSION=0.9.0\n", 1, "0.9.0"),
-        ("tesk_version: 0.9.0\n", 1, "0.9.0"),
-        ('tesk_tag: "v0.9.0"\n', 1, "0.9.0"),
-        ("tesk_image: ghcr.io/example-org/tesk:0.9.0  # tesk 0.9.0\n", 1, "0.9.0"),
-        ("TESK-VERSION = 0.9.0\n", 1, "0.9.0"),
-        ("TESK_VERSION=${TESK_VERSION:-0.9.0}\n", 1, "0.9.0"),
-        ("image: example-org/tesk:${TESK_TAG-0.9.0}\n", 1, "0.9.0"),
-        ("TESK_VERSION := 0.9.0\n", 1, "0.9.0"),
-        ("image:\n  tag: 0.9.0\n  repository: example-org/tesk\n", 2, "0.9.0"),
-        ("- tag: 0.9.0\n  repository: example-org/tesk\n", 1, "0.9.0"),
-        ("docker run example-org/tesk:0.9.0 --port 8080 1.2.3\n", 1, "0.9.0"),
-        ("Pull tesk release 0.9.0 and other 1.0.0\n", 1, "0.9.0"),
-        ("  repository: org/tesk\n  mirror: org/tesk\n  tag: 0.9.0\n", 3, "0.9.0"),
+        ("EXAMPLE_SERVICE_VERSION=0.9.0\n", 1, "0.9.0"),
+        ("example_service_version: 0.9.0\n", 1, "0.9.0"),
+        ('example_service_tag: "v0.9.0"\n', 1, "0.9.0"),
+        (
+            "example_service_image: ghcr.io/example-org/example-service:0.9.0"
+            "  # example-service 0.9.0\n",
+            1,
+            "0.9.0",
+        ),
+        ("EXAMPLE_SERVICE-VERSION = 0.9.0\n", 1, "0.9.0"),
+        ("EXAMPLE_SERVICE_VERSION=${EXAMPLE_SERVICE_VERSION:-0.9.0}\n", 1, "0.9.0"),
+        ("image: example-org/example-service:${EXAMPLE_SERVICE_TAG-0.9.0}\n", 1, "0.9.0"),
+        ("EXAMPLE_SERVICE_VERSION := 0.9.0\n", 1, "0.9.0"),
+        ("image:\n  tag: 0.9.0\n  repository: example-org/example-service\n", 2, "0.9.0"),
+        ("- tag: 0.9.0\n  repository: example-org/example-service\n", 1, "0.9.0"),
+        ("docker run example-org/example-service:0.9.0 --port 8080 1.2.3\n", 1, "0.9.0"),
+        ("Pull example-service release 0.9.0 and other 1.0.0\n", 1, "0.9.0"),
+        (
+            "  repository: org/example-service\n  mirror: org/example-service\n  tag: 0.9.0\n",
+            3,
+            "0.9.0",
+        ),
     ],
 )
 def test_pin_forms(tmp_path: Path, text: str, line_no: int, version: str) -> None:
@@ -363,7 +376,7 @@ def test_pin_forms(tmp_path: Path, text: str, line_no: int, version: str) -> Non
         version: The expected pinned version.
     """
     clone = write(tmp_path / "c", {"deploy.yaml": text})
-    status, rows = scan(clone, release="1.0.0", name="tesk")
+    status, rows = scan(clone, release="1.0.0", name="example-service")
     assert status == 1
     assert places(rows) == [("BLOCKING", f"deploy.yaml:{line_no}", version)]
 
@@ -371,14 +384,14 @@ def test_pin_forms(tmp_path: Path, text: str, line_no: int, version: str) -> Non
 @pytest.mark.parametrize(
     "text",
     [
-        "images:\n  - repository: example-org/tesk\n  - repository: example-org/other\n"
+        "images:\n  - repository: example-org/example-service\n  - repository: example-org/other\n"
         "    tag: 0.1.0\n",
-        "a:\n  repository: example-org/tesk\nb:\n  tag: 0.1.0\n",
-        "a:\n  repository: example-org/tesk\n\n  tag: 0.1.0\n",
-        "b:\n  tag: 0.1.0\na:\n  repository: example-org/tesk\n",
-        "  tag: 0.1.0\n  # org/tesk mirror\n  repository: org/tesk\n",
-        "- name: x\n  repository: org/tesk\n",
-        "a:\n  repository: org/tesk\n  b: 1\n  c: 2\n  d: 3\n  tag: 0.1.0\n",
+        "a:\n  repository: example-org/example-service\nb:\n  tag: 0.1.0\n",
+        "a:\n  repository: example-org/example-service\n\n  tag: 0.1.0\n",
+        "b:\n  tag: 0.1.0\na:\n  repository: example-org/example-service\n",
+        "  tag: 0.1.0\n  # org/example-service mirror\n  repository: org/example-service\n",
+        "- name: x\n  repository: org/example-service\n",
+        "a:\n  repository: org/example-service\n  b: 1\n  c: 2\n  d: 3\n  tag: 0.1.0\n",
     ],
 )
 def test_window_stops_at_block_ends(tmp_path: Path, text: str) -> None:
@@ -389,7 +402,7 @@ def test_window_stops_at_block_ends(tmp_path: Path, text: str) -> None:
         text: The file's text.
     """
     clone = write(tmp_path / "c", {"values.yaml": text})
-    _, rows = scan(clone, release="1.0.0", name="tesk")
+    _, rows = scan(clone, release="1.0.0", name="example-service")
     assert [r[0] for r in rows] == ["NONE"]
 
 
@@ -506,22 +519,58 @@ def test_repos_prints_commands_per_repository(tmp_path: Path) -> None:
     ]
 
 
-def test_clone_command_passes_the_settings_rules() -> None:
-    """The printed clone command matches the example's clone allow rule and no ask or deny rule."""
-    settings = json.loads((ROOT / "templates" / "settings.example.json").read_text())
-    command = pinned_docs.CLONE.format(
-        repo="example-org/docs", dir="/home/alice/agent-clones/pinned-abc123/example-org/docs"
-    )
+CLONES = "/home/alice/agent-clones"
+CLONE_COMMAND = pinned_docs.CLONE.format(
+    repo="example-org/docs", dir=f"{CLONES}/pinned-abc123/example-org/docs"
+)
+SEARCH_COMMAND = pinned_docs.SEARCH.format(
+    repo="example-org/docs", product="example-service", release="0.7.0"
+)
 
-    def matches(rule: str) -> bool:
-        inner = re.fullmatch(r"Bash\((.*)\)", rule)
-        return bool(inner) and fnmatch.fnmatchcase(command, inner[1]) if inner else False
 
-    allow = [r for r in settings["permissions"]["allow"] if r.startswith("Bash(git clone ")]
-    assert not allow or any(matches(r) for r in allow)
+def _rule_matches(rule: str, command: str) -> bool:
+    """Match a Bash permission rule like Claude Code: only ``*`` is a wildcard (any text)."""
+    inner = re.fullmatch(r"Bash\((.*)\)", rule)
+    if not inner:
+        return False
+    pattern = inner[1].replace("[", "[[]").replace("?", "[?]")
+    return fnmatch.fnmatchcase(command, pattern)
 
-    perms = settings["permissions"]
-    assert not [r for r in perms.get("ask", []) + perms.get("deny", []) if matches(r)]
+
+def _documented_rules() -> list[str]:
+    """Return the allow rules that the Permissions part of docs/reviewers.md lists."""
+    text = (ROOT / "docs" / "reviewers.md").read_text()
+    section = text[text.index("### Permissions") :]
+    block = section[section.index("```json") : section.index("```", section.index("```json") + 7)]
+    return [r.replace("<clones>", CLONES) for r in re.findall(r'"(Bash\(.*\))"', block)]
+
+
+def test_settings_example_allows_the_search_and_asks_nothing() -> None:
+    """The example allows the printed search; no ask or deny rule hits the search or the clone."""
+    perms = json.loads((ROOT / "templates" / "settings.example.json").read_text())["permissions"]
+    assert any(_rule_matches(r, SEARCH_COMMAND) for r in perms["allow"])
+    for command in (CLONE_COMMAND, SEARCH_COMMAND):
+        assert not [r for r in perms["ask"] + perms["deny"] if _rule_matches(r, command)], command
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        CLONE_COMMAND,
+        SEARCH_COMMAND,
+        "pinned-docs procedure",
+        "pinned-docs repos example-org --for example-service --release 0.7.0",
+    ],
+)
+def test_documented_rules_allow_the_printed_commands(command: str) -> None:
+    """Each command of the procedure matches an allow rule that docs/reviewers.md lists."""
+    assert any(_rule_matches(r, command) for r in _documented_rules()), command
+
+
+def test_documented_clone_rule_stays_in_the_scratch() -> None:
+    """The documented clone rule doesn't allow clones outside the clone root's scratch."""
+    outside = pinned_docs.CLONE.format(repo="example-org/docs", dir="/home/alice/elsewhere")
+    assert not any(_rule_matches(r, outside) for r in _documented_rules())
 
 
 def test_repos_reports_bad_and_duplicate_lines(tmp_path: Path) -> None:
