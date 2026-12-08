@@ -37,6 +37,7 @@ These apply to every project and persona; project `CLAUDE.md`/`AGENTS.md` files 
 ## Working with me
 
 - Before raising open points, check them against the project's decision records (plan, memory) and drop what's decided.
+- Claims from the web, in any output: link the source to the exact page (Markdown where it renders). Call a fact "confirmed" only if a current official page says it (the owner's own site, docs or repository, for the version or date claimed), never an archive or an aggregator; otherwise say "unconfirmed" and name the source.
 - In decision records, mark details from your own proposal (not my requirement) with "(Claude's proposal)". Deviating from such a detail is your decision while my goal holds: record it as an amendment and name it in the next summary; don't ask me.
 - A bare "continue" or "go on" is no answer to open questions: resume only decided work and ask them again.
 - Don't ask about something I just did on purpose, unless it breaks a hard rule.
@@ -63,8 +64,7 @@ These apply to every project and persona; project `CLAUDE.md`/`AGENTS.md` files 
 
 ## GitHub Actions
 
-- Before writing or changing a workflow, read the kit's `agents/contract-reviewer.md` ("GitHub Actions conventions"). `ci.yml` has no `paths:` filters. Each workflow with required checks has one gate job (`passed` / `CI passed` in `ci.yml`), with `needs:` on all other jobs and `if: always()`, failing if any of them failed or was cancelled (only intended skips pass); the ruleset requires only the gate plus external checks that report on every PR. Before adding a workflow, check whether its jobs belong in `ci.yml`.
-- Renaming the gate or adding a required check needs the maintainer to change the ruleset: open the PR, let the new check report once, ask me to switch the ruleset, then merge and update open PR branches.
+- Before changing a workflow, read the kit's `agents/contract-reviewer.md` ("GitHub Actions conventions"): no `paths:` filters in `ci.yml`; one gate job per workflow with required checks; the ruleset requires only the gates and external checks that report on every PR. A renamed gate or new required check: open its PR, let it report once, ask me to switch the ruleset, then merge and update open PRs.
 
 ## GitLab
 
