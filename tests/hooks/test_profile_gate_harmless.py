@@ -315,6 +315,9 @@ def test_substitutions_in_double_quotes_are_read(
         ),
         pytest.param("echo \"$(git push origin HEAD:'main') # \\(x)#\"", id="push"),
         pytest.param("echo \"`git push origin HEAD:'main'`\"", id="push-backquotes"),
+        pytest.param(
+            "echo \"$(echo 'a\"b')\" && $'\\x67it' push origin HEAD:main", id="ansi-c-after"
+        ),
     ],
 )
 def test_gated_commands_in_double_quoted_substitutions_are_checked(
