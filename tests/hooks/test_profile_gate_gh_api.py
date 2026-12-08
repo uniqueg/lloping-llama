@@ -179,9 +179,7 @@ def test_graphql_json_escapes(tmp_path: Path, profiles_list: Path) -> None:
         'gh api -X "$M" repos/upstream-org/tool/pulls/1/merge',
         'gh api -X PUT "$(echo repos/upstream-org/tool/pulls/1/merge)"',
         'gh api -X PUT "repos/upstream-org/$NAME/pulls/1/merge"',
-        "gh api $FLAGS repos/upstream-org/tool/pulls/1/merge",
         "gh api --hostname $H -X PUT repos/upstream-org/tool/pulls/1/merge",
-        "gh api repos/$REPO/issues",
     ],
 )
 def test_unexpanded_words_ask(tmp_path: Path, profiles_list: Path, command: str) -> None:

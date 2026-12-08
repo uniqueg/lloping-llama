@@ -509,7 +509,7 @@ def test_expansions_still_deny_protected_branches(tmp_path: Path, config: Path) 
         f"ln -sf other.json f.json; gh api -X PUT {CONTENTS} --input f.json",
         f"printf main > b.txt && gh api -X PUT {CONTENTS} -F branch=@b.txt -f message=m",
         f"cat other.json | gh api -X PUT {CONTENTS} --input f.json",
-        f"gh api -X PUT {CONTENTS} --input f.json -f x=$(cp other.json f.json)",
+        f'gh api -X PUT {CONTENTS} --input f.json -f x="$(cp other.json f.json)"',
         f"true; gh api {REFS} --input ref.json",
     ],
 )
