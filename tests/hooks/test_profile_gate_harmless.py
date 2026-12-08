@@ -684,6 +684,10 @@ def test_gh_merges_with_hidden_targets_ask(repo: Path, config: Path, command: st
         pytest.param("gh pr merge 5 --squash", id="plain"),
         pytest.param('gh pr merge "$(cat n)" --repo you/tool --squash', id="quoted"),
         pytest.param("gh repo set-default --view && gh pr merge 5 --squash", id="view-default"),
+        pytest.param(
+            "gh pr merge 5 --repo you/tool --squash --match-head-commit $(git rev-parse HEAD)",
+            id="repo-before-cut",
+        ),
     ],
 )
 def test_gh_merges_with_known_targets_pass(repo: Path, config: Path, command: str) -> None:

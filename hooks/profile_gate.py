@@ -749,6 +749,8 @@ class Shell:
             or a here-document body read as commands).
         any_switches: Whether any command of the line may do so, wherever
             it stands.
+        gh_default: Whether an earlier ``gh repo set-default`` changed the
+            repository that gh targets (see ``gh_default_repos``).
         later: Whether a command may run after or alongside a command that
             follows it in the line (a pipeline, ``&``, ``coproc``, a loop, a
             here-document body read as commands, a function body or a
@@ -775,6 +777,7 @@ class Shell:
     switched: bool = False
     line_switches: bool = False
     any_switches: bool = False
+    gh_default: bool = False
     later: bool = False
     anywhere: bool = False
 
@@ -2882,6 +2885,7 @@ def git_actions(words: Sequence[str], ctx: Context, depth: int) -> list[Action]:
             switched=ctx.shell.switched,
             line_switches=ctx.shell.line_switches,
             any_switches=ctx.shell.any_switches,
+            gh_default=ctx.shell.gh_default,
             later=ctx.shell.later,
             anywhere=ctx.shell.anywhere,
         )
@@ -2940,6 +2944,8 @@ def gh_default_repos(ctx: Context) -> tuple[str, ...]:
 
     ``GH_REPO`` wins; then a remote marked by ``gh repo set-default``;
     otherwise every remote counts, so that the strictest profile applies.
+    After ``gh repo set-default`` or a ``git config`` of ``remote.*`` keys
+    (``gh-resolved``) earlier in the line, the gate can't read the default.
 
     Args:
         ctx: The command's context.
@@ -2955,6 +2961,11 @@ def gh_default_repos(ctx: Context) -> tuple[str, ...]:
         repo = repo_from_gh_arg(gh_repo)
         if repo:
             return (repo,)
+    if ctx.shell.gh_default or ctx.shell.remote_config:
+        raise GateError(
+            "cannot tell which repository gh targets: an earlier command in the same line"
+            " changes gh's default repository or the remotes; name it with --repo"
+        )
     names = (run_git(["remote"], ctx) or "").split()
     names.sort(key=lambda n: GH_REMOTE_ORDER.index(n) if n in GH_REMOTE_ORDER else 3)
     repos: list[str] = []
@@ -3049,7 +3060,20 @@ def gh_actions(words: Sequence[str], ctx: Context) -> list[Action]:
     head, rest = command_head(words)
     if asks_help(rest):
         return []
+    if head == ["repo", "set-default"] and not {"-v", "--view"} & set(rest):
+        # Changes the repository that later gh commands of the line target
+        ctx.shell.gh_default = True
     if head == ["pr", "merge"]:
+        cut = next((i for i, w in enumerate(rest) if cut_at_substitution([w])), None)
+        if cut is not None and not any(
+            a in ("-R", "--repo") or a.startswith(("--repo=", "-R")) for a in rest[:cut]
+        ):
+            # The words after the substitution (--repo, ...) are lost; with
+            # --repo before it, they would have to name another one
+            raise GateError(
+                "cannot tell what gh pr merge does: an argument isn't expanded and may hide"
+                " the ones after it; quote it or put it in a variable first"
+            )
         return gh_pr_merge(rest, ctx)
     if head == ["pr", "edit"]:
         return gh_pr_edit(rest, ctx)
