@@ -5,6 +5,7 @@ The tests scan fixture directories under ``tmp_path``; no test calls gh, git or 
 
 from __future__ import annotations
 
+import fnmatch
 import json
 import os
 import re
@@ -194,6 +195,81 @@ def test_unreadable_file_is_reported(tmp_path: Path) -> None:
     assert places(rows[1:]) == [("BLOCKING", "b.md:1", "0.1.0")]
 
 
+GIT_ENV = {
+    **os.environ,
+    "GIT_CONFIG_GLOBAL": os.devnull,
+    "GIT_CONFIG_NOSYSTEM": "1",
+    "GIT_AUTHOR_NAME": "Test",
+    "GIT_AUTHOR_EMAIL": "test@example.org",
+    "GIT_COMMITTER_NAME": "Test",
+    "GIT_COMMITTER_EMAIL": "test@example.org",
+}
+
+
+def git(repo: Path, *args: str) -> str:
+    """Run git in a test repository, without signing or user config.
+
+    Args:
+        repo: The repository.
+        *args: The git arguments.
+
+    Returns:
+        The standard output.
+    """
+    return subprocess.run(
+        ["git", "-C", str(repo), *args], check=True, capture_output=True, text=True, env=GIT_ENV
+    ).stdout
+
+
+def test_scan_reads_a_clone_without_checkout(tmp_path: Path) -> None:
+    """A clone made with --no-checkout is read from its git objects, with the same skips."""
+    src = write(
+        tmp_path / "src",
+        {
+            "deploy/guide.md": "Install tesk 0.1.0 first.\n",
+            "deploy/.env.example": "TESK_VERSION=0.2.0\n",
+            ".env": "TESK_VERSION=0.3.0\n",
+            "deploy/.env.local": "TESK_VERSION=0.3.0\n",
+            "blog/tesk.md": "tesk 0.3.0\n",
+            "CHANGELOG.md": "tesk 0.3.0\n",
+            "logo.png": b"\x89PNG\x00tesk 0.3.0",
+            "big.txt": "tesk 0.3.0\n" + "x" * pinned_docs.MAX_BYTES,
+            "current.md": "tesk 1.0.0\n",
+        },
+    )
+    (src / "link.md").symlink_to("deploy/guide.md")
+    git(src, "init", "-q", "-b", "main")
+    git(src, "add", "--all")
+    git(src, "commit", "-q", "-m", "init")
+    head = git(src, "rev-parse", "HEAD").strip()
+    git(src, "update-index", "--add", "--cacheinfo", f"160000,{head},vendor/sub")
+    git(src, "commit", "-q", "-m", "submodule")
+    clone = tmp_path / "clone"
+    subprocess.run(
+        ["git", "clone", f"file://{src}", str(clone), "--depth", "1", "-q", "--no-checkout"],
+        check=True,
+        capture_output=True,
+        env=GIT_ENV,
+    )
+    assert sorted(p.name for p in clone.iterdir()) == [".git"]
+    status, rows = scan(clone, release="1.0.0", name="tesk")
+    assert status == 1
+    assert places(rows) == [
+        ("BLOCKING", "deploy/.env.example:1", "0.2.0"),
+        ("BLOCKING", "deploy/guide.md:1", "0.1.0"),
+        ("CURRENT", "current.md:1", "1.0.0"),
+    ]
+
+
+def test_scan_reports_a_clone_git_cannot_read(tmp_path: Path) -> None:
+    """A clone whose git objects can't be listed is reported as not checked."""
+    clone = tmp_path / "broken"
+    (clone / ".git").mkdir(parents=True)
+    status, rows = scan(clone, release="1.0.0", name="tesk")
+    assert status == 0
+    assert rows[0][:4] == ["NOT CHECKED", "example-org/docs", ".git", "unreadable"]
+
+
 def test_no_pins(tmp_path: Path) -> None:
     """A clone without pins prints a single note and passes."""
     clone = write(tmp_path / "c", {"README.md": "Nothing here.\n"})
@@ -380,7 +456,7 @@ def repos(
 
 
 def test_repos_prints_commands_per_repository(tmp_path: Path) -> None:
-    """Repos prints each repository's clone, sparse checkout, switch and search, and a scratch."""
+    """Repos prints each repository's clone and search commands, and a scratch directory."""
     status, rows = repos(tmp_path, "# docs\n\nexample-org/docs  # main\nexample-org/ops\n")
     assert status == 0
     scratch = rows[-1][1]
@@ -388,21 +464,13 @@ def test_repos_prints_commands_per_repository(tmp_path: Path) -> None:
     assert scratch.startswith(str(tmp_path / "clones" / "pinned-"))
     assert not Path(scratch).exists()
     clone = f"{scratch}/example-org/docs"
-    assert rows[:5] == [
+    assert rows[:3] == [
         ["REPO", "example-org/docs", clone],
         [
             "RUN",
             "example-org/docs",
-            f"git clone git@github.com:example-org/docs.git {clone}"
-            " --depth 1 -q --filter=blob:none --no-checkout",
+            f"git clone git@github.com:example-org/docs.git {clone} --depth 1 -q --no-checkout",
         ],
-        [
-            "RUN",
-            "example-org/docs",
-            f"git -C {clone} sparse-checkout set --no-cone '/*' '!.env' '!.env.*' '!**/.env'"
-            " '!**/.env.*' '.env.example' '**/.env.example'",
-        ],
-        ["RUN", "example-org/docs", f"git -C {clone} switch -q --detach HEAD"],
         [
             "SEARCH",
             "example-org/docs",
@@ -410,9 +478,27 @@ def test_repos_prints_commands_per_repository(tmp_path: Path) -> None:
             ' --jq ".items[].html_url"',
         ],
     ]
-    assert [r[:2] for r in rows[5:10]] == [["REPO", "example-org/ops"]] + [
-        [kind, "example-org/ops"] for kind in ("RUN", "RUN", "RUN", "SEARCH")
+    assert [r[:2] for r in rows[3:6]] == [
+        [kind, "example-org/ops"] for kind in ("REPO", "RUN", "SEARCH")
     ]
+
+
+def test_clone_command_passes_the_settings_rules() -> None:
+    """The printed clone command matches the example's clone allow rule and no ask or deny rule."""
+    settings = json.loads((ROOT / "templates" / "settings.example.json").read_text())
+    command = pinned_docs.CLONE.format(
+        repo="example-org/docs", dir="/home/alice/agent-clones/pinned-abc123/example-org/docs"
+    )
+
+    def matches(rule: str) -> bool:
+        inner = re.fullmatch(r"Bash\((.*)\)", rule)
+        return bool(inner) and fnmatch.fnmatchcase(command, inner[1]) if inner else False
+
+    allow = [r for r in settings["permissions"]["allow"] if r.startswith("Bash(git clone ")]
+    assert not allow or any(matches(r) for r in allow)
+
+    perms = settings["permissions"]
+    assert not [r for r in perms.get("ask", []) + perms.get("deny", []) if matches(r)]
 
 
 def test_repos_reports_bad_and_duplicate_lines(tmp_path: Path) -> None:
