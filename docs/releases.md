@@ -3,7 +3,8 @@
 The release procedures of the global rules (`rules/global.md`, "Release notes" and "Releases"). The
 rules keep the principles (when to release, what goes into a release, how dependent repositories
 stay compatible) and point here for the steps. Read this page before you propose a version, hand
-over tag commands, or suggest any manual step in a running or failed release.
+over tag commands, run a release dry run or push a test tag, or suggest any manual step in a
+running or failed release, and after a release is published.
 
 ## Release notes
 

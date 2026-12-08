@@ -33,6 +33,12 @@ board sweeps
 When the file goes over its budget, move a procedure out the same way rather than raising the
 budget.
 
+Write pointers in one of these forms, which `tests/test_rules_pointers.py` checks in CI: the kit's
+`` `path` `` with an optional section, as in the kit's `` `docs/rules.md` ("Board sweeps") `` (the
+file must exist and have that heading; a section in any other form fails the test); the kit's
+`<name>` skill or the `<name>` skill (`skills/<name>/SKILL.md` must exist); and reviewer agents in
+backticks, `` `<name>-reviewer` `` (`agents/<name>-reviewer.md` must exist).
+
 The parts that name people, organizations, hosts or local paths don't belong in the kit. Keep them
 in your overlay, in the same sections (e.g. `me/rules.md`). Import both from your user memory
 file, kit first, or import only your overlay's `CLAUDE.md`, which already imports both (the
