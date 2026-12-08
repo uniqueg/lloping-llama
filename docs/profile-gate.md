@@ -42,7 +42,8 @@ folder.
 
 Without the plugin, register the script yourself, next to the `env` entry above. Keep the
 `hooks/` folder whole: `profile_gate.py` imports its parts (`profile_gate_*.py`) from the folder it
-runs from; if one is missing, the hook fails and asks before every Bash command.
+runs from (the wrapper unsets `PYTHONSAFEPATH`, which would keep that folder off `sys.path`); if
+one is missing, the hook fails and asks before every Bash command.
 
 ```json
 {

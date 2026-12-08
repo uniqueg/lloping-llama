@@ -125,6 +125,10 @@ out=$(env -u LLOPING_LLAMA_PROFILES bash "$gate" <<<"$merge")
 check "profile-gate is silent without profiles" test -z "$out"
 out=$(LLOPING_LLAMA_PROFILES=$profiles bash "$gate" <<<'{"tool_name":"Bash","tool_input":{"command":"ls"}}')
 check "profile-gate is silent for ungated commands" test -z "$out"
+# PYTHONSAFEPATH keeps the script's folder off sys.path, where the gate's
+# parts (profile_gate_*.py) live
+out=$(PYTHONSAFEPATH=1 LLOPING_LLAMA_PROFILES=$profiles bash "$gate" <<<'{"tool_name":"Bash","tool_input":{"command":"ls"}}')
+check "profile-gate imports its parts with PYTHONSAFEPATH" test -z "$out"
 out=$(LLOPING_LLAMA_PROFILES=$profiles LLOPING_LLAMA_STATE_DIR=$work/gate bash "$gate" <<<"$merge")
 if python3 -c 'import yaml' >/dev/null 2>&1 || command -v uv >/dev/null 2>&1; then
   check "profile-gate denies a contributor merge" grep -q '"permissionDecision": "deny"' <<<"$out"
