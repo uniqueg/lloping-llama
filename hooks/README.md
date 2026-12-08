@@ -22,7 +22,8 @@ docs page "Messages". The ExitPlanMode guard needs nothing but `python3`; see
 ```text
 Hook          Files                               Docs
 ------------  ----------------------------------  ---------------------
-profile-gate  profile-gate, profile_gate.py       docs/profile-gate.md
+profile-gate  profile-gate, profile_gate.py,      docs/profile-gate.md
+              profile_gate_*.py (its parts)
 pre-push      pre-push-checks.sh                  docs/reference.md#hooks
 deny-env      deny-env-files.sh                   docs/reference.md#hooks
 notify        ../bin/claude-notify                docs/reference.md#bin
