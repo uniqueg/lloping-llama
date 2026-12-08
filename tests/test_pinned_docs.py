@@ -82,7 +82,7 @@ def docs(tmp_path: Path) -> Path:
             "CHANGELOG.md": "- example-service 0.5.0 released\n",
             "unrelated.md": "example-service-ui 0.1.0 and py-example-service 0.2.0\n",
             "image.png": b"\x89PNG\x00example-service 0.1.0",
-            ".git/config": "example-service 0.1.0\n",
+            "vendor/.git/config": "example-service 0.1.0\n",
             "big.txt": "example-service 0.1.0\n" + "x" * pinned_docs.MAX_BYTES,
         },
     )
@@ -258,6 +258,29 @@ def test_scan_reads_a_clone_without_checkout(tmp_path: Path) -> None:
         ("BLOCKING", "deploy/.env.example:1", "0.2.0"),
         ("BLOCKING", "deploy/guide.md:1", "0.1.0"),
         ("CURRENT", "current.md:1", "1.0.0"),
+    ]
+
+
+def test_scan_never_fetches_missing_objects(tmp_path: Path) -> None:
+    """Files whose objects a partial clone lacks are reported, not fetched."""
+    src = write(tmp_path / "src", {"a.md": "tesk 0.1.0\n", "b.md": "tesk 0.1.0\n"})
+    git(src, "init", "-q", "-b", "main")
+    git(src, "config", "uploadpack.allowFilter", "true")
+    git(src, "add", "--all")
+    git(src, "commit", "-q", "-m", "init")
+    clone = tmp_path / "clone"
+    subprocess.run(
+        ["git", "clone", f"file://{src}", str(clone), "--filter=blob:none", "--no-checkout"],
+        check=True,
+        capture_output=True,
+        env=GIT_ENV,
+    )
+    status, rows = scan(clone, release="1.0.0", name="tesk")
+    assert status == 0
+    assert [r[:4] for r in rows] == [
+        ["NOT CHECKED", "example-org/docs", "a.md", "unreadable"],
+        ["NOT CHECKED", "example-org/docs", "b.md", "unreadable"],
+        ["NONE", "example-org/docs", "-", "-"],
     ]
 
 

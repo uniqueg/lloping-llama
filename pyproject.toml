@@ -55,6 +55,7 @@ convention = "google"
 # subprocess runs git with fixed arguments; tests use assert
 "hooks/profile_gate.py" = ["S603", "S607"]
 "skills/*/scripts/*.py" = ["S603", "S607"]
+"lib/*.py" = ["S603", "S607"]
 "tests/**" = ["S101", "S603", "S607"]
 
 [tool.ruff.lint.isort]

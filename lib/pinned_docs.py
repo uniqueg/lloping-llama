@@ -2,15 +2,16 @@
 
 Run as ``pinned-docs`` (``bin/pinned-docs``) by the pre-release review and the contract
 reviewer, which follow the procedure that ``pinned-docs procedure`` prints
-(``lib/pinned-docs.md``). The module touches no network and no git: the caller clones the
-repositories and looks for docs issues and PRs.
+(``lib/pinned-docs.md``). The module touches no network: the caller clones the repositories
+(without checkout) and looks for docs issues and PRs; ``scan`` reads the clones' files from
+their git objects with local git commands.
 
 Subcommands:
 
 - ``repos <org> --for <product> --release <v>``: per repository listed in
   ``$LLOPING_LLAMA_OVERLAY/orgs/<org>/docs-repos.txt``, a ``REPO`` line with its clone
-  directory, ``RUN`` lines with the clone, sparse checkout (no ``.env`` files) and switch
-  commands, and a ``SEARCH`` line with the ``gh api search/issues`` call for its open docs issues
+  directory, a ``RUN`` line with the clone command (shallow, without checkout), and a
+  ``SEARCH`` line with the ``gh api search/issues`` call for its open docs issues
   and PRs; a ``NOT CHECKED`` line instead for a line that isn't ``<owner>/<repo>`` or a name
   that a ``gh api`` deny rule or a ``git`` ask or deny rule of the kit's settings example would
   match. Then a ``SCRATCH`` line: a fresh directory under ``$AGENT_CLONES``. Without the list,
@@ -32,6 +33,7 @@ import argparse
 import os
 import re
 import secrets
+import subprocess
 import sys
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from pathlib import Path
@@ -99,12 +101,11 @@ GIT_RULES_RE = re.compile(
     r"--u|--co|--te|--ref|--rec|--sep|--bun| -c| -u|-qc|-qu|-vc|-nc|ext::|\.\.|--git-dir"
     r"|--work-tree|--exec-path|--upload-pack|--receive-pack|sshCommand"
 )
-CLONE = "git clone git@github.com:{repo}.git {dir} --depth 1 -q --filter=blob:none --no-checkout"
-SPARSE = (
-    "git -C {dir} sparse-checkout set --no-cone '/*' '!.env' '!.env.*' '!**/.env'"
-    " '!**/.env.*' '.env.example' '**/.env.example'"
-)
-SWITCH = "git -C {dir} switch -q --detach HEAD"
+#: The clone: shallow and without checkout, so no file (``.env`` included) lands on disk;
+#: ``scan`` reads HEAD's files from the git objects.
+CLONE = "git clone git@github.com:{repo}.git {dir} --depth 1 -q --no-checkout"
+#: Environment for the local git calls: never prompt, never fetch missing objects.
+GIT_ENV = {"GIT_TERMINAL_PROMPT": "0", "GIT_NO_LAZY_FETCH": "1", "GIT_OPTIONAL_LOCKS": "0"}
 SEARCH = 'gh api "search/issues?q=repo:{repo}+is:open+{product}+{release}" --jq ".items[].html_url"'
 
 
@@ -203,6 +204,83 @@ def _is_env(name: str) -> bool:
     return name != ".env.example" and (name == ".env" or name.startswith(".env."))
 
 
+def _skipped(rel: str) -> bool:
+    """Tell whether a file is never scanned because of its path.
+
+    Args:
+        rel: The path relative to the clone, with ``/``.
+
+    Returns:
+        True for files in tooling, build or history directories, ``.env`` files and history
+        files.
+    """
+    parts = rel.split("/")
+    name = parts[-1]
+    return (
+        any(part.lower() in SKIP_DIRS for part in parts[:-1])
+        or _is_env(name)
+        or Path(name).stem.lower() in HISTORY_STEMS
+    )
+
+
+def git_files(root: Path) -> Iterator[tuple[str, str | None]]:
+    """List the text files of HEAD in a clone's git objects, with their text.
+
+    For clones made with ``--no-checkout``: reads ``git ls-tree`` and ``git cat-file --batch``
+    locally (no network, no lazy fetch) and skips what ``text_files`` skips, plus symbolic
+    links (mode 120000) and submodules.
+
+    Args:
+        root: The clone's directory.
+
+    Yields:
+        The path and the text (None if git can't read it), in sorted order; ``.git`` with None
+        if git can't list the files.
+    """
+    env = {**os.environ, **GIT_ENV}
+    try:
+        listing = subprocess.run(
+            ["git", "-C", str(root), "ls-tree", "-r", "-z", "-l", "--full-tree", "HEAD"],
+            capture_output=True,
+            check=True,
+            env=env,
+        ).stdout
+    except (OSError, subprocess.CalledProcessError):
+        yield ".git", None
+        return
+    wanted: list[tuple[str, str]] = []
+    for entry in listing.split(b"\0"):
+        meta, _, path = entry.partition(b"\t")
+        fields = meta.split()
+        if len(fields) != 4 or fields[1] != b"blob" or fields[0] == b"120000":
+            continue
+        rel = path.decode(errors="replace")
+        too_big = fields[3].isdigit() and int(fields[3]) > MAX_BYTES
+        if not _skipped(rel) and not too_big:
+            wanted.append((rel, fields[2].decode()))
+    wanted.sort()
+    batch = subprocess.run(
+        ["git", "-C", str(root), "cat-file", "--batch"],
+        input="".join(f"{sha}\n" for _, sha in wanted).encode(),
+        capture_output=True,
+        check=False,
+        env=env,
+    ).stdout
+    pos = 0
+    for rel, _ in wanted:
+        end = batch.find(b"\n", pos)
+        header = batch[pos:end].split() if end >= 0 else []
+        if len(header) != 3:
+            pos = end + 1
+            yield rel, None
+            continue
+        size = int(header[2])
+        data = batch[end + 1 : end + 1 + size]
+        pos = end + 1 + size + 1
+        if b"\0" not in data:
+            yield rel, data.decode(errors="replace")
+
+
 def text_files(root: Path) -> Iterator[tuple[str, str | None]]:
     """List the text files of a clone that may pin a version, with their text.
 
@@ -222,9 +300,9 @@ def text_files(root: Path) -> Iterator[tuple[str, str | None]]:
         dirs[:] = sorted(d for d in dirs if d.lower() not in SKIP_DIRS)
         for name in sorted(files):
             path = Path(directory, name)
-            if path.is_symlink() or _is_env(name) or path.stem.lower() in HISTORY_STEMS:
-                continue
             rel = path.relative_to(root).as_posix()
+            if path.is_symlink() or _skipped(rel):
+                continue
             try:
                 if path.stat().st_size > MAX_BYTES:
                     continue
@@ -403,7 +481,9 @@ def _scan(
     blocking = False
     for repo, directory in clones.items():
         found = False
-        for rel, text in text_files(Path(directory)):
+        root = Path(directory)
+        files = git_files(root) if (root / ".git").exists() else text_files(root)
+        for rel, text in files:
             if text is None:
                 out(f"NOT CHECKED\t{repo}\t{rel}\tunreadable")
                 continue
@@ -471,17 +551,16 @@ def _repos(
             out(f"NOT CHECKED\t{raw.strip()}\tnot an <owner>/<repo>")
             continue
         clone = f"{scratch}/{repo}"
-        git = [c.format(repo=repo, dir=clone) for c in (CLONE, SPARSE, SWITCH)]
+        command = CLONE.format(repo=repo, dir=clone)
         search = SEARCH.format(repo=repo, product=args.product, release=release)
-        if any(GIT_RULES_RE.search(c) for c in git):
+        if GIT_RULES_RE.search(command):
             out(f"NOT CHECKED\t{repo}\tname triggers a rule of git")
         elif DENIED_RE.search(search):
             out(f"NOT CHECKED\t{repo}\tname triggers a rule of gh api")
         else:
             usable += 1
             out(f"REPO\t{repo}\t{clone}")
-            for command in git:
-                out(f"RUN\t{repo}\t{command}")
+            out(f"RUN\t{repo}\t{command}")
             out(f"SEARCH\t{repo}\t{search}")
     if not usable:
         out(f"NOT CHECKED\tno docs repositories listed that can be checked ({listing})")

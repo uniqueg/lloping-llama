@@ -6,7 +6,7 @@ has a docs issue or PR. `pinned-docs procedure` prints this file.
 
 Run each command below on its own: no `export ...;`, `cd` or other command before it, no pipes,
 no `&&`, all paths written out in full. All of them only read, except the clones into the
-scratch directory, which leave out `.env` files.
+scratch directory, which check out no files: `pinned-docs scan` reads them from git's objects.
 
 1. **Inputs.** The version: the release version (pre-release review), or the version the PR sets
    (contract reviewer; for a PR that only changes an upgrade path or deployment settings, the
@@ -15,20 +15,17 @@ scratch directory, which leave out `.env` files.
 2. **Docs repositories:** `pinned-docs repos <org> --for <repository name> --release <version>`.
    It reads the overlay's `orgs/<org>/docs-repos.txt` and puts the clones under a fresh scratch
    directory below `AGENT_CLONES`, the agent clone root that the sweeper uses (see
-   `docs/sweeper.md`). Per repository it prints a `REPO <owner>/<repo> <clone dir>` line, three
-   `RUN <owner>/<repo> <command>` lines and a `SEARCH <owner>/<repo> <command>` line; last, a
-   `SCRATCH <path>` line.
+   `docs/sweeper.md`). Per repository it prints a `REPO <owner>/<repo> <clone dir>` line, a
+   `RUN <owner>/<repo> <clone command>` line and a `SEARCH <owner>/<repo> <command>` line; last,
+   a `SCRATCH <path>` line.
    - If it exits with 1, stop and report one low finding, "docs elsewhere not checked:
      <reason>", with the reason of its last `NOT CHECKED` line; never report the check as passed.
    - Every other `NOT CHECKED` line is one low finding for that line or repository (not an
      `<owner>/<repo>`, or a name that a permission rule would block); check the others.
-3. **Clones:** run the `RUN` lines of each repository exactly as printed and in order: a
-   shallow, partial clone without checkout, a sparse checkout that leaves out `.env` and `.env.*`
-   files, and the checkout.
+3. **Clones:** run each `RUN` line exactly as printed: a shallow clone without checkout.
 4. **Docs issues and PRs:** run each `SEARCH` line exactly as printed (one `gh api search/issues`
-   call per repository); it lists the open issues
-   and PRs that mention the product and the version. One counts only if it names the release
-   version (or says it updates the docs for it).
+   call per repository); it lists the open issues and PRs that mention the product and the
+   version. One counts only if it names the release version (or says it updates the docs for it).
 5. **Scan:** `pinned-docs scan --release <version> --name <name> [--name <name> ...]
    [--tracked <owner>/<repo>=<url> ...] <owner>/<repo>=<clone dir> ...`.
 6. **Confirm.** Exit status 1 means a line says `BLOCKING`; it is advisory. Open each `BLOCKING`
