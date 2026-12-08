@@ -5,6 +5,9 @@ The tests scan fixture directories under ``tmp_path``; no test calls gh, git or 
 
 from __future__ import annotations
 
+import json
+import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -162,6 +165,35 @@ def test_tracked_repository_passes(docs: Path) -> None:
     assert all(url in r[4] and "names the release" in r[4] for r in tracked)
 
 
+def test_env_files_are_never_read(tmp_path: Path) -> None:
+    """.env and .env.* files are skipped (they may hold secrets); .env.example is scanned."""
+    clone = write(
+        tmp_path / "c",
+        {
+            ".env": "TESK_VERSION=0.1.0\n",
+            "deploy/.env.local": "TESK_VERSION=0.1.0\n",
+            "deploy/.env.example": "TESK_VERSION=0.1.0\n",
+        },
+    )
+    _, rows = scan(clone, release="1.0.0", name="tesk")
+    assert places(rows) == [("BLOCKING", "deploy/.env.example:1", "0.1.0")]
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads files without permission")
+def test_unreadable_file_is_reported(tmp_path: Path) -> None:
+    """A file that can't be read is reported as not checked; the scan goes on."""
+    clone = write(tmp_path / "c", {"a.md": "tesk 0.1.0\n", "b.md": "tesk 0.1.0\n"})
+    (clone / "a.md").chmod(0)
+    try:
+        status, rows = scan(clone, release="1.0.0", name="tesk")
+    finally:
+        (clone / "a.md").chmod(0o600)
+    assert status == 1
+    assert rows[0][:3] == ["NOT CHECKED", "example-org/docs", "a.md"]
+    assert rows[0][3] == "unreadable"
+    assert places(rows[1:]) == [("BLOCKING", "b.md:1", "0.1.0")]
+
+
 def test_no_pins(tmp_path: Path) -> None:
     """A clone without pins prints a single note and passes."""
     clone = write(tmp_path / "c", {"README.md": "Nothing here.\n"})
@@ -212,6 +244,9 @@ def test_no_false_blockers(tmp_path: Path, rel: str, line: str) -> None:
         ('tesk_tag: "v0.9.0"\n', 1, "0.9.0"),
         ("tesk_image: ghcr.io/example-org/tesk:0.9.0  # tesk 0.9.0\n", 1, "0.9.0"),
         ("TESK-VERSION = 0.9.0\n", 1, "0.9.0"),
+        ("TESK_VERSION=${TESK_VERSION:-0.9.0}\n", 1, "0.9.0"),
+        ("image: example-org/tesk:${TESK_TAG-0.9.0}\n", 1, "0.9.0"),
+        ("TESK_VERSION := 0.9.0\n", 1, "0.9.0"),
         ("image:\n  tag: 0.9.0\n  repository: example-org/tesk\n", 2, "0.9.0"),
         ("- tag: 0.9.0\n  repository: example-org/tesk\n", 1, "0.9.0"),
         ("docker run example-org/tesk:0.9.0 --port 8080 1.2.3\n", 1, "0.9.0"),
@@ -312,103 +347,154 @@ def test_usage_errors(argv: list[str]) -> None:
     assert exc.value.code == 2
 
 
-def test_repos_lists_docs_repositories_and_scratch(tmp_path: Path) -> None:
-    """The repos subcommand prints the overlay's docs repositories and a fresh scratch path."""
-    overlay = write(
-        tmp_path / "overlay",
-        {"orgs/example-org/docs-repos.txt": "# docs\n\nexample-org/docs  # main\nexample-org/ops"},
-    )
-    lines: list[str] = []
-    env = {"LLOPING_LLAMA_OVERLAY": str(overlay), "AGENT_CLONES": str(tmp_path / "clones")}
-    status = pinned_docs.main(
-        ["repos", "example-org", "--for", "example-service", "--release", "v0.7.0"],
-        out=lines.append,
-        environ=env,
-    )
-    assert status == 0
-    search = (
-        'gh api "search/issues?q=repo:{}+is:open+example-service+0.7.0" --jq ".items[].html_url"'
-    )
-    assert lines[:2] == [
-        "REPO\texample-org/docs\t" + search.format("example-org/docs"),
-        "REPO\texample-org/ops\t" + search.format("example-org/ops"),
-    ]
-    kind, scratch = lines[2].split("\t")
-    assert kind == "SCRATCH"
-    assert scratch.startswith(str(tmp_path / "clones" / "example-service-pinned-"))
-    assert not Path(scratch).exists()
-
-
-def test_repos_scratch_defaults_to_agent_clones(tmp_path: Path) -> None:
-    """Without AGENT_CLONES, the scratch path lies under ~/Work/agent-clones."""
-    overlay = write(tmp_path / "o", {"orgs/example-org/docs-repos.txt": "example-org/docs\n"})
-    lines: list[str] = []
-    env = {"LLOPING_LLAMA_OVERLAY": str(overlay), "HOME": str(tmp_path / "home")}
-    pinned_docs.main(
-        ["repos", "example-org", "--for", "x", "--release", "1.0.0"], out=lines.append, environ=env
-    )
-    assert lines[-1].startswith(f"SCRATCH\t{tmp_path / 'home' / 'Work' / 'agent-clones'}/x-pinned-")
-
-
-@pytest.mark.parametrize(
-    ("env", "reason"),
-    [
-        ({}, "LLOPING_LLAMA_OVERLAY is not set"),
-        ({"LLOPING_LLAMA_OVERLAY": "/nonexistent"}, "no docs-repos.txt"),
-    ],
-)
-def test_repos_not_checked(env: dict[str, str], reason: str) -> None:
-    """Without the overlay's list, repos says the check didn't run, with exit 1.
+def repos(
+    tmp_path: Path, listing: str | None, product: str = "example-service", **env: str
+) -> tuple[int, list[list[str]]]:
+    """Run the repos subcommand against an overlay with the given docs-repos.txt.
 
     Args:
-        env: The environment.
-        reason: Text the reason must contain.
+        tmp_path: pytest's temporary directory.
+        listing: The file's text, or None for no file.
+        product: The product name.
+        **env: Environment variables; ``AGENT_CLONES`` defaults to ``tmp_path/clones``.
+
+    Returns:
+        The exit status and the output lines, split at tabs.
     """
+    overlay = tmp_path / "overlay"
+    overlay.mkdir(exist_ok=True)
+    if listing is not None:
+        write(overlay, {"orgs/example-org/docs-repos.txt": listing})
+    environ = {
+        "LLOPING_LLAMA_OVERLAY": str(overlay),
+        "AGENT_CLONES": str(tmp_path / "clones"),
+        **env,
+    }
     lines: list[str] = []
     status = pinned_docs.main(
-        ["repos", "example-org", "--for", "x", "--release", "1.0.0"], out=lines.append, environ=env
+        ["repos", "example-org", "--for", product, "--release", "v0.7.0"],
+        out=lines.append,
+        environ=environ,
     )
-    assert status == 1
-    assert len(lines) == 1
-    assert lines[0].startswith("NOT CHECKED\t")
-    assert reason in lines[0]
+    return status, [line.split("\t") for line in lines]
+
+
+def test_repos_prints_commands_per_repository(tmp_path: Path) -> None:
+    """Repos prints each repository's clone, sparse checkout, switch and search, and a scratch."""
+    status, rows = repos(tmp_path, "# docs\n\nexample-org/docs  # main\nexample-org/ops\n")
+    assert status == 0
+    scratch = rows[-1][1]
+    assert rows[-1][0] == "SCRATCH"
+    assert scratch.startswith(str(tmp_path / "clones" / "pinned-"))
+    assert not Path(scratch).exists()
+    clone = f"{scratch}/example-org/docs"
+    assert rows[:5] == [
+        ["REPO", "example-org/docs", clone],
+        [
+            "RUN",
+            "example-org/docs",
+            f"git clone git@github.com:example-org/docs.git {clone}"
+            " --depth 1 -q --filter=blob:none --no-checkout",
+        ],
+        [
+            "RUN",
+            "example-org/docs",
+            f"git -C {clone} sparse-checkout set --no-cone '/*' '!.env' '!.env.*' '!**/.env'"
+            " '!**/.env.*' '.env.example' '**/.env.example'",
+        ],
+        ["RUN", "example-org/docs", f"git -C {clone} switch -q --detach HEAD"],
+        [
+            "SEARCH",
+            "example-org/docs",
+            'gh api "search/issues?q=repo:example-org/docs+is:open+example-service+0.7.0"'
+            ' --jq ".items[].html_url"',
+        ],
+    ]
+    assert [r[:2] for r in rows[5:10]] == [["REPO", "example-org/ops"]] + [
+        [kind, "example-org/ops"] for kind in ("RUN", "RUN", "RUN", "SEARCH")
+    ]
+
+
+def test_repos_reports_bad_and_duplicate_lines(tmp_path: Path) -> None:
+    """Lines that aren't <owner>/<repo> are reported; duplicates are listed once."""
+    status, rows = repos(tmp_path, "example-org/docs\nnot a repo\nexample-org/docs\n")
+    assert status == 0
+    assert ["NOT CHECKED", "not a repo", "not an <owner>/<repo>"] in rows
+    assert [r[0] for r in rows].count("REPO") == 1
 
 
 @pytest.mark.parametrize(
-    ("repo", "product"),
+    ("listing", "env", "reason"),
     [
-        ("example-org/merge-docs", "example-service"),
-        ("example-org/docs", "webhooks"),
-        ("example-org/Delete-me", "example-service"),
-        ("example-org/secrets", "example-service"),
-        ("example-org/docs", "environments-api"),
+        ("example-org/docs\n", {"LLOPING_LLAMA_OVERLAY": ""}, "LLOPING_LLAMA_OVERLAY is not set"),
+        (None, {}, "no docs-repos.txt"),
+        ("example-org/docs\n", {"AGENT_CLONES": ""}, "AGENT_CLONES not set"),
+        ("# none yet\n", {}, "no docs repositories listed"),
+        ("example-org/hooks\n", {}, "no docs repositories listed"),
     ],
 )
-def test_repos_skips_searches_a_deny_rule_would_block(
-    tmp_path: Path, repo: str, product: str
+def test_repos_not_checked(
+    tmp_path: Path, listing: str | None, env: dict[str, str], reason: str
 ) -> None:
-    """A repository or product name with a word that gh api's deny rules match isn't searched.
+    """Without the overlay's list, a clone root or any usable repository, exit 1.
+
+    Args:
+        tmp_path: pytest's temporary directory.
+        listing: The docs-repos.txt text, or None for no file.
+        env: Environment overrides.
+        reason: Text the last line's reason must contain.
+    """
+    status, rows = repos(tmp_path, listing, **env)
+    assert status == 1
+    assert rows[-1][0] == "NOT CHECKED"
+    assert reason in rows[-1][-1]
+    assert "SCRATCH" not in [r[0] for r in rows]
+
+
+@pytest.mark.parametrize(
+    ("repo", "product", "rule"),
+    [
+        ("example-org/merge-docs", "example-service", "gh api"),
+        ("example-org/docs", "webhooks", "gh api"),
+        ("example-org/Delete-me", "example-service", "gh api"),
+        ("example-org/secrets", "example-service", "gh api"),
+        ("example-org/docs", "environments-api", "gh api"),
+        ("example-org/docs-nc", "example-service", "git"),
+        ("example-org/a..b", "example-service", "git"),
+        ("example-org/x--template", "example-service", "git"),
+        ("example-org/x-qc", "example-service", "git"),
+    ],
+)
+def test_repos_skips_commands_a_rule_would_block(
+    tmp_path: Path, repo: str, product: str, rule: str
+) -> None:
+    """A name that a gh api deny rule or a git ask or deny rule would match isn't used.
 
     Args:
         tmp_path: pytest's temporary directory.
         repo: The docs repository.
         product: The product name.
+        rule: The kind of rule named in the reason.
     """
-    overlay = write(
-        tmp_path / "o", {"orgs/example-org/docs-repos.txt": f"{repo}\nexample-org/ok\n"}
-    )
-    lines: list[str] = []
-    env = {"LLOPING_LLAMA_OVERLAY": str(overlay), "AGENT_CLONES": str(tmp_path)}
-    status = pinned_docs.main(
-        ["repos", "example-org", "--for", product, "--release", "1.0.0"],
-        out=lines.append,
-        environ=env,
-    )
-    assert status == 0
-    assert lines[0] == f"NOT CHECKED\t{repo}\tname triggers a deny rule of gh api"
-    assert lines[1].startswith(
-        "NOT CHECKED\texample-org/ok" if product != "example-service" else "REPO\texample-org/ok"
-    )
+    status, rows = repos(tmp_path, f"{repo}\nexample-org/ok\n", product=product)
+    assert rows[0] == ["NOT CHECKED", repo, f"name triggers a rule of {rule}"]
+    if product == "example-service":
+        assert status == 0
+        assert rows[1][:2] == ["REPO", "example-org/ok"]
+    else:
+        assert status == 1
+
+
+def test_denied_words_cover_the_settings_example() -> None:
+    """Every plain-word gh api deny rule of the settings example is in DENIED_RE."""
+    settings = json.loads((ROOT / "templates" / "settings.example.json").read_text())
+    words = [
+        m[1]
+        for rule in settings["permissions"]["deny"]
+        if (m := re.fullmatch(r"Bash\(gh api \*([A-Za-z]+)\*\)", rule))
+    ]
+    assert words
+    assert all(pinned_docs.DENIED_RE.search(f"x{w}x") for w in words)
 
 
 def test_procedure_prints_the_reference() -> None:
@@ -418,6 +504,7 @@ def test_procedure_prints_the_reference() -> None:
     text = "\n".join(lines)
     assert "pinned-docs repos" in text
     assert "search/issues" in text
+    assert "AGENT_CLONES" in text
     assert "gh issue list" not in text
     assert "advisory" in text
 
