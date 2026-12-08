@@ -70,10 +70,10 @@ agent-sweep         Linux,     autonomous cleanup of the agent clone root: build
 agent-ledger        POSIX,     records which agent owns which clone and resources
                     python3
                     >= 3.12
-pinned-docs         python3    pinned-docs repos <org> --for <repo> --release <v>: the
-                    >= 3.10    org's docs repositories from the overlay, each with its gh api
-                               search for docs issues and PRs, and a scratch path; pinned-docs
-                               scan --release <v> --name <name>... [--tracked
+pinned-docs         python3    pinned-docs repos <org> --for <repo> --release <v>: per docs
+                    >= 3.10,   repository from the overlay, the clone (below AGENT_CLONES, no
+                    $AGENT_    .env files) and gh api search commands to run; pinned-docs
+                    CLONES     scan --release <v> --name <name>... [--tracked
                                <owner>/<repo>=<url>] <owner>/<repo>=<clone>...: places that
                                pin the product, BLOCKING, TRACKED, CURRENT or AHEAD with
                                path:line (exit 1, advisory, if blocking); pinned-docs
