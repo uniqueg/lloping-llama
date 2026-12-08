@@ -115,6 +115,22 @@ def run(command: str, cwd: Path, config: Path) -> Result:
         pytest.param("git commit -qF .git/msg && git push origin HEAD", id="commit-msg-in-git"),
         pytest.param("function f { git push origin HEAD; }", id="function-alone"),
         pytest.param("trap 'git push origin HEAD' EXIT", id="trap-alone"),
+        pytest.param("git status & git push origin HEAD", id="background"),
+        pytest.param("git reset -q HEAD~1 && git push origin HEAD", id="reset"),
+        pytest.param("git pull -q && git push origin HEAD", id="pull"),
+        pytest.param("git merge -q origin/main && git push origin HEAD", id="merge"),
+        pytest.param("git stash list; git stash && git push origin HEAD", id="stash"),
+        pytest.param("git am x.patch && git push origin HEAD", id="am"),
+        pytest.param("git cherry-pick abc && git push origin HEAD", id="cherry-pick"),
+        pytest.param("git config user.email t@example.com && git push", id="config-user"),
+        pytest.param("git config --get remote.origin.url && git push", id="config-get"),
+        pytest.param("git config --list | grep push; git push", id="config-list"),
+        pytest.param("git checkout -- a.txt && git push origin HEAD", id="checkout-file"),
+        pytest.param("git checkout HEAD~1 -- a b; git push origin HEAD", id="checkout-files"),
+        pytest.param(
+            "git push origin HEAD 2>&1 | tail -3 && git checkout -q main", id="then-checkout"
+        ),
+        pytest.param("git fetch origin main && git push origin HEAD", id="fetch-branch"),
         pytest.param(
             "git -C . commit -q -F msg.txt && git -C . push -u origin HEAD 2>&1 | tail -1",
             id="agent-commit-push",
@@ -135,17 +151,16 @@ def test_pushes_after_harmless_commands_pass(repo: Path, config: Path, command: 
         pytest.param("git branch -fM x main; git push origin HEAD", id="branch-cluster"),
         pytest.param("git branch -u origin/main && git push", id="branch-upstream"),
         pytest.param("git branch main && git push --all origin", id="branch-all"),
-        pytest.param("git reset --hard origin/main && git push origin HEAD", id="reset"),
         pytest.param("git rebase main && git push origin HEAD", id="rebase"),
         pytest.param("git symbolic-ref HEAD refs/heads/main; git push origin HEAD", id="symref"),
         pytest.param("git update-ref refs/heads/feature HEAD; git push origin feature", id="uref"),
         pytest.param("git config push.default upstream && git push", id="config"),
+        pytest.param("git config --unset branch.feature.merge; git push", id="config-unset"),
+        pytest.param("git config alias.p '!git push' && git push", id="config-alias"),
+        pytest.param("git -c core.x=y checkout main && git push origin HEAD", id="checkout-c"),
+        pytest.param("git checkout -b x && git push origin HEAD", id="checkout-b"),
+        pytest.param("git fetch origin main:feature && git push origin HEAD", id="fetch-refspec"),
         pytest.param("git worktree add ../w main && git push origin HEAD", id="worktree"),
-        pytest.param("git pull && git push origin HEAD", id="pull"),
-        pytest.param("git merge main && git push origin HEAD", id="merge"),
-        pytest.param("git stash && git push origin HEAD", id="stash"),
-        pytest.param("git am x.patch && git push origin HEAD", id="am"),
-        pytest.param("git cherry-pick abc && git push origin HEAD", id="cherry-pick"),
         pytest.param("git bisect start && git push origin HEAD", id="bisect"),
         pytest.param("git co main && git push origin HEAD", id="alias"),
         pytest.param("gh pr checkout 5 && git push origin HEAD", id="gh-pr-checkout"),
@@ -177,6 +192,73 @@ def test_pushes_after_branch_changers_ask(repo: Path, config: Path, command: str
     assert result is not None, command
     assert result[0] == "ask", command
     assert "an earlier command in the same line may change" in result[1], command
+
+
+@pytest.mark.parametrize(
+    ("command", "expected"),
+    [
+        pytest.param("git checkout main", True, id="checkout"),
+        pytest.param("git -c k=v checkout main", True, id="checkout-c"),
+        pytest.param("git checkout -b x", True, id="checkout-b"),
+        pytest.param("git checkout -- a.txt", False, id="checkout-file"),
+        pytest.param("git checkout HEAD -- a.txt", False, id="checkout-tree-file"),
+        pytest.param("git switch main", True, id="switch"),
+        pytest.param("git rebase main", True, id="rebase"),
+        pytest.param("git bisect start", True, id="bisect"),
+        pytest.param("git worktree add ../w", True, id="worktree"),
+        pytest.param("git branch x", True, id="branch-create"),
+        pytest.param("git branch --contains abc", False, id="branch-contains"),
+        pytest.param("git branch --show-current", False, id="branch-show"),
+        pytest.param("git remote -v", False, id="remote-v"),
+        pytest.param("git remote show origin", False, id="remote-show"),
+        pytest.param("git remote set-url origin x", True, id="remote-set-url"),
+        pytest.param("git stash list", False, id="stash-list"),
+        pytest.param("git stash", False, id="stash"),
+        pytest.param("git reset --hard x", False, id="reset"),
+        pytest.param("git pull", False, id="pull"),
+        pytest.param("git merge x", False, id="merge"),
+        pytest.param("git cherry-pick x", False, id="cherry-pick"),
+        pytest.param("git am x.patch", False, id="am"),
+        pytest.param("git config --get push.default", False, id="config-get"),
+        pytest.param("git config --get-all remote.origin.push", False, id="config-get-all"),
+        pytest.param("git config --list", False, id="config-list"),
+        pytest.param("git config user.name x", False, id="config-user"),
+        pytest.param("git config push.default upstream", True, id="config-push"),
+        pytest.param("git config --global url.x.insteadOf y", True, id="config-url"),
+        pytest.param("git config includeIf.gitdir:x.path y", True, id="config-include"),
+        pytest.param("git config -e", True, id="config-edit"),
+        pytest.param("git fetch origin main", False, id="fetch"),
+        pytest.param("git fetch origin main:x", True, id="fetch-refspec"),
+        pytest.param("git fetch git@github.com:o/r.git", False, id="fetch-scp-url"),
+        pytest.param("git co main", True, id="alias"),
+        pytest.param(".venv/bin/pytest -q", True, id="path-command"),
+        pytest.param("python3.12 x.py", True, id="python"),
+        pytest.param("uv run pytest", False, id="uv-run"),
+        pytest.param("gh pr checkout 5", True, id="gh-pr-checkout"),
+        pytest.param("gh pr view 5", False, id="gh-pr-view"),
+        pytest.param("cp x .git/config", True, id="git-path"),
+        pytest.param("git commit -F .git/msg", False, id="git-reads-git-path"),
+    ],
+)
+def test_may_switch(command: str, expected: bool) -> None:
+    """Which commands may switch the branch or change push settings (``may_switch``)."""
+    assert pg.may_switch(command.split()) is expected
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        pytest.param("echo main | xargs git push origin", id="pipe"),
+        pytest.param("xargs git push origin < branches.txt", id="file"),
+        pytest.param("xargs -n1 git push origin < branches.txt", id="n1"),
+    ],
+)
+def test_xargs_input_of_a_push_asks(repo: Path, config: Path, command: str) -> None:
+    """An xargs without a replace string appends its input: the push asks."""
+    result = run(command, repo, config)
+    assert result is not None, command
+    assert result[0] == "ask", command
+    assert "xargs input" in result[1], command
 
 
 def test_api_writes_of_the_current_branch_follow_the_same_rule(repo: Path, config: Path) -> None:
@@ -240,6 +322,14 @@ def test_gated_commands_in_double_quoted_substitutions_are_checked(
 ) -> None:
     """A gated command inside ``"$(...)"`` is still read."""
     assert run(command, repo, config) is not None, command
+
+
+def test_decode_quotes_tracks_substitutions_in_double_quotes() -> None:
+    """A double quote inside ``"$(...)"`` doesn't end the outer quotes for ``$'...'``."""
+    decoded = pg.decode_quotes("echo \"$(echo 'a\"b')\" && $'\\x67it' push")
+    assert decoded == "echo \"$(echo 'a\"b')\" && 'git' push"
+    decoded = pg.decode_quotes("echo \"`echo 'a\"b'`\" && $'\\x67it' push")
+    assert decoded == "echo \"`echo 'a\"b'`\" && 'git' push"
 
 
 def test_join_continuations_tracks_substitutions_in_double_quotes() -> None:
@@ -313,6 +403,55 @@ def test_api_writes_that_may_reach_a_gated_route_ask(
     assert result is not None, command
     assert result[0] == "ask", command
     assert "isn't expanded" in result[1], command
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        pytest.param(
+            "gh api repos/upstream-org/tool/pulls/$(gh pr view --json number -q .number)/merge"
+            " -X PUT",
+            id="merge",
+        ),
+        pytest.param(
+            "gh api repos/you/tool/git/refs/heads/$(git branch --show-current) -X PATCH"
+            " -f sha=x -F force=true",
+            id="ref",
+        ),
+        pytest.param("gh api repos/upstream-org/tool/pulls/`cat n`/merge -X PUT", id="backquotes"),
+        pytest.param("gh api repos/upstream-org/tool/pulls/$(cat n)", id="method-after-cut"),
+        pytest.param(
+            "glab api projects/team%2Fapp/merge_requests/$(cat n)/merge -X PUT", id="glab"
+        ),
+        pytest.param(
+            "glab api projects/team%2Fapp/merge_requests/`cat n`/merge -X PUT",
+            id="glab-backquotes",
+        ),
+    ],
+)
+def test_api_endpoints_cut_at_a_substitution_ask(
+    tmp_path: Path, config: Path, command: str
+) -> None:
+    """An unquoted substitution cuts the words: the endpoint and method are unknown."""
+    result = run(command, tmp_path, config)
+    assert result is not None, command
+    assert result[0] == "ask", command
+    assert "isn't expanded" in result[1], command
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        pytest.param("gh api repos/o/r/issues/$(cat n)/comments -f body=x", id="comment"),
+        pytest.param("gh api repos/o/r/issues/`cat n` --jq .title", id="issue-backquotes"),
+        pytest.param("gh api user/$(cat n)", id="outside-repos"),
+    ],
+)
+def test_api_endpoints_cut_where_no_route_starts_pass(
+    tmp_path: Path, config: Path, command: str
+) -> None:
+    """A cut endpoint whose known part can't start a gated route passes."""
+    assert run(command, tmp_path, config) is None, command
 
 
 U = pg.UNEXPANDED
