@@ -3,7 +3,8 @@
 Part of the profile gate (``profile_gate.py``): a push of the current branch
 asks only after a command of the line that may switch the branch, move one
 or change push settings (``may_switch``), where that command runs before or
-alongside the push (``branch_doubt``).
+alongside the push (``branch_doubt``). Imports the gate's ``Shell`` for type
+checking only, never at runtime.
 """
 
 from __future__ import annotations

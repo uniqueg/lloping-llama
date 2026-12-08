@@ -100,7 +100,7 @@ GIT_BUILTINS = frozenset(
     ]
 )
 # Commands that run a here-document's body as shell code; xargs, a wrapper, is
-# checked separately in body_is_code
+# checked separately in profile_gate.body_is_code
 BODY_RUNNERS = frozenset({"source", ".", "eval"})
 
 
@@ -125,7 +125,7 @@ def option_values(options: Mapping[str, list[str]], *names: str) -> list[str]:
     """Collect the values of an option given under several names.
 
     Args:
-        options: Output of ``split_cobra``.
+        options: Output of ``profile_gate.split_cobra``.
         *names: The option's names, e.g. ``-R`` and ``--repo``.
 
     Returns:

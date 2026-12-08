@@ -838,7 +838,8 @@ profile_gate_switch.py  branch changers: commands that make a later push of the 
 profile_gate_api.py     gh api and glab api endpoints, methods and gated-route matching
 ```
 
-The modules import nothing from `profile_gate.py`, and only `profile_gate_switch.py` and
+At runtime, the modules import nothing from `profile_gate.py` (`profile_gate_switch.py` imports its
+`Shell` type for type checking only), and only `profile_gate_switch.py` and
 `profile_gate_api.py` import `profile_gate_common.py`. The tests (`tests/hooks/`) use local git
 repositories and a stub `gh` first in `PATH`, and never call the real `gh`, `glab` or `ssh`.
 See [Contributing](contributing.md) for the checks.

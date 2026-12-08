@@ -83,7 +83,7 @@ def api_methods(
     """Tell which HTTP methods a ``gh api`` or ``glab api`` call may use.
 
     Args:
-        options: The call's options (see ``split_cobra``).
+        options: The call's options (see ``profile_gate.split_cobra``).
         body_options: The options that make a call without ``-X`` a POST.
 
     Returns:
@@ -253,7 +253,7 @@ def check_api_expanded(
 def cut_at_substitution(words: Sequence[str]) -> bool:
     """Tell whether an unquoted substitution cut one of a command's words.
 
-    ``tokenize`` splits at an unquoted ``$(`` and at a backquote, so
+    ``profile_gate.tokenize`` splits at an unquoted ``$(`` and at a backquote, so
     ``pulls/$(cat n)/merge -X PUT`` leaves ``pulls/$`` as the command's last
     word, and the rest of the word and the words after the substitution
     (here the method) out of it (see ``split_backquotes``).

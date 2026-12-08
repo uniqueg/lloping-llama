@@ -1,8 +1,8 @@
 """Shell syntax helpers of the profile gate: operators, quote nesting, here-document readers.
 
 Part of the profile gate (``profile_gate.py``): splitting joined operator
-tokens, the state its quote scanners (``join_continuations``,
-``split_heredocs``, ``decode_quotes``) keep for substitutions in double
+tokens, the state its quote scanners (``profile_gate.join_continuations``,
+``profile_gate.split_heredocs``, ``profile_gate.decode_quotes``) keep for substitutions in double
 quotes (``Nesting``) and for parentheses (``Parens``), and the commands that
 read a line's here-document bodies (``heredoc_readers``). Imports nothing
 from the gate.
@@ -27,7 +27,7 @@ def split_operators(tokens: Sequence[str]) -> list[str]:
     """Split operator tokens that shlex joined (``&&`` and a newline, ``);``).
 
     Args:
-        tokens: Output of ``tokenize``.
+        tokens: Output of ``profile_gate.tokenize``.
 
     Returns:
         The tokens, with each operator on its own.
@@ -45,7 +45,7 @@ def _starts_word(pieces: Sequence[str]) -> bool:
     r"""Tell whether a character after these pieces of a command starts a word.
 
     Args:
-        pieces: The pieces of the command before it, as ``split_heredocs``
+        pieces: The pieces of the command before it, as ``profile_gate.split_heredocs``
             keeps them: an escape (``\ ``, ``\;``) is one piece.
 
     Returns:
@@ -71,8 +71,8 @@ class Nesting:
     and its double quotes don't close the outer ones. A scanner that meets
     ``$(`` (not ``$((``) or a backquote in double quotes leaves the quotes
     (``enters``) and returns to them where the substitution ends
-    (``leaves``, ``leaves_backquotes``). Used by ``join_continuations``,
-    ``split_heredocs`` and ``decode_quotes``.
+    (``leaves``, ``leaves_backquotes``). Used by ``profile_gate.join_continuations``,
+    ``profile_gate.split_heredocs`` and ``profile_gate.decode_quotes``.
 
     Attributes:
         stack: For each substitution entered from double quotes, the number
@@ -143,7 +143,7 @@ class Parens:
     (``a(b)``) is part of a word, and the word goes on (``$(x)#y``). After
     an array (``x=(a)#``: a word in bash, a comment in zsh) or a ``)``
     without a ``(`` (a ``case`` pattern, also in a substitution), the gate
-    can't tell. Used by ``join_continuations`` and ``split_heredocs``.
+    can't tell. Used by ``profile_gate.join_continuations`` and ``profile_gate.split_heredocs``.
 
     Attributes:
         open: What each ``(`` not yet closed opened: ``"word"``,
@@ -218,7 +218,7 @@ def heredoc_readers(tokens: Sequence[str]) -> list[list[str]]:
     """Find the commands of a line that read its here-document bodies.
 
     Args:
-        tokens: Output of ``tokenize`` for the operator's line.
+        tokens: Output of ``profile_gate.tokenize`` for the operator's line.
 
     Returns:
         Each command with a ``<<`` and each command it pipes into (``|``,
