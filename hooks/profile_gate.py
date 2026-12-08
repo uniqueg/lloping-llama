@@ -718,7 +718,10 @@ class Shell:
             here-document body read as commands, with other commands), so
             that it may change a file, the current branch or other local
             state before a gated command reads it. Commands after it don't
-            count; comments aren't commands.
+            count; comments aren't commands. A push of the current branch
+            or a ``{branch}`` API write asks only where, in addition, a
+            command may switch the branch (``branch_doubt``; docs: "Pushes
+            after other commands").
         ran: Whether a command of the line was checked already, so that
             the commands after it count as compound.
         opaque: Whether the commands checked now stand in a function body,
