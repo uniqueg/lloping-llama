@@ -1319,6 +1319,10 @@ def decode_quotes(command: str, strict: bool = True) -> str:
     other quotes and where the ``$`` isn't escaped. Strictly, only escapes
     that both shells decode alike are read (see ``ANSI_C_ESCAPE``).
 
+    A ``$(...)`` or backquoted substitution in double quotes has quotes of
+    its own (see ``_Nesting``), so ``"$(echo 'a"b')" $'\x67it'`` decodes the
+    second string.
+
     One of the scanners that track quotes, with ``join_continuations`` and
     ``split_heredocs``: a change to how one reads quotes or escapes belongs
     in the others too.
@@ -1338,6 +1342,10 @@ def decode_quotes(command: str, strict: bool = True) -> str:
     """
     out: list[str] = []
     quote = ""
+    backquoted = False
+    braces = 0  # open ${...}
+    parens = _Parens()
+    nest = _Nesting()
     i, n = 0, len(command)
     while i < n:
         c = command[i]
@@ -1348,7 +1356,22 @@ def decode_quotes(command: str, strict: bool = True) -> str:
             i += 2
             continue
         elif quote == '"':
-            quote = "" if c == '"' else quote
+            if nest.enters(command, i, parens):
+                quote, backquoted = "", c == "`"
+            else:
+                quote = "" if c == '"' else quote
+        elif command.startswith("${", i):
+            braces += 1
+        elif c == "}" and braces:
+            braces -= 1
+        elif c == "`":
+            backquoted = not backquoted
+            quote = nest.leaves_backquotes(backquoted)
+        elif c == "(" and not braces:
+            parens.opening(out)
+        elif c == ")" and not braces:
+            parens.closing(out)
+            quote = nest.leaves(parens)
         elif command.startswith("$'", i):
             body, i = _ansi_c_body(command, i + 2, strict)
             out.append("'" + body.replace("'", "'\"'\"'") + "'")
@@ -4714,8 +4737,8 @@ class _Nesting:
     and its double quotes don't close the outer ones. A scanner that meets
     ``$(`` (not ``$((``) or a backquote in double quotes leaves the quotes
     (``enters``) and returns to them where the substitution ends
-    (``leaves``, ``leaves_backquotes``). Used by ``join_continuations`` and
-    ``split_heredocs``.
+    (``leaves``, ``leaves_backquotes``). Used by ``join_continuations``,
+    ``split_heredocs`` and ``decode_quotes``.
 
     Attributes:
         stack: For each substitution entered from double quotes, the number
