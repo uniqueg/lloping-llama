@@ -1136,10 +1136,11 @@ def split_backquotes(text: str) -> str:
     """Make backquotes separators, for ``shlex``, as ``tokenize`` reads them.
 
     Each backquote becomes `` ; ``, so that the backquoted command is a
-    command of its own. An opening backquote outside single quotes that
-    follows a word (``pulls/`cat n`/merge``) becomes ``$ ; ``: the word ends
-    in ``$``, as a word cut at an unquoted ``$(`` does, so the gate knows
-    that its rest isn't expanded (see ``cut_at_substitution``).
+    command of its own; an opening one outside single quotes becomes
+    ``$ ; ``, as shlex reads an unquoted ``$(``: the word it stands in
+    (``pulls/`cat n`/merge``) or the word it is (``git push origin `echo
+    main```) ends in ``$``, so the gate knows that it isn't expanded (see
+    ``cut_at_substitution``).
 
     Args:
         text: The command line, with ``$'...'`` decoded.
@@ -1161,9 +1162,7 @@ def split_backquotes(text: str) -> str:
             i += 2
             continue
         elif c == "`":
-            last = out[-1][-1] if out else " "
-            glued = opening and not last.isspace() and last not in "();<>|&"
-            out.append("$ ; " if glued else " ; ")
+            out.append("$ ; " if opening else " ; ")
             opening = not opening
             i += 1
             continue
