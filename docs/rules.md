@@ -11,9 +11,11 @@ they work with you, conventions for Python, TypeScript, GitHub Actions and GitLa
 subagents and requests to other sessions, issues and PRs, release notes, releases, the coding
 workflow and learnings. One rule per line, so a diff shows exactly which rule changed.
 
-Every session loads the file, so it has a budget: at most 26,000 characters, checked in CI by
+Every session loads the file, so it has a budget: at most 27,000 characters, checked in CI by
 `tests/test_rules_budget.py`. Procedures that only one workflow needs live in the skill, agent or
-page that runs them, and the rule keeps a one-line pointer to it:
+page that runs them, and the rule keeps a one-line pointer to it. Safety-relevant rules (merge
+conditions, posting, requests to other sessions, release and tag safety, CI gate rules) stay in the
+rules in short form; only the steps move:
 
 ```text
 Procedure                                   Where it lives

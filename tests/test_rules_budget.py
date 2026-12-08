@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parent.parent
 
 #: Character budgets of files that every session loads, relative to the repository root.
 BUDGETS: dict[str, int] = {
-    "rules/global.md": 26_000,
+    "rules/global.md": 27_000,
 }
 
 
