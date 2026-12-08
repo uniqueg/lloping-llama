@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 import profile_gate as pg
+import profile_gate_api as pga
 
 Result = tuple[str, str] | None
 
@@ -64,7 +65,7 @@ def run(command: str, cwd: Path, config: Path) -> Result:
 )
 def test_gh_endpoint(value: str, expected: str) -> None:
     """Endpoints are normalised as GitHub routes them."""
-    assert pg.gh_endpoint(value) == expected
+    assert pga.gh_endpoint(value) == expected
 
 
 @pytest.mark.parametrize(

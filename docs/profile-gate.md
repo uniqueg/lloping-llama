@@ -40,7 +40,10 @@ it asks before every Bash command. Claude Code lets a command through when a hoo
 uv's cache once, e.g. `uv run --no-project --script hooks/profile_gate.py </dev/null` in the plugin
 folder.
 
-Without the plugin, register the script yourself, next to the `env` entry above:
+Without the plugin, register the script yourself, next to the `env` entry above. Keep the
+`hooks/` folder whole: `profile_gate.py` imports its parts (`profile_gate_*.py`) from the folder it
+runs from (the wrapper unsets `PYTHONSAFEPATH`, which would keep that folder off `sys.path`); if
+one is missing, the hook fails and asks before every Bash command.
 
 ```json
 {
@@ -824,6 +827,20 @@ it pipes into count.
 ## Development
 
 The hook is `hooks/profile-gate` (a Bash wrapper that picks the interpreter) and
-`hooks/profile_gate.py`. Its tests (`tests/hooks/`) use local git repositories and a stub `gh`
-first in `PATH`, and never call the real `gh`, `glab` or `ssh`.
+`hooks/profile_gate.py`, with its parts in modules next to it, which it imports from its own
+folder:
+
+```text
+Module                  Holds
+----------------------  ------------------------------------------------------------------
+profile_gate_common.py  the error type, action kinds, shell and git vocabulary the parts share
+profile_gate_syntax.py  operator splitting, quote nesting in substitutions, here-document readers
+profile_gate_switch.py  branch changers: commands that make a later push of the current branch ask
+profile_gate_api.py     gh api and glab api endpoints, methods and gated-route matching
+```
+
+At runtime, the modules import nothing from `profile_gate.py` (`profile_gate_switch.py` imports its
+`Shell` type for type checking only), and only `profile_gate_switch.py` and
+`profile_gate_api.py` import `profile_gate_common.py`. The tests (`tests/hooks/`) use local git
+repositories and a stub `gh` first in `PATH`, and never call the real `gh`, `glab` or `ssh`.
 See [Contributing](contributing.md) for the checks.

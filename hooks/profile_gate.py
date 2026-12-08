@@ -49,6 +49,37 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal, NamedTuple, get_args
 
+# The gate's parts, in modules next to this file: Python puts a script's
+# directory first on sys.path, so they import when the hook runs as a script
+from profile_gate_api import (
+    GH_API_BODY_OPTIONS,
+    GLAB_API_BODY_OPTIONS,
+    api_methods,
+    check_api_expanded,
+    cut_at_substitution,
+    gh_endpoints,
+)
+from profile_gate_common import (
+    BODY_RUNNERS,
+    GIT_BUILTINS,
+    GIT_VALUE_OPTIONS,
+    IDENTIFIER,
+    SHELLS,
+    GateError,
+    Kind,
+    command_name,
+    option_values,
+)
+from profile_gate_switch import branch_doubt, may_switch
+from profile_gate_syntax import (
+    OPERATOR_CHARS,
+    SEPARATORS,
+    Nesting,
+    Parens,
+    heredoc_readers,
+    split_operators,
+)
+
 CONFIG_ENV = "LLOPING_LLAMA_PROFILES"
 STATE_ENV = "LLOPING_LLAMA_STATE_DIR"
 PREFIX = "profile-gate: "
@@ -77,15 +108,12 @@ MAX_LISTED = 5
 # Wildcards of guarded path patterns (merge_asks) as regular expressions
 PATH_WILDCARDS = {"**/": "(?:.*/)?", "**": ".*", "*": "[^/]*", "?": "[^/]"}
 
-Kind = Literal["push", "merge"]
 ACTIONS: tuple[str, ...] = get_args(Kind)
 Verdict = Literal["deny", "ask"]
 # A simple command's words, whether it surely runs in the command line's own
 # shell and whether it is steady (see ``command_list``)
 Command = tuple[list[str], bool, bool]
 
-# Tokens that end a simple command
-SEPARATORS = frozenset({"&&", "||", ";", ";;", "|", "|&", "&", "\n", "(", ")"})
 # Operators after which the next command may not run, or runs in a subshell;
 # a newline after one of them continues the command
 CHAINS = frozenset({"&&", "||", "|", "|&"})
@@ -93,8 +121,6 @@ CHAINS = frozenset({"&&", "||", "|", "|&"})
 PIPES = frozenset({"|", "|&", "&"})
 # $(...), <(...), >(...) without nested parentheses, and `...`
 SUBSTITUTION = re.compile(r"[$<>]\(([^()]*)\)|`([^`]*)`")
-OPERATOR_CHARS = frozenset("();<>|&\n")
-OPERATOR = re.compile(r"&&|\|\||;;|\|&|[<>]+&?|&>|[;&|()\n]")
 # Shell keywords (and fish's and/or/not) that may precede a command
 KEYWORDS = frozenset(
     {"{", "}", "!", "if", "then", "do", "else", "elif", "while", "until"}
@@ -123,8 +149,6 @@ WRAPPERS: dict[str, frozenset[str]] = {
 XARGS_INPUT = "`xargs input`"
 # Wrappers whose first positional argument is not the command
 WRAPPER_POSITIONALS = {"timeout": 1}
-SHELLS = frozenset({"bash", "sh", "zsh", "dash", "ksh", "fish"})
-IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 # An array subscript ([i], [i+1], [key])
 SUBSCRIPT = re.compile(r"\[[^\]]*\]")
 # NAME=, NAME+= and NAME[...]= (groups: the name, the subscript, the +)
@@ -178,88 +202,9 @@ TEST_BRACKETS = frozenset({"[", "[["})
 # A redirection target after >& or <& that writes no file: a descriptor or -
 HARMLESS_DUPLICATE = re.compile(r"[0-9]+|-")
 
-GIT_VALUE_OPTIONS = frozenset(
-    {
-        "-C",
-        "-c",
-        "--git-dir",
-        "--work-tree",
-        "--namespace",
-        "--config-env",
-        "--super-prefix",
-        "--attr-source",
-    }
-)
 # Global options that change which repository and configuration git uses;
 # passed on to the git commands that resolve the target repository
 GIT_CONTEXT_OPTIONS = frozenset({"-C", "-c", "--git-dir", "--work-tree"})
-# Built-in git commands (git doesn't let aliases override them); anything else
-# may be an alias and is looked up. Only an optimisation: a missing name costs
-# one `git config` call
-GIT_BUILTINS = frozenset(
-    [
-        "add",
-        "am",
-        "apply",
-        "archive",
-        "bisect",
-        "blame",
-        "branch",
-        "bundle",
-        "cat-file",
-        "checkout",
-        "cherry-pick",
-        "clean",
-        "clone",
-        "commit",
-        "config",
-        "describe",
-        "diff",
-        "fetch",
-        "format-patch",
-        "fsck",
-        "gc",
-        "grep",
-        "help",
-        "init",
-        "log",
-        "ls-files",
-        "ls-remote",
-        "ls-tree",
-        "merge",
-        "merge-base",
-        "mv",
-        "notes",
-        "pull",
-        "push",
-        "range-diff",
-        "rebase",
-        "reflog",
-        "remote",
-        "repack",
-        "replace",
-        "reset",
-        "restore",
-        "rev-list",
-        "rev-parse",
-        "revert",
-        "rm",
-        "shortlog",
-        "show",
-        "show-ref",
-        "sparse-checkout",
-        "stash",
-        "status",
-        "submodule",
-        "switch",
-        "symbolic-ref",
-        "tag",
-        "update-index",
-        "update-ref",
-        "version",
-        "worktree",
-    ]
-)
 PUSH_VALUE_OPTIONS = frozenset({"--repo", "--receive-pack", "--exec", "-o", "--push-option"})
 # Long options of git push that overwrite remote history
 PUSH_FORCE_OPTIONS = ("--force", "--force-with-lease", "--force-if-includes", "--mirror")
@@ -281,66 +226,11 @@ HEREDOC_DELIMITER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 # Characters that may follow a here-document's delimiter word; anything else
 # continues the word (<<E"OF"), which the gate doesn't read
 HEREDOC_DELIMITER_END = frozenset(" \t\n;&|<>()")
-# Characters before a word: a # after one of them starts a comment
-# (not ")": whether one ends a word depends on its "(", see ``_Parens``)
-WORD_BREAKS = frozenset(" \t\n;&|(<>")
 # A word that split_heredocs puts before each comment, so that command_list
 # can tell a comment from a quoted word that starts with # ('#1'); a NUL word
 # in the command itself also starts one, which only makes the gate stricter
 COMMENT = "\x00"
-# Commands that run a here-document's body as shell code; xargs, a wrapper, is
-# checked separately in body_is_code
-BODY_RUNNERS = frozenset({"source", ".", "eval"})
-# git commands that may switch the current branch, move a branch or change
-# where a push goes (see ``may_switch``); checkout, config and fetch count in
-# some forms only. Commands that move the current branch's tip (reset, pull,
-# merge, stash, am, cherry-pick) don't change which branch a push updates
-BRANCH_CHANGING_GIT = frozenset(
-    {"bisect", "rebase", "switch", "symbolic-ref", "update-ref", "worktree"}
-)
-# git config forms that only read, and the keys that decide where a push goes
-READING_CONFIG = frozenset(
-    {"--get", "--get-all", "--get-regexp", "--get-urlmatch", "--list", "-l", "get", "list"}
-)
-PUSH_CONFIG_KEYS = ("push.", "branch.", "remote.", "url.", "include", "alias.")
-CONFIG_VALUE_OPTIONS = frozenset(
-    {"-f", "--file", "--blob", "--type", "--default", "--comment", "--value"}
-)
-# git fetch options that take a value as the next word
-FETCH_VALUE_OPTIONS = frozenset(
-    {
-        "--depth",
-        "--deepen",
-        "--shallow-since",
-        "--shallow-exclude",
-        "--upload-pack",
-        "-j",
-        "--jobs",
-        "--refmap",
-        "-o",
-        "--server-option",
-        "--negotiation-tip",
-        "--filter",
-    }
-)
-# git branch options that move, copy, force, delete or track a branch
-BRANCH_CHANGING_OPTIONS = frozenset(
-    {"--move", "--copy", "--force", "--delete", "--track", "--set-upstream-to", "--unset-upstream"}
-)
-BRANCH_CHANGING_FLAGS = frozenset("mMcCfdDtu")
-# git branch options that list branches, and those whose value is a commit or a pattern
-BRANCH_LISTING_OPTIONS = frozenset({"-l", "--list", "-a", "--all", "-r", "--remotes"})
-BRANCH_VALUE_OPTIONS = frozenset(
-    {"--contains", "--no-contains", "--merged", "--no-merged", "--points-at", "--sort", "--format"}
-)
-# git remote forms that only read
-READING_REMOTE = frozenset({"-v", "--verbose", "show", "get-url"})
-# Commands that run code the gate doesn't read, which may do anything
-OPAQUE_RUNNERS = SHELLS | BODY_RUNNERS | {"perl", "ruby", "node", "make"}
-# gh and glab commands that check out a branch
-CHECKOUT_COMMANDS = frozenset({("pr", "checkout"), ("mr", "checkout")})
-# A path into a repository's .git directory, and a redirection into one
-GIT_DIR_PATH = re.compile(r"(?:^|/)\.git(?:/|$)")
+# A redirection into a repository's .git directory
 GIT_DIR_REDIRECTION = re.compile(r">[>|]?\s*[\"']?(?:[^\s;&|<>()\"']*/)?\.git(?:/|[\s\"';&|)]|$)")
 # Shell keywords that open and close compound commands, whose parts may not run
 BLOCK_OPENERS = frozenset({"if", "while", "until", "for", "select", "case"})
@@ -601,23 +491,12 @@ GITLAB_API_RULES: tuple[tuple[re.Pattern[str], frozenset[str], Kind], ...] = (
     # Creates the release's tag if it doesn't exist
     (re.compile(r"^releases$"), frozenset({"POST"}), "push"),
 )
-# Options that give gh api and glab api a body: without -X, the call is a POST
-GH_API_BODY_OPTIONS = frozenset({"-f", "--raw-field", "-F", "--field", "--input"})
-GLAB_API_BODY_OPTIONS = GH_API_BODY_OPTIONS | {"--form"}
 # A PATCH of a PR, gated where it may set the base (see gh_api)
 PULL_BASE_RULE: tuple[re.Pattern[str], frozenset[str], Kind] = (
     re.compile(r"^pulls/\d+$", re.I),
     frozenset({"PATCH"}),
     "push",
 )
-# Where an API endpoint names its repository: the first path part and how
-# many parts follow it before the route (repos/<owner>/<repo>/...,
-# repositories/<id>/..., projects/<id>/...)
-API_PREFIXES = {"repos": 2, "repositories": 1, "projects": 1}
-# What check_api_expanded puts in place of an unexpanded part of an endpoint
-UNEXPANDED = "\x01"
-# At most this many unexpanded path parts are tried word by word
-MAX_UNEXPANDED_PARTS = 4
 # Options whose values only carry text (titles, bodies): an unexpanded value
 # there can't change what the gate checks
 GLAB_TEXT_OPTIONS = frozenset(
@@ -648,10 +527,6 @@ GLAB_TEXT_OPTIONS = frozenset(
         "--output",
     }
 )
-
-
-class GateError(Exception):
-    """A gated action whose target or profile cannot be determined."""
 
 
 @dataclass(frozen=True)
@@ -1203,7 +1078,7 @@ def join_continuations(command: str) -> str:
     (``gi\<newline>t`` is ``git``), outside single quotes, ANSI-C strings
     (``$'...'``) and comments, where it is text or ends with the line. A
     ``$(...)`` or backquoted substitution in double quotes has quotes of
-    its own (see ``_Nesting``).
+    its own (see ``Nesting``).
 
     One of the scanners that track quotes and comments, with
     ``split_heredocs`` and ``decode_quotes``: a change to how one reads
@@ -1217,14 +1092,14 @@ def join_continuations(command: str) -> str:
 
     Raises:
         ValueError: If the gate can't tell whether a ``#`` starts a comment
-            (see ``_Parens``).
+            (see ``Parens``).
     """
     out: list[str] = []
     quote = ""  # "'", "$'" or '"'
     comment = backquoted = False
     braces = 0  # open ${...}
-    parens = _Parens()
-    nest = _Nesting()
+    parens = Parens()
+    nest = Nesting()
     i, n = 0, len(command)
     while i < n:
         c = command[i]
@@ -1325,7 +1200,7 @@ def decode_quotes(command: str, strict: bool = True) -> str:
     that both shells decode alike are read (see ``ANSI_C_ESCAPE``).
 
     A ``$(...)`` or backquoted substitution in double quotes has quotes of
-    its own (see ``_Nesting``), so ``"$(echo 'a"b')" $'\x67it'`` decodes the
+    its own (see ``Nesting``), so ``"$(echo 'a"b')" $'\x67it'`` decodes the
     second string.
 
     One of the scanners that track quotes, with ``join_continuations`` and
@@ -1349,8 +1224,8 @@ def decode_quotes(command: str, strict: bool = True) -> str:
     quote = ""
     backquoted = False
     braces = 0  # open ${...}
-    parens = _Parens()
-    nest = _Nesting()
+    parens = Parens()
+    nest = Nesting()
     i, n = 0, len(command)
     while i < n:
         c = command[i]
@@ -1448,24 +1323,6 @@ def _ansi_c_char(m: re.Match[str]) -> str:
     if not 0 < value <= 0xFF:
         raise ValueError(f"cannot read the escape {m[0]!r}: bash and zsh decode it differently")
     return chr(value)
-
-
-def split_operators(tokens: Sequence[str]) -> list[str]:
-    """Split operator tokens that shlex joined (``&&`` and a newline, ``);``).
-
-    Args:
-        tokens: Output of ``tokenize``.
-
-    Returns:
-        The tokens, with each operator on its own.
-    """
-    out: list[str] = []
-    for token in tokens:
-        if token and set(token) <= OPERATOR_CHARS:
-            out += OPERATOR.findall(token)
-        else:
-            out.append(token)
-    return out
 
 
 def simple_commands(tokens: Sequence[str]) -> list[list[str]]:
@@ -1972,19 +1829,6 @@ def variable_name(word: str) -> str:
     return m[0] if m else word
 
 
-def command_name(word: str) -> str:
-    """Get the name of the command that a command's first word runs.
-
-    Args:
-        word: The word (``git``, ``/usr/bin/git``, ``git.exe``, zsh's
-            ``=git``, which expands to git's path).
-
-    Returns:
-        The base name, without ``.exe`` and zsh's ``=``.
-    """
-    return os.path.basename(word.removeprefix("=")).removesuffix(".exe")
-
-
 def env_option_unsets(arg: str) -> bool:
     """Tell whether an option of ``env`` unsets variables.
 
@@ -2268,166 +2112,6 @@ def push_doubt(positionals: Sequence[str], every_branch: bool, tags: bool, ctx: 
             return changed("the current branch")
         return changed(f"where git pushes {src!r}")
     return ""
-
-
-def branch_doubt(shell: Shell) -> bool:
-    """Tell whether a command of the line may switch the branch before a gated one reads it.
-
-    Args:
-        shell: The shell state.
-
-    Returns:
-        Whether another command runs before or alongside the gated one
-        (``Shell.compound``), and a command checked before it may switch the
-        branch or change push settings, or one anywhere in the line may and
-        the gated one may run after or alongside it (``Shell.later``).
-    """
-    return shell.compound and (
-        shell.switched
-        or (shell.line_switches and shell.later)
-        or (shell.any_switches and shell.anywhere)
-    )
-
-
-def may_switch(words: Sequence[str]) -> bool:
-    """Tell whether a command may switch the branch, move one or change push settings.
-
-    Counted: the git commands in ``BRANCH_CHANGING_GIT``; ``git checkout``
-    without a ``--`` file part; ``git config`` that may write a key in
-    ``PUSH_CONFIG_KEYS`` (not its reading forms, ``READING_CONFIG``);
-    ``git fetch`` with a refspec that names a local destination
-    (``main:main``); ``git branch``
-    with a branch name or an option that moves, copies, forces, deletes or
-    tracks one; ``git remote`` except its reading forms; a git subcommand
-    that isn't built in (an alias) or isn't expanded; ``gh pr checkout``
-    and ``glab mr checkout``; commands that run code the gate doesn't read
-    (shells, ``eval``, ``source``, interpreters, ``make``, a script named
-    by its path, a command word that isn't expanded); and a command other
-    than git with a word that names a path into ``.git`` (``cp x
-    .git/config``; git itself only reads such paths, e.g. ``git commit -F
-    .git/msg``). Not counted: everything else,
-    e.g. ``cd``, ``sleep``, pipes to ``tail`` or ``grep``, ``git add``,
-    ``commit``, ``log``, ``diff``, ``reset``, ``pull``, ``merge`` and
-    ``stash``, and runners such as ``uv run`` or ``npm run``.
-
-    Args:
-        words: The command's words, wrappers stripped and expanded as far as
-            the gate can.
-
-    Returns:
-        Whether it may do so.
-    """
-    if not words:
-        return False
-    word = words[0]
-    name = command_name(word)
-    if name != "git" and any(GIT_DIR_PATH.search(w) for w in words):
-        return True
-    if "$" in word or "`" in word or name in OPAQUE_RUNNERS or name.startswith("python"):
-        return True
-    if name in ("gh", "glab"):
-        return tuple(words[1:3]) in CHECKOUT_COMMANDS
-    if name != "git":
-        return "/" in word
-    i = 1
-    while i < len(words) and words[i].startswith("-"):
-        i += 2 if words[i] in GIT_VALUE_OPTIONS else 1
-    if i >= len(words):
-        return False
-    sub, args = words[i], words[i + 1 :]
-    if sub == "branch":
-        return branch_may_switch(args)
-    if sub == "remote":
-        return bool(args) and args[0] not in READING_REMOTE
-    if sub == "checkout":
-        # A file part restores files: it needs a word after --
-        return "--" not in args[:-1]
-    if sub == "config":
-        return config_may_switch(args)
-    if sub == "fetch":
-        return fetch_may_switch(args)
-    return sub in BRANCH_CHANGING_GIT or sub not in GIT_BUILTINS or "$" in sub
-
-
-def branch_may_switch(args: Sequence[str]) -> bool:
-    """Tell whether ``git branch`` may create, move, delete or track a branch.
-
-    Args:
-        args: The arguments after ``branch``.
-
-    Returns:
-        True for a branch name (not the value of an option such as
-        ``--contains``, ``BRANCH_VALUE_OPTIONS``) or an option that moves,
-        copies, forces, deletes or tracks one; False for the listing forms
-        (``BRANCH_LISTING_OPTIONS``) without such an option.
-    """
-    listing = bool(BRANCH_LISTING_OPTIONS & set(args))
-    i = 0
-    while i < len(args):
-        arg = args[i]
-        if arg in BRANCH_VALUE_OPTIONS:
-            i += 2
-            continue
-        if arg.partition("=")[0] in BRANCH_CHANGING_OPTIONS or (
-            arg.startswith("-")
-            and not arg.startswith("--")
-            and not BRANCH_CHANGING_FLAGS.isdisjoint(arg[1:])
-        ):
-            return True
-        if not arg.startswith("-") and not listing:
-            return True
-        i += 1
-    return False
-
-
-def config_may_switch(args: Sequence[str]) -> bool:
-    """Tell whether ``git config`` may write a key that decides where a push goes.
-
-    Args:
-        args: The arguments after ``config``.
-
-    Returns:
-        False for the reading forms (``READING_CONFIG``); True for
-        ``--edit`` and for a key in ``PUSH_CONFIG_KEYS`` (any case);
-        False otherwise.
-    """
-    if READING_CONFIG & set(args):
-        return False
-    i = 0
-    while i < len(args):
-        arg = args[i]
-        if arg in ("-e", "--edit"):
-            return True
-        if arg in CONFIG_VALUE_OPTIONS:
-            i += 2
-            continue
-        if not arg.startswith("-") and arg.lower().startswith(PUSH_CONFIG_KEYS):
-            return True
-        i += 1
-    return False
-
-
-def fetch_may_switch(args: Sequence[str]) -> bool:
-    """Tell whether ``git fetch`` may update a local branch.
-
-    Args:
-        args: The arguments after ``fetch``.
-
-    Returns:
-        Whether a refspec after the remote names a destination
-        (``main:main``, ``+refs/heads/x:refs/heads/x``).
-    """
-    positionals: list[str] = []
-    i = 0
-    while i < len(args):
-        arg = args[i]
-        if arg in FETCH_VALUE_OPTIONS:
-            i += 2
-            continue
-        if not arg.startswith("-"):
-            positionals.append(arg)
-        i += 1
-    return any(":" in refspec.lstrip("+") for refspec in positionals[1:])
 
 
 @dataclass(frozen=True)
@@ -3211,55 +2895,6 @@ def gh_pr_merge(args: Sequence[str], ctx: Context) -> list[Action]:
     return [PullMerge("merge", repos, "gh pr merge", pr=pr, auto="--auto" in options)]
 
 
-def gh_endpoint(value: str, resolve: bool = True, decode: bool = False) -> str:
-    """Normalise a ``gh api`` endpoint as GitHub routes it.
-
-    Drops the scheme and host of a full URL, a query and a fragment, empty
-    and ``.`` path parts and the ``api/v3/`` prefix of GitHub Enterprise
-    Server.
-
-    Args:
-        value: The endpoint as given.
-        resolve: Whether to resolve ``..`` parts.
-        decode: Whether to decode percent escapes (``%65``, ``%2e``,
-            ``%2F``) first.
-
-    Returns:
-        The path without leading or trailing slashes, e.g.
-        ``repos/o/r/pulls/1/merge``, ``graphql`` or ``api/graphql``.
-    """
-    endpoint = re.sub(r"^https?://[^/]*", "", value, flags=re.IGNORECASE)
-    endpoint = re.split(r"[?#]", endpoint, maxsplit=1)[0]
-    if decode:
-        endpoint = urllib.parse.unquote(endpoint)
-    parts: list[str] = []
-    for part in endpoint.split("/"):
-        if part == ".." and resolve:
-            if parts:
-                parts.pop()
-        elif part not in ("", "."):
-            parts.append(part)
-    return re.sub(r"^api/v3/", "", "/".join(parts), flags=re.IGNORECASE)
-
-
-def gh_endpoints(value: str) -> list[str]:
-    """List the ways a server may read a ``gh api`` endpoint.
-
-    Whether GitHub resolves ``..`` parts and decodes percent escapes before
-    it routes a request isn't something the gate can know, so it checks every
-    reading and the strictest one counts: no spelling can make a gated call
-    look ungated.
-
-    Args:
-        value: The endpoint as given.
-
-    Returns:
-        The distinct normalised endpoints, the plain resolved one first.
-    """
-    readings = (gh_endpoint(value, r, d) for d in (False, True) for r in (True, False))
-    return list(dict.fromkeys(readings))
-
-
 def gh_api(args: Sequence[str], ctx: Context) -> list[Action]:
     """Turn ``gh api`` arguments into actions.
 
@@ -4018,19 +3653,6 @@ def flag_value(values: Sequence[str]) -> bool | None:
     return values[-1].lower() not in ("false", "0", "f")
 
 
-def option_values(options: Mapping[str, list[str]], *names: str) -> list[str]:
-    """Collect the values of an option given under several names.
-
-    Args:
-        options: Output of ``split_cobra``.
-        *names: The option's names, e.g. ``-R`` and ``--repo``.
-
-    Returns:
-        The values, by name in the given order.
-    """
-    return [value for name in names for value in options.get(name, [])]
-
-
 def gitlab_hosts(ctx: Context, default: bool = True) -> tuple[str, ...]:
     """Find the GitLab hosts that glab may use for a project path without a host.
 
@@ -4166,198 +3788,6 @@ def glab_target(options: Mapping[str, list[str]], selector: str, ctx: Context) -
     if re.match(r"^https?://", selector):
         repos = (*repos, *glab_repo(selector, ctx))
     return tuple(dict.fromkeys(repos)) or glab_default_repos(ctx)
-
-
-def api_methods(
-    options: Mapping[str, list[str]], body_options: frozenset[str]
-) -> frozenset[str] | None:
-    """Tell which HTTP methods a ``gh api`` or ``glab api`` call may use.
-
-    Args:
-        options: The call's options (see ``split_cobra``).
-        body_options: The options that make a call without ``-X`` a POST.
-
-    Returns:
-        The last ``-X``/``--method`` value, upper case; else POST with a
-        body option and GET without one; None if the method isn't expanded.
-    """
-    methods = option_values(options, "-X", "--method")
-    if methods:
-        method = methods[-1]
-        return None if "$" in method or "`" in method else frozenset({method.upper()})
-    return frozenset({"POST" if body_options & options.keys() else "GET"})
-
-
-def mark_unexpanded(word: str) -> str:
-    """Put ``UNEXPANDED`` in place of each part of a word that the shell expands.
-
-    Parts: ``$(...)`` and ``${...}`` (to their matching close), backquoted
-    text, ``$name``, ``$1``, the special parameters (``$@``, ``$#``, ...) and
-    a ``$`` at the end, where a substitution cut the word.
-
-    Args:
-        word: A word, as the gate expanded it.
-
-    Returns:
-        The word with each such part marked.
-    """
-    out: list[str] = []
-    i, n = 0, len(word)
-    while i < n:
-        c = word[i]
-        if c == "`":
-            end = word.find("`", i + 1)
-            i = n if end < 0 else end + 1
-            out.append(UNEXPANDED)
-        elif c == "$" and i + 1 < n and word[i + 1] in "({":
-            close = ")" if word[i + 1] == "(" else "}"
-            depth, j = 0, i + 1
-            while j < n:
-                depth += (word[j] == word[i + 1]) - (word[j] == close)
-                j += 1
-                if depth == 0:
-                    break
-            i = j
-            out.append(UNEXPANDED)
-        elif c == "$":
-            # A $ at the end is a word cut at a substitution (``cut_at_substitution``)
-            m = IDENTIFIER.match(word, i + 1)
-            i = m.end() if m else i + 2
-            out.append(UNEXPANDED)
-        else:
-            out.append(c)
-            i += 1
-    return "".join(out)
-
-
-def may_be_route(
-    endpoint: str,
-    methods: frozenset[str] | None,
-    rules: Sequence[tuple[re.Pattern[str], frozenset[str], Kind]],
-    open_end: bool = False,
-) -> bool:
-    """Tell whether an endpoint with unexpanded parts may be a gated route.
-
-    Each unexpanded part (``UNEXPANDED``, see ``mark_unexpanded``) counts as
-    one path part of any value, the way variables and substitutions are
-    used in practice (``repos/$R/issues/$N``); in the repository part, one
-    may also stand for ``<owner>/<repo>`` (``repos/$R/...``), and one that
-    starts the endpoint for the whole repository part (``$R/pulls/1/merge``
-    with ``R=repos/o/r``). The gate is no defence against a variable that
-    hides more path parts on purpose (``$PR/merge`` with
-    ``PR=repos/o/r/pulls/1``), except one that is the whole endpoint
-    (``-X PUT "$URL"``), which may be any route.
-
-    Args:
-        endpoint: The normalised endpoint, with unexpanded parts marked.
-        methods: The methods the call may use, or None for any.
-        rules: The gated routes below the repository (``API_RULES``,
-            ``GITLAB_API_RULES``).
-        open_end: Whether a substitution cut the endpoint, so that its last
-            part may stand for up to ``MAX_UNEXPANDED_PARTS`` parts.
-
-    Returns:
-        Whether a value of the unexpanded parts makes it a gated route.
-    """
-    rules = [r for r in rules if methods is None or methods & r[1]]
-    if not rules:
-        return False
-    # The literal words of the routes, and a number and a name for the others
-    words = {w for r in rules for w in re.findall(r"[A-Za-z_-]{2,}", r[0].pattern)} | {"1", "x"}
-    parts = endpoint.split("/")
-    if len(parts) == 1 and UNEXPANDED in parts[0]:
-        return True
-    if UNEXPANDED in parts[0]:
-        rests = [parts[1:]]
-    elif parts[0].lower() in API_PREFIXES:
-        skip = API_PREFIXES[parts[0].lower()]
-        rests = [parts[1 + skip :]]
-        if skip == 2 and UNEXPANDED in parts[1]:
-            rests.append(parts[2:])
-    else:
-        return False
-    if open_end:
-        rests = [[*rest, *[UNEXPANDED] * k] for rest in rests for k in range(MAX_UNEXPANDED_PARTS)]
-    for rest in rests:
-        open_parts = [i for i, part in enumerate(rest) if UNEXPANDED in part]
-        if len(open_parts) > MAX_UNEXPANDED_PARTS:
-            return True
-        for values in itertools.product(sorted(words), repeat=len(open_parts)):
-            filled = list(rest)
-            for i, value in zip(open_parts, values, strict=True):
-                filled[i] = value
-            path = "/".join(filled)
-            if any(pattern.match(path) for pattern, _, _ in rules):
-                return True
-    return False
-
-
-def check_api_expanded(
-    options: Mapping[str, list[str]],
-    positionals: Sequence[str],
-    text_options: frozenset[str],
-    tool: str,
-    rules: Sequence[tuple[re.Pattern[str], frozenset[str], Kind]],
-) -> None:
-    """Make sure an unexpanded word can't make a ``gh api`` or ``glab api`` write gated.
-
-    Reads pass before this check (no gated route takes GET). A write with
-    an unexpanded endpoint part, method or other option that isn't text
-    asks only if the endpoint may be a gated route (``may_be_route``):
-    review replies, comments and issue edits through variables pass.
-
-    Args:
-        options: The call's options.
-        positionals: The call's positional arguments; the first is the
-            endpoint.
-        text_options: The options whose values only carry text.
-        tool: ``gh`` or ``glab``, for the message.
-        rules: The gated routes of the tool's API.
-
-    Raises:
-        GateError: If such a word is unexpanded and the call may be gated.
-    """
-    words = [*positionals, *options]
-    words += [v for name, values in options.items() if name not in text_options for v in values]
-    unexpanded = [w for w in words if "$" in w or "`" in w]
-    # Words cut at a substitution, text values included, hide the rest of
-    # the call: its method too, so a gated route asks for any method
-    every = [*positionals, *options, *(v for vs in options.values() for v in vs)]
-    cut = [w for w in every if cut_at_substitution([w])]
-    if not unexpanded and not cut:
-        return
-    unexpanded = unexpanded or cut
-    body = GLAB_API_BODY_OPTIONS if tool == "glab" else GH_API_BODY_OPTIONS
-    methods = None if cut else api_methods(options, body)
-    marked = mark_unexpanded(positionals[0])
-    if tool == "glab":
-        marked = re.sub(r"^https?://[^/]+/", "", marked, flags=re.IGNORECASE)
-        marked = re.sub(r"/+", "/", re.split(r"[?#]", marked, maxsplit=1)[0]).strip("/")
-        endpoints = [re.sub(r"^(?:[^/]+/)*?api/v4/", "", marked).strip("/").removesuffix(".json")]
-    else:
-        endpoints = gh_endpoints(marked)
-    open_end = cut_at_substitution(positionals[:1])
-    if any(may_be_route(e, methods, rules, open_end) for e in endpoints):
-        raise GateError(f"cannot tell what {tool} does: {unexpanded[0]!r} isn't expanded")
-
-
-def cut_at_substitution(words: Sequence[str]) -> bool:
-    """Tell whether an unquoted substitution cut one of a command's words.
-
-    ``tokenize`` splits at an unquoted ``$(`` and at a backquote, so
-    ``pulls/$(cat n)/merge -X PUT`` leaves ``pulls/$`` as the command's last
-    word, and the rest of the word and the words after the substitution
-    (here the method) out of it (see ``split_backquotes``).
-
-    Args:
-        words: Words of the command.
-
-    Returns:
-        Whether one of them ends in a bare ``$``. A quoted literal that ends
-        in ``$`` (``-f body='5$'``) counts too, since the quotes are gone
-        by then: a known over-approximation, towards asking.
-    """
-    return any(w.endswith("$") and not w.endswith("\\$") for w in words)
 
 
 def check_expanded(
@@ -4592,9 +4022,9 @@ def split_heredocs(command: str) -> tuple[str, str, list[Heredoc]]:
 
     A comment starts with a ``#`` at the start of a word, outside quotes,
     ``${...}`` and backquotes, and runs to the end of the line; after a
-    ``)``, that depends on its ``(`` (see ``_Parens``). A ``$(...)`` or
+    ``)``, that depends on its ``(`` (see ``Parens``). A ``$(...)`` or
     backquoted substitution in double quotes has quotes of its own (see
-    ``_Nesting``).
+    ``Nesting``).
 
     One of the scanners that track quotes and comments, with
     ``join_continuations`` and ``decode_quotes``: a change to how one reads
@@ -4620,8 +4050,8 @@ def split_heredocs(command: str) -> tuple[str, str, list[Heredoc]]:
     quote = ""  # "'" in single quotes, "$'" in ANSI-C quotes, '"' in double quotes
     braces = 0  # open ${...} outside quotes
     backquoted = False  # in `...` outside quotes
-    parens = _Parens()
-    nest = _Nesting()
+    parens = Parens()
+    nest = Nesting()
     line = 0
     i, n = 0, len(command)
 
@@ -4739,179 +4169,6 @@ def split_heredocs(command: str) -> tuple[str, str, list[Heredoc]]:
     return "".join(out), "".join(masked), docs
 
 
-def _starts_word(pieces: Sequence[str]) -> bool:
-    r"""Tell whether a character after these pieces of a command starts a word.
-
-    Args:
-        pieces: The pieces of the command before it, as ``split_heredocs``
-            keeps them: an escape (``\ ``, ``\;``) is one piece.
-
-    Returns:
-        True at the start of the command and after a word break (see
-        ``WORD_BREAKS``); an escaped character continues the word, and a
-        line continuation (backslash and newline) counts as nothing
-        (``x \<newline>#y``: a comment; ``x\<newline>#y``: the word ``x#y``).
-    """
-    for piece in reversed(pieces):
-        if piece == "\\\n":
-            continue
-        if len(piece) == 2 and piece.startswith("\\"):
-            return False
-        return piece[-1:] in WORD_BREAKS
-    return True
-
-
-class _Nesting:
-    """Substitutions in double quotes, whose text has quotes and comments of its own.
-
-    In ``"$(cmd 'a"b')"`` and ``"`cmd 'a"b'`"``, the shell reads the
-    substitution's command as a line of its own: its single quotes count,
-    and its double quotes don't close the outer ones. A scanner that meets
-    ``$(`` (not ``$((``) or a backquote in double quotes leaves the quotes
-    (``enters``) and returns to them where the substitution ends
-    (``leaves``, ``leaves_backquotes``). Used by ``join_continuations``,
-    ``split_heredocs`` and ``decode_quotes``.
-
-    Attributes:
-        stack: For each substitution entered from double quotes, the number
-            of open parentheses (see ``_Parens``) before its ``(``, or -1
-            for backquotes.
-    """
-
-    def __init__(self) -> None:
-        """Start outside substitutions."""
-        self.stack: list[int] = []
-
-    def enters(self, command: str, i: int, parens: _Parens) -> bool:
-        """Tell whether a substitution in double quotes starts at ``command[i]``.
-
-        Args:
-            command: The command line.
-            i: The index, in double quotes.
-            parens: The scanner's parentheses.
-
-        Returns:
-            Whether ``$(`` or a backquote starts there; if so, it is entered.
-        """
-        if command.startswith("$(", i) and not command.startswith("$((", i):
-            self.stack.append(len(parens.open))
-            return True
-        if command[i] == "`":
-            self.stack.append(-1)
-            return True
-        return False
-
-    def leaves(self, parens: _Parens) -> str:
-        """Tell the quote after a ``)`` that the scanner just closed.
-
-        Args:
-            parens: The scanner's parentheses, after the ``)``.
-
-        Returns:
-            ``'"'`` if the ``)`` ends a substitution entered from double
-            quotes, which is left; otherwise an empty string.
-        """
-        if self.stack and self.stack[-1] == len(parens.open):
-            self.stack.pop()
-            return '"'
-        return ""
-
-    def leaves_backquotes(self, backquoted: bool) -> str:
-        """Tell the quote after a backquote outside quotes.
-
-        Args:
-            backquoted: Whether the backquote opened backquotes.
-
-        Returns:
-            ``'"'`` if it closes backquotes entered from double quotes,
-            which are left; otherwise an empty string.
-        """
-        if not backquoted and self.stack and self.stack[-1] == -1:
-            self.stack.pop()
-            return '"'
-        return ""
-
-
-class _Parens:
-    """What the parentheses a scanner meets open, to tell where a ``#`` starts a comment.
-
-    A ``)`` that closes a subshell or ``((...))`` ends a word, so a ``#``
-    right after it starts a comment, as in bash and zsh. One that closes
-    ``$(``, ``$((``, ``<(``, ``>(``, zsh's ``=(`` or a zsh glob group
-    (``a(b)``) is part of a word, and the word goes on (``$(x)#y``). After
-    an array (``x=(a)#``: a word in bash, a comment in zsh) or a ``)``
-    without a ``(`` (a ``case`` pattern, also in a substitution), the gate
-    can't tell. Used by ``join_continuations`` and ``split_heredocs``.
-
-    Attributes:
-        open: What each ``(`` not yet closed opened: ``"word"``,
-            ``"group"`` or ``"unsure"``.
-        closed: What the ``)`` at each index of the scanner's pieces closed.
-    """
-
-    def __init__(self) -> None:
-        """Start with no parentheses."""
-        self.open: list[str] = []
-        self.closed: dict[int, str] = {}
-
-    def opening(self, pieces: Sequence[str]) -> None:
-        """Record a ``(`` after these pieces of the command.
-
-        Args:
-            pieces: The pieces before it (see ``_starts_word``).
-        """
-        last = _last_piece(pieces)
-        before = pieces[last] if last >= 0 else ""
-        if before in ("$", "<", ">"):
-            kind = "word"
-        elif before == "=":
-            kind = "word" if _starts_word(pieces[:last]) else "unsure"
-        else:
-            kind = "group" if _starts_word(pieces) else "word"
-        self.open.append(kind)
-
-    def closing(self, pieces: Sequence[str]) -> None:
-        """Record a ``)`` that comes next after these pieces of the command.
-
-        Args:
-            pieces: The pieces before it; it becomes the next one.
-        """
-        self.closed[len(pieces)] = self.open.pop() if self.open else "unsure"
-
-    def comment_at(self, pieces: Sequence[str]) -> bool:
-        """Tell whether a ``#`` after these pieces starts a comment.
-
-        Args:
-            pieces: The pieces before it.
-
-        Returns:
-            Whether it starts a word (see ``_starts_word``), or follows a
-            ``)`` that closed a subshell or ``((...))``.
-
-        Raises:
-            ValueError: If it follows a ``)`` the gate can't tell.
-        """
-        kind = self.closed.get(_last_piece(pieces))
-        if kind == "unsure":
-            raise ValueError("cannot tell whether a # after ) starts a comment")
-        return kind == "group" if kind else _starts_word(pieces)
-
-
-def _last_piece(pieces: Sequence[str]) -> int:
-    """Find the last piece that isn't a line continuation.
-
-    Args:
-        pieces: Pieces of a command (see ``_starts_word``).
-
-    Returns:
-        Its index, or -1 if there is none.
-    """
-    i = len(pieces) - 1
-    while i >= 0 and pieces[i] == "\\\n":
-        i -= 1
-    return i
-
-
 def _arithmetic_end(command: str, start: int) -> int:
     """Find the end of an arithmetic ``((...))`` that starts at ``start``.
 
@@ -4956,45 +4213,6 @@ def _heredoc_body(command: str, start: int, doc: _Pending) -> tuple[str | None, 
         lines.append(text)
         if end < 0:
             return None, i
-
-
-def heredoc_readers(tokens: Sequence[str]) -> list[list[str]]:
-    """Find the commands of a line that read its here-document bodies.
-
-    Args:
-        tokens: Output of ``tokenize`` for the operator's line.
-
-    Returns:
-        Each command with a ``<<`` and each command it pipes into (``|``,
-        ``|&``), without redirections; none if no command has a ``<<``.
-    """
-    segments: list[list[str]] = [[]]
-    separators: list[str] = []
-    for token in split_operators(tokens):
-        if token in SEPARATORS:
-            segments.append([])
-            separators.append(token)
-        else:
-            segments[-1].append(token)
-    readers: list[list[str]] = []
-    for i, segment in enumerate(segments):
-        if not any(t.startswith("<<") and not t.startswith("<<<") for t in segment):
-            continue
-        readers.append(segment)
-        while i < len(separators) and separators[i] in ("|", "|&"):
-            i += 1
-            readers.append(segments[i])
-    words: list[list[str]] = []
-    for segment in readers:
-        kept: list[str] = []
-        redirect = False
-        for token in segment:
-            operator = bool(token) and set(token) <= OPERATOR_CHARS
-            if not redirect and not operator:
-                kept.append(token)
-            redirect = operator and not set(token).isdisjoint("<>")
-        words.append(kept)
-    return words
 
 
 def body_is_code(line: str) -> bool:

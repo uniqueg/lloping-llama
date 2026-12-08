@@ -7,6 +7,9 @@
 set -uo pipefail
 
 [[ -n ${LLOPING_LLAMA_PROFILES:-} ]] || exit 0
+# profile_gate.py imports its parts (profile_gate_*.py) from its own folder,
+# which Python leaves off sys.path when PYTHONSAFEPATH is set
+unset PYTHONSAFEPATH
 
 script="$(dirname "${BASH_SOURCE[0]}")/profile_gate.py"
 input=$(cat)
