@@ -106,9 +106,11 @@ and a write whose whole endpoint is unexpanded asks. An unquoted `$(...)` or bac
 word (`gh api repos/o/r/pulls/$(gh pr view --json number -q .number)/merge -X PUT`) hide the rest
 of the call from the gate, the method included: such a call counts as a write of unknown method
 whose endpoint may go on after the substitution, so it asks where a gated route may start there
-(`pulls/...`, `git/refs/...`) and passes elsewhere (`issues/$(cat n)/comments`). So review replies (`gh api
-repos/$R/pulls/$N/comments/$ID/replies -F body=@reply.md`), comments and issue edits through
-variables pass. Values of fields (`-f`, `-F`), headers, `--jq`, `--template` and `--input` don't
+(`pulls/...`, `git/refs/...`) and passes elsewhere (`issues/$(cat n)/comments`). The same holds
+for a substitution in a field value (`-f sha=$(git rev-parse HEAD) -X PUT` on `pulls/5/merge`
+asks), and for a quoted value that ends in `$` (`-f x='5$'`), which the gate can't tell from one.
+So review replies (`gh api repos/$R/pulls/$N/comments/$ID/replies -F body=@reply.md`), comments and
+issue edits through variables pass. Values of fields (`-f`, `-F`), headers, `--jq`, `--template` and `--input` don't
 count (for `glab`, see [GitLab](#gitlab)), except the fields and bodies that name a branch in the
 branch writes listed under [API writes](#api-writes) (`ref`, `branch`, `base`, `new_name`); there,
 an unexpanded field name in any field asks too. A `gh api` write also asks when the
@@ -352,7 +354,15 @@ in a repository the command creates. A `git config` that writes `remote.*` or `u
 a push makes the push ask, and so does a git alias set earlier in the same command. Remotes whose
 URLs are local paths or `file://` URLs (also with a host, `file://localhost/srv/r.git`) are nothing
 to gate (changed in 0.7.5: before, a `file://` URL with a host was read as a repository on that
-host). Names are matched case-insensitively as `owner/repo`;
+host).
+
+`gh pr merge` with an argument cut by an unquoted substitution before any `--repo`
+(`gh pr merge $(gh pr list ...) --repo o/r`, `` gh pr merge `cat n` --repo o/r ``) asks: the words
+after the substitution, `--repo` included, are hidden from the gate. With `--repo` before it
+(`--repo o/r --match-head-commit $(...)`) the merge is read as usual. A gh command without
+`--repo` also asks after `gh repo set-default` (other than `--view`) or a `git config` of a
+`remote.*` key (such as `remote.origin.gh-resolved`) earlier in the line, since the gate reads
+the default before the line runs. Names are matched case-insensitively as `owner/repo`;
 remotes outside github.com as `host/path` (see [GitLab](#gitlab) for hosts without entries and SSH
 host aliases for GitHub, e.g. `github-work:owner/repo`).
 
@@ -549,7 +559,8 @@ push or alongside it, the gate can't trust what it read (`git checkout -B main &
 HEAD` pushes `main`). Commands that may change them:
 
 - git `switch`, `rebase`, `bisect`, `worktree`, `symbolic-ref` and `update-ref`; `git checkout`
-  without a `--` file part (`git checkout -- a.txt` doesn't count); `git config` that may write a
+  unless it names files after `--` (`git checkout -- a.txt` doesn't count, `git checkout main --`
+  does); `git config` that may write a
   key under `push.`, `branch.`, `remote.`, `url.`, `include` or `alias.`, or with `--edit`, but not
   its reading forms (`--get`, `--get-all`, `--get-regexp`, `--list`, ...); `git fetch` with a
   refspec that names a local destination (`git fetch origin main:main`); `git branch` with a
@@ -785,8 +796,9 @@ branch through a runner the gate doesn't list (`uv run`, `npm run`, `npx`, `just
 before a push; shells, interpreters, `make` and scripts named by their path do.
 
 The gate reads files, the current branch and git settings when the hook runs, before any command of
-the line; `git push` and `gh api` branch writes ask where another command may change them first
-(see [Pushes after other commands](#pushes-after-other-commands) and [API writes](#api-writes)).
+the line; `git push` and `gh api` branch writes ask after a command that may switch the branch or
+change push settings (see [Pushes after other commands](#pushes-after-other-commands) and [API
+writes](#api-writes)).
 Exported variables whose value comes from a command don't reach its git calls, and changes of git's
 environment through a function or a file the shell reads at startup aren't seen. The variables it
 checks are a deliberate subset: others that change what git reads (`GIT_OBJECT_DIRECTORY`,

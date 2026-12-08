@@ -195,6 +195,24 @@ def test_pushes_after_branch_changers_ask(repo: Path, config: Path, command: str
 
 
 @pytest.mark.parametrize(
+    "command",
+    [
+        pytest.param("{ git push origin HEAD; } | git checkout -q -B main", id="group-piped"),
+        pytest.param("git push origin HEAD | { git checkout -q -B main; }", id="pipe-into-group"),
+        pytest.param("( git push origin HEAD ) & git checkout -q -B main", id="subshell-job"),
+        pytest.param(
+            "if true; then git push origin HEAD; fi | git checkout -q -B main", id="block-piped"
+        ),
+    ],
+)
+def test_switchers_next_to_groups_ask(repo: Path, config: Path, command: str) -> None:
+    """A pipe or & next to a group, subshell or block counts every command of the line."""
+    result = run(command, repo, config)
+    assert result is not None, command
+    assert result[0] == "ask", command
+
+
+@pytest.mark.parametrize(
     ("command", "expected"),
     [
         pytest.param("git checkout main", True, id="checkout"),
@@ -228,6 +246,9 @@ def test_pushes_after_branch_changers_ask(repo: Path, config: Path, command: str
         pytest.param("git config --global url.x.insteadOf y", True, id="config-url"),
         pytest.param("git config includeIf.gitdir:x.path y", True, id="config-include"),
         pytest.param("git config -e", True, id="config-edit"),
+        pytest.param("git config --edit --global", True, id="config-edit-long"),
+        pytest.param("git branch --contains=abc", False, id="branch-contains-joined"),
+        pytest.param("git branch --sort=-committerdate", False, id="branch-sort-joined"),
         pytest.param("git config -f branch.cfg user.name x", False, id="config-file"),
         pytest.param("git config --file x.cfg push.default y", True, id="config-file-push"),
         pytest.param("git fetch origin main", False, id="fetch"),

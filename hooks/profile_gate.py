@@ -4353,7 +4353,9 @@ def cut_at_substitution(words: Sequence[str]) -> bool:
         words: Words of the command.
 
     Returns:
-        Whether one of them ends in a bare ``$``.
+        Whether one of them ends in a bare ``$``. A quoted literal that ends
+        in ``$`` (``-f body='5$'``) counts too, since the quotes are gone
+        by then: a known over-approximation, towards asking.
     """
     return any(w.endswith("$") and not w.endswith("\\$") for w in words)
 
@@ -5738,18 +5740,28 @@ def whole_line(
     if len(simple) > 1 and (together or loops or docs):
         shell.later = True
     concurrent = None if loops or docs else concurrent_commands(tokens)
-    switches = [may_switch(strip_wrappers(list(c), Context(None))) for c in simple]
-    shell.any_switches = shell.any_switches or any(switches)
+    any_switch = switchers(simple)
+    shell.any_switches = shell.any_switches or any_switch
     shell.line_switches = shell.line_switches or (
-        any(switches)
-        if concurrent is None
-        else any(may_switch(strip_wrappers(list(c), Context(None))) for c in concurrent)
+        any_switch if concurrent is None else switchers(concurrent)
     )
     # A redirection into .git (which may write HEAD, a ref or the config)
     # counts from the start of the line: its place isn't tracked
     shell.switched = shell.switched or bool(GIT_DIR_REDIRECTION.search(masked))
     if docs and shell.compound:
         shell.env_change = shell.env_change or any(changes_env(c) for c in simple)
+
+
+def switchers(commands: Sequence[Sequence[str]]) -> bool:
+    """Tell whether one of a line's commands may switch the branch (``may_switch``).
+
+    Args:
+        commands: The commands' words, wrappers included.
+
+    Returns:
+        Whether one of them, unwrapped, may do so.
+    """
+    return any(may_switch(strip_wrappers(list(c), Context(None))) for c in commands)
 
 
 def concurrent_commands(tokens: Sequence[str]) -> list[list[str]] | None:
