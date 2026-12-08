@@ -1,8 +1,8 @@
 # Reviewers
 
 The plugin ships three reviewer agents. Each one reads a branch's diff from a different angle, so
-that together they catch what a single reviewer misses. They only read: they never edit, commit,
-push or post.
+that together they catch what a single reviewer misses. They only read, apart from scratch clones
+of docs repositories (below): they never edit, commit, push or post.
 
 ## The three reviewers
 
@@ -54,12 +54,87 @@ Ecosystem conventions  e.g. Helm values keys in camelCase, Kubernetes labels, Co
                        CONTRIBUTING.md, AGENTS.md or CLAUDE.md
 Docs coverage          every change of behaviour, configuration, API, CLI, UI, deployment or
                        upgrade path has matching docs in the same branch
+Pinned docs elsewhere  when the diff changes a version, an upgrade path or deployment
+                       settings: places in the org's docs repositories that pin the product
+                       and have no docs issue or PR (see below)
 PR-body claims         title and body match the diff: what changed, how it was verified (and
                        on which commit), Closes #<n>, declined review findings, scope
 ```
 
 Give it the PR number (it reads the body with `gh pr view`, read-only) or, before the PR exists,
 the path of the draft PR body. Without either it skips the PR-body checks.
+
+## Docs elsewhere that pin a release
+
+Docs in the same repository are covered by the docs-coverage check. Docs in other repositories,
+for example operator tutorials in a central docs repository that name a release, an image tag or a
+chart version, fall behind silently. Two checks catch them:
+
+- The `pre-release-review` workflow has a `pinned-docs` reviewer. Each place that pins the product
+  at a version older than the release is a **high, release-blocking** finding until the repository
+  that holds it has a docs issue or PR that names the release.
+- The contract reviewer does the same for PRs that change the product's version, an upgrade path
+  or deployment settings, and reports such places as medium findings.
+
+Both follow one procedure, which `pinned-docs procedure` prints (source: `lib/pinned-docs.md`), with
+commands that only read, apart from shallow clones into a scratch directory:
+
+1. `pinned-docs repos <org> --for <repository> --release <version>` reads the docs repositories
+   from your overlay's `orgs/<org>/docs-repos.txt` (one `<owner>/<repo>` per line, `#` starts a
+   comment; found via `LLOPING_LLAMA_OVERLAY`) and prints, per repository, the exact commands to
+   run: a shallow clone without checkout
+   (`git clone git@github.com:<owner>/<repo>.git <dir> --depth 1 -q --no-checkout`) into a fresh
+   scratch directory below `AGENT_CLONES` (the agent clone root, see
+   [Agent sweeper](sweeper.md)), and one
+   `gh api "search/issues?q=repo:<owner>/<repo>+is:open+<name>+<version>"` call for its open
+   docs issues and PRs. Without the file, `AGENT_CLONES` or any usable repository, the check
+   reports "not checked" as a low finding; it never passes silently. A line that isn't
+   `<owner>/<repo>`, or a name that a `gh api` deny rule or a `git` ask or deny rule of
+   `templates/settings.example.json` would match (`merge`, `hooks`, `secrets`, `..`, `-nc` ...),
+   gets a "not checked" line instead of commands.
+2. The reviewer runs the printed commands; a docs issue or PR counts if it names the release.
+3. `pinned-docs scan` reads HEAD's files from each clone's git objects (`git ls-tree`,
+   `git cat-file --batch`; locally, without fetching) and prints one line per pinned place:
+
+    ```text
+    BLOCKING  example-org/docs  deploy/example-service.md:5  0.6.1  helm install ... --version 0.6.1
+    TRACKED   example-org/docs  deploy/values.yaml:3         0.6.1  tracked by <url> (...): tag: "0.6.1"
+    CURRENT   example-org/docs  quickstart.md:12             0.7.0  docker pull ...:v0.7.0
+    ```
+
+    A pin is a key or variable named after the product (`EXAMPLE_SERVICE_VERSION=`,
+    `example_service_tag:`), the nearest version after a product name on the same line with only
+    connector words such as `--version` or `release` between them, or a `tag:`, `version:`,
+    `appVersion:`, `targetRevision:` or `ref:` key next to a mention in the same block (Helm
+    values, in either order). Constraints (`>=`, `^`, `~`), versions after "since", "added in" or
+    "requires", Markdown headings, history folders (`blog`, `news`, `releases`, `release-notes`,
+    `changelog`) and changelog files don't count; `.env` files, symbolic links and submodules are
+    never read, and a file that can't be read is listed as "not checked". Versions compare by
+    SemVer precedence; a shorter pin covers its prefix (`0.7` is current for `0.7.3`). Exit
+    status 1 means a line is blocking: that is advisory, the reviewer confirms each `BLOCKING`
+    line in its file before it reports it.
+4. The scratch directory (`pinned-<hex>` below `AGENT_CLONES`), which holds only git's objects,
+   is removed by its full path; a failed removal is reported, never retried with other rights.
+
+The workflow takes the release version from its `context` argument; without one, the check
+reports one low "not checked" finding. Its findings skip the workflow's adversarial verifier:
+the reviewer has confirmed each place at its file and line, and the clones are gone by then.
+
+### Permissions
+
+`templates/settings.example.json` allows the issue search, and none of its ask or deny rules
+match the printed commands. To run the check without prompts, also allow the clone and the
+plugin command, with `<clones>` replaced by the absolute path in `AGENT_CLONES`:
+
+```json
+"Bash(git clone git@github.com:* <clones>/pinned-* --depth 1 -q --no-checkout)",
+"Bash(gh api \"search/issues?q=*\" --jq \".items[].html_url\")",
+"Bash(pinned-docs *)"
+```
+
+Leave the removal of the scratch directory (`rm -rf -- <clones>/pinned-<hex>`) to a prompt
+or to the [agent sweeper](sweeper.md): `*` in a rule matches spaces too, so a wildcard `rm`
+rule would allow removing other paths.
 
 ## How to combine them
 

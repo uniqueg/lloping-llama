@@ -99,7 +99,8 @@ It asks and allows:
   `difftool`, `mergetool`, `filter-branch`, `submodule foreach`). Memory and plan files, and
   ordinary project files, don't ask.
 - `allow`: read-only `gh` commands (`issue view/list`, `pr view/list/diff/checks`,
-  `run list/view`, `release list/view`, `repo view`).
+  `run list/view`, `release list/view`, `repo view`), and the issue search that the check of
+  [docs elsewhere](reviewers.md#docs-elsewhere-that-pin-a-release) prints.
 
 Merge the three lists into your own `permissions` (deny wins over ask, ask over allow), and set
 the permission mode yourself. Adjust these before you copy:
