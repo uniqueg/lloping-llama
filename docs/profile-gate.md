@@ -159,7 +159,9 @@ hook found it empty; a FIFO blocked the hook), a PR base change through `--input
 `PATCH releases/<id>`, and `glab api` writes to a file named `graphql`.
 
 Changed in 0.8.1: before, a `gh api` or `glab api` call with any unexpanded word asked, reads
-included; reads pass now, and writes ask only where the endpoint may be a gated route. A gated
+included; reads pass now, and writes ask only where the endpoint may be a gated route. A value
+that ends in `$`, even a quoted one (`-f x='5$'`), counts as cut by a substitution, so a gated
+route asks for any method (it passed before). A gated
 call whose endpoint was cut by backquotes (`` pulls/`cat n`/merge ``) passed; it asks now. A `$(...)`
 or backquoted substitution in double quotes didn't have quotes of its own, so `echo "$(gh api x
 --jq '"\(.a)#\(.b)"')"` couldn't be read, a gated command in such a substitution wasn't found, and
@@ -362,7 +364,8 @@ after the substitution, `--repo` included, are hidden from the gate. With `--rep
 (`--repo o/r --match-head-commit $(...)`) the merge is read as usual. A gh command without
 `--repo` also asks after `gh repo set-default` (other than `--view`) or a `git config` of a
 `remote.*` key (such as `remote.origin.gh-resolved`) earlier in the line, since the gate reads
-the default before the line runs. Names are matched case-insensitively as `owner/repo`;
+the default before the line runs (changed in 0.8.1: before, both passed). Names are matched
+case-insensitively as `owner/repo`;
 remotes outside github.com as `host/path` (see [GitLab](#gitlab) for hosts without entries and SSH
 host aliases for GitHub, e.g. `github-work:owner/repo`).
 
