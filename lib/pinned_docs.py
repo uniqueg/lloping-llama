@@ -7,12 +7,14 @@ repositories and looks for docs issues and PRs.
 
 Subcommands:
 
-- ``repos <org> --for <product> --release <v>``: one ``REPO`` line per repository listed in
-  ``$LLOPING_LLAMA_OVERLAY/orgs/<org>/docs-repos.txt``, with the ``gh api search/issues`` call
-  that finds its open docs issues and PRs (a ``NOT CHECKED`` line instead if a name holds a word
-  that a ``gh api`` deny rule matches), then a ``SCRATCH`` line with a fresh directory for the
-  clones (under ``$AGENT_CLONES``, default ``~/Work/agent-clones``). Without the list, one
-  ``NOT CHECKED`` line and exit 1.
+- ``repos <org> --for <product> --release <v>``: per repository listed in
+  ``$LLOPING_LLAMA_OVERLAY/orgs/<org>/docs-repos.txt``, a ``REPO`` line with its clone
+  directory, ``RUN`` lines with the clone, sparse checkout (no ``.env`` files) and switch
+  commands, and a ``SEARCH`` line with the ``gh api search/issues`` call for its open docs issues
+  and PRs; a ``NOT CHECKED`` line instead for a line that isn't ``<owner>/<repo>`` or a name
+  that a ``gh api`` deny rule or a ``git`` ask or deny rule of the kit's settings example would
+  match. Then a ``SCRATCH`` line: a fresh directory under ``$AGENT_CLONES``. Without the list,
+  ``AGENT_CLONES`` or any usable repository, a ``NOT CHECKED`` line and exit 1.
 - ``scan --release <v> --name <n>... [--tracked <owner>/<repo>=<url>...] <owner>/<repo>=<dir>...``:
   one tab-separated line per pinned place: status, repository, ``path:line``, pinned version,
   note. Status is ``BLOCKING`` (older than the release, no docs issue or PR for the
@@ -90,6 +92,19 @@ DENIED_RE = re.compile(
     r"|visibility|archived|/keys|_keys",
     re.IGNORECASE,
 )
+#: Patterns of the git ask and deny rules of the kit's settings example that a clone or
+#: checkout command could match through a repository name or path (case-sensitive, like
+#: the rules).
+GIT_RULES_RE = re.compile(
+    r"--u|--co|--te|--ref|--rec|--sep|--bun| -c| -u|-qc|-qu|-vc|-nc|ext::|\.\.|--git-dir"
+    r"|--work-tree|--exec-path|--upload-pack|--receive-pack|sshCommand"
+)
+CLONE = "git clone git@github.com:{repo}.git {dir} --depth 1 -q --filter=blob:none --no-checkout"
+SPARSE = (
+    "git -C {dir} sparse-checkout set --no-cone '/*' '!.env' '!.env.*' '!**/.env'"
+    " '!**/.env.*' '.env.example' '**/.env.example'"
+)
+SWITCH = "git -C {dir} switch -q --detach HEAD"
 SEARCH = 'gh api "search/issues?q=repo:{repo}+is:open+{product}+{release}" --jq ".items[].html_url"'
 
 
@@ -113,8 +128,9 @@ def name_pattern(names: Sequence[str]) -> re.Pattern[str]:
 def keyed_pattern(names: Sequence[str]) -> re.Pattern[str]:
     """Build the pattern of a variable or key named after the product that holds its version.
 
-    Matches ``EXAMPLE_SERVICE_VERSION=0.1.0``, ``example-service_tag: "0.1.0"`` and
-    ``example_service_image: registry.example.org/example-service:0.1.0``.
+    Matches ``EXAMPLE_SERVICE_VERSION=0.1.0``, ``example-service_tag: "0.1.0"``,
+    ``example_service_image: registry.example.org/example-service:0.1.0`` and shell defaults
+    such as ``${EXAMPLE_SERVICE_VERSION:-0.1.0}``.
 
     Args:
         names: Repository, image and chart names of the product.
@@ -126,7 +142,7 @@ def keyed_pattern(names: Sequence[str]) -> re.Pattern[str]:
         re.escape(n).replace(r"\-", "[-_]") for n in sorted(names, key=len, reverse=True)
     )
     return re.compile(
-        rf"(?<![\w.-])(?:{alternatives})[-_](?:version|tag|image)[\"']?\s*[:=]\s*[\"']?"
+        rf"(?<![\w.-])(?:{alternatives})[-_](?:version|tag|image)[\"']?\s*(?::-|:=|[:=-])\s*[\"']?"
         rf"(?:[^\s\"':]+:)?{VERSION}",
         re.IGNORECASE,
     )
@@ -175,30 +191,49 @@ def compare(pinned: str, release: str) -> str:
     return "outdated" if _identifiers(p_pre) < _identifiers(r_pre) else "ahead"
 
 
-def text_files(root: Path) -> Iterator[tuple[str, str]]:
+def _is_env(name: str) -> bool:
+    """Tell whether a file name is a ``.env`` file, which may hold secrets and is never read.
+
+    Args:
+        name: The file name.
+
+    Returns:
+        True for ``.env`` and ``.env.*``, except ``.env.example``.
+    """
+    return name != ".env.example" and (name == ".env" or name.startswith(".env."))
+
+
+def text_files(root: Path) -> Iterator[tuple[str, str | None]]:
     """List the text files of a clone that may pin a version, with their text.
 
     Prunes tooling, build and history directories (``blog``, ``news``, ``releases`` ...) and
-    skips symbolic links (they may point outside the clone), history files (changelogs,
-    release notes), large files and binary files. Each file is read once.
+    skips symbolic links (they may point outside the clone), ``.env`` files (they may hold
+    secrets), history files (changelogs, release notes), large files and binary files. Each
+    file is read once.
 
     Args:
         root: The clone's directory.
 
     Yields:
-        The path relative to the root (with ``/``) and the text, in sorted order.
+        The path relative to the root (with ``/``) and the text (None if the file can't be
+        read), in sorted order.
     """
     for directory, dirs, files in os.walk(root):
         dirs[:] = sorted(d for d in dirs if d.lower() not in SKIP_DIRS)
         for name in sorted(files):
             path = Path(directory, name)
-            if path.is_symlink() or path.stem.lower() in HISTORY_STEMS:
+            if path.is_symlink() or _is_env(name) or path.stem.lower() in HISTORY_STEMS:
                 continue
-            if path.stat().st_size > MAX_BYTES:
+            rel = path.relative_to(root).as_posix()
+            try:
+                if path.stat().st_size > MAX_BYTES:
+                    continue
+                data = path.read_bytes()
+            except OSError:
+                yield rel, None
                 continue
-            data = path.read_bytes()
             if b"\x00" not in data:
-                yield path.relative_to(root).as_posix(), data.decode(errors="replace")
+                yield rel, data.decode(errors="replace")
 
 
 def _indent(line: str) -> int:
@@ -369,6 +404,9 @@ def _scan(
     for repo, directory in clones.items():
         found = False
         for rel, text in text_files(Path(directory)):
+            if text is None:
+                out(f"NOT CHECKED\t{repo}\t{rel}\tunreadable")
+                continue
             prose = Path(rel).suffix.lower() in PROSE_SUFFIXES
             for line_no, version, line in pins(text, names, keyed, prose):
                 found = True
@@ -417,19 +455,37 @@ def _repos(
     if not listing.is_file():
         out(f"NOT CHECKED\tno docs-repos.txt for {args.org} in the overlay ({listing})")
         return 1
+    clones = environ.get("AGENT_CLONES")
+    if not clones:
+        out("NOT CHECKED\tAGENT_CLONES not set, so there is no clone root (see docs/sweeper.md)")
+        return 1
+    scratch = Path(clones).expanduser() / f"pinned-{secrets.token_hex(3)}"
+    usable = 0
+    seen: set[str] = set()
     for raw in listing.read_text().splitlines():
         repo = raw.split("#", 1)[0].strip()
-        if not REPO_RE.match(repo):
+        if not repo or repo in seen:
             continue
+        seen.add(repo)
+        if not REPO_RE.match(repo):
+            out(f"NOT CHECKED\t{raw.strip()}\tnot an <owner>/<repo>")
+            continue
+        clone = f"{scratch}/{repo}"
+        git = [c.format(repo=repo, dir=clone) for c in (CLONE, SPARSE, SWITCH)]
         search = SEARCH.format(repo=repo, product=args.product, release=release)
-        if DENIED_RE.search(search):
-            out(f"NOT CHECKED\t{repo}\tname triggers a deny rule of gh api")
+        if any(GIT_RULES_RE.search(c) for c in git):
+            out(f"NOT CHECKED\t{repo}\tname triggers a rule of git")
+        elif DENIED_RE.search(search):
+            out(f"NOT CHECKED\t{repo}\tname triggers a rule of gh api")
         else:
-            out(f"REPO\t{repo}\t{search}")
-    clones = environ.get("AGENT_CLONES") or str(
-        Path(environ.get("HOME", str(Path.home()))) / "Work" / "agent-clones"
-    )
-    scratch = Path(clones).expanduser() / f"{args.product}-pinned-{secrets.token_hex(3)}"
+            usable += 1
+            out(f"REPO\t{repo}\t{clone}")
+            for command in git:
+                out(f"RUN\t{repo}\t{command}")
+            out(f"SEARCH\t{repo}\t{search}")
+    if not usable:
+        out(f"NOT CHECKED\tno docs repositories listed that can be checked ({listing})")
+        return 1
     out(f"SCRATCH\t{scratch}")
     return 0
 
