@@ -158,7 +158,7 @@ hook found it empty; a FIFO blocked the hook), a PR base change through `--input
 `revertPullRequest` and `createLinkedBranch`, `POST merge-upstream`, `POST releases` and
 `PATCH releases/<id>`, and `glab api` writes to a file named `graphql`.
 
-Changed in 0.7.5: before, a `gh api` or `glab api` call with any unexpanded word asked, reads
+Changed in 0.8.1: before, a `gh api` or `glab api` call with any unexpanded word asked, reads
 included; reads pass now, and writes ask only where the endpoint may be a gated route. A gated
 call whose endpoint was cut by backquotes (`` pulls/`cat n`/merge ``) passed; it asks now. A `$(...)`
 or backquoted substitution in double quotes didn't have quotes of its own, so `echo "$(gh api x
@@ -353,7 +353,7 @@ or a pipeline may skip the change or keep it in a subshell, so a push after such
 in a repository the command creates. A `git config` that writes `remote.*` or `url.*` keys before
 a push makes the push ask, and so does a git alias set earlier in the same command. Remotes whose
 URLs are local paths or `file://` URLs (also with a host, `file://localhost/srv/r.git`) are nothing
-to gate (changed in 0.7.5: before, a `file://` URL with a host was read as a repository on that
+to gate (changed in 0.8.1: before, a `file://` URL with a host was read as a repository on that
 host).
 
 `gh pr merge` with an argument cut by an unquoted substitution before any `--repo`
@@ -670,7 +670,7 @@ a glob character or a `${` the gate doesn't read asks where an argument may be a
 expansion or glob up to a `git`, `gh` or `glab` subcommand, and a glob in a push argument, ask. A
 `#` right after the `)` of a subshell or `((...))` starts a comment. All of these are read as above.
 
-Changed in 0.7.5 (fewer asks on harmless commands, see [Threat model](#threat-model)): before, a
+Changed in 0.8.1 (fewer asks on harmless commands, see [Threat model](#threat-model)): before, a
 push of the current branch asked after any other command of the line (`git push -u origin HEAD 2>&1
 | tail -1`, `git commit ... && git push`); it asks only after a command that may switch the branch
 or change push settings, as above. `xargs` without a replace string in front of a push
@@ -814,7 +814,7 @@ or in arithmetic (`$((1<<2))`) is no here-document. A delimiter that isn't a pla
 goes on past the quotes (`<<E"OF"`), or a missing delimiter line leaves the command as it is.
 Backquotes and `$(...)` inside single quotes (also `$'...'`) are text, not substitutions.
 
-Changed in 0.7.5: before, a body counted as shell code when a shell, `source`, `.` or `eval` stood
+Changed in 0.8.1: before, a body counted as shell code when a shell, `source`, `.` or `eval` stood
 anywhere in its line (`. env.sh; python3 - <<'EOF'`); now only the command with the `<<` and those
 it pipes into count.
 
