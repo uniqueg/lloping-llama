@@ -70,6 +70,16 @@ agent-sweep         Linux,     autonomous cleanup of the agent clone root: build
 agent-ledger        POSIX,     records which agent owns which clone and resources
                     python3
                     >= 3.12
+pinned-docs         python3    pinned-docs repos <org> --for <repo> --release <v>: per docs
+                    >= 3.10,   repository from the overlay, the clone (below AGENT_CLONES,
+                    $AGENT_    without checkout) and gh api search commands to run; pinned-docs
+                    CLONES     scan --release <v> --name <name>... [--tracked
+                               <owner>/<repo>=<url>] <owner>/<repo>=<clone>...: places in
+                               the clones' git objects (or plain folders) that pin the
+                               product, BLOCKING, TRACKED, CURRENT or AHEAD with path:line
+                               (exit 1, advisory, if blocking); pinned-docs
+                               procedure: the reviewers' procedure; see Reviewers; module in
+                               lib/pinned_docs.py
 claude-notify       bash, jq,  claude-notify "<message>": push notification via ntfy; the URL
                     curl       (and an optional token) come from ~/.config/claude-notify/config
                                (NTFY_URL=..., NTFY_TOKEN=...; override: CLAUDE_NOTIFY_CONFIG),
@@ -278,11 +288,18 @@ pre-release-review  /lloping-llama:pre-release-review     {repo, since?, context
 
 `pre-release-review` reviews a release candidate before the tag: a scout maps the repository (or
 the changes since `since`), four reviewers check security, function, best practice and how the
-parts work together, an adversarial verifier tries to refute each high and medium finding, and a
-last agent writes a ranked Markdown report with a release recommendation. `repo` is the absolute
+parts work together, a fifth looks for docs in the org's docs repositories that pin the product at
+an older version (release-blocking until a docs issue or PR exists; see
+[Reviewers](reviewers.md#docs-elsewhere-that-pin-a-release)), an adversarial verifier tries to
+refute each high and medium finding, and a last agent writes a ranked Markdown report with a
+release recommendation. `repo` is the absolute
 path of a clean checkout of the candidate; `context` is free text such as the version and the API
-standard it implements. The agents don't change the repository and post nothing; the functional
-reviewer runs the checks and the app locally. Scratch data goes into `<repo>-review-scratch` next to
+standard it implements, and must name the release version for the check of docs elsewhere
+(without one, that check reports one low "not checked" finding). The agents don't change the
+repository and post nothing; the functional reviewer runs the checks and the app locally, and
+the docs reviewer clones docs repositories into a `pinned-<hex>` scratch directory below
+`AGENT_CLONES` and removes it. Its findings skip the verifier: it confirms each place at its
+file and line, and its clones are gone by then. Scratch data goes into `<repo>-review-scratch` next to
 the checkout (returned as `scratch`); remove it after the review. Findings the verifier downgrades
 to low are listed with the low ones. If the Workflow tool doesn't
 find it by name, read `workflows/pre-release-review.js` and pass its text inline as `script` (see

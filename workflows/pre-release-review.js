@@ -1,10 +1,10 @@
 export const meta = {
   name: 'pre-release-review',
-  description: 'Pre-release review of a repo (security, functional, best practice, integration), with adversarial verification',
+  description: 'Pre-release review of a repo (security, functional, best practice, integration, docs elsewhere that pin it), with adversarial verification',
   whenToUse: 'Before releasing a backend service or library (e.g., a service that implements a published API standard): checks that the parts work together, not just each PR. args: {repo, since?, context?}',
   phases: [
     { title: 'Scout', detail: 'map the repo or the changes since a ref' },
-    { title: 'Review', detail: 'one reviewer per dimension' },
+    { title: 'Review', detail: 'one reviewer per dimension, and docs elsewhere that pin the product' },
     { title: 'Verify', detail: 'adversarial check of high and medium findings' },
     { title: 'Report', detail: 'ranked report' },
   ],
@@ -16,7 +16,8 @@ export const meta = {
 //   since: optional commit or tag; if set, review the changes since then (and
 //     how they interact with the rest), otherwise the whole repository,
 //   context: optional free text (e.g., "release v0.3.0; deployed with Helm on
-//     Kubernetes; implements GA4GH Service Registry 1.0.0"),
+//     Kubernetes; implements GA4GH Service Registry 1.0.0"); the check of
+//     docs elsewhere needs the release version in it,
 // }
 // Run it as /lloping-llama:pre-release-review. If the Workflow tool doesn't
 // find it by name, read this file and pass its text inline as `script` (see
@@ -124,6 +125,13 @@ const DIMENSIONS = [
     key: 'integration',
     prompt: `Integration review ("the sum of the parts"). Individual changes were reviewed one by one; look for problems that only appear when they are combined: features interacting badly (e.g., access control with uniqueness checks, rollbacks with concurrent requests), configuration layers overriding each other unexpectedly (defaults, overlays, Helm values, environment), migrations and startup tasks in combination, behavior differences between local, Compose and Kubernetes deployments, and clients (UIs, scripts, other services) that the combined changes break.`,
   },
+  {
+    key: 'pinned-docs',
+    // The reviewer confirms each place at its file and line, and the clones are
+    // gone by the time a verifier would run, so its findings skip verification
+    selfVerified: true,
+    prompt: `Pinned-docs review: places in the org's docs repositories that pin this product (repository, image or chart name) at a version that is outdated after the release. Run \`pinned-docs procedure\` (a command of this plugin) and follow it. It overrides two of the rules below: run its \`pinned-docs\`, \`git\` and \`gh\` commands on their own, without the KUBECONFIG prefix, and put its clones in the scratch path that \`pinned-docs repos\` prints, not in the scratch directory named below. The release version comes from the Context below; if the Context names no release version, don't run the procedure and report one low finding that the docs elsewhere were not checked. Report each confirmed BLOCKING place as a high finding: release-blocking until a docs issue or PR that names the release exists. A NOT CHECKED result is one low finding.`,
+  },
 ]
 
 phase('Scout')
@@ -144,6 +152,9 @@ const reviewed = await pipeline(
     if (!review) return null
     const serious = review.findings.filter(f => f.severity !== 'low')
     if (!serious.length) return { dimension: d.key, review, verdicts: [] }
+    if (d.selfVerified) {
+      return { dimension: d.key, review, serious, verdicts: serious.map((f, index) => ({ index, real: true, severity: f.severity, reason: 'confirmed by the reviewer at its file and line' })) }
+    }
     return agent(
       `Adversarially verify these ${d.key} findings of a pre-release review of the repository at ${repo} (scope: ${scope}). For each, try to REFUTE it: check the code, run what's needed, and look for reasons it can't happen or is already handled. If uncertain, set real=false. Also re-assess the severity.\n\nFindings (index: finding):\n${serious.map((f, i) => `${i}: ${JSON.stringify(f)}`).join('\n')}\n\n${RULES}`,
       { label: `verify:${d.key}`, phase: 'Verify', schema: VERDICTS },

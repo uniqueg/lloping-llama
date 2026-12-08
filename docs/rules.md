@@ -8,8 +8,14 @@ Claude Code doesn't load it by itself, so you import it from your user memory fi
 `rules/global.md` holds rules that apply to every project: profiles (who may do what where), hard
 limits (sensitive data, secrets, protected branches, posting in your name), how agents report, how
 they work with you, conventions for Python, TypeScript, GitHub Actions and GitLab, delegation to
-subagents, issues and PRs, release notes, releases, the coding workflow and learnings. One rule per
-line, so a diff shows exactly which rule changed.
+subagents and requests to other sessions, issues and PRs, release notes, releases, the coding
+workflow and learnings. One rule per line, so a diff shows exactly which rule changed.
+
+Requests to other sessions let a session pass work you asked for to the running session of the
+project it belongs to (Claude Code's session messaging), with your words quoted and a request id;
+without a confirmed receipt it becomes a to-do on your board. The receiving session opens issues
+or writes drafts only where the repository's profile allows it without your approval, and never
+merges, closes, releases or changes the agent setup on such a request.
 
 The parts that name people, organizations, hosts or local paths don't belong in the kit. Keep them
 in your overlay, in the same sections (e.g. `me/rules.md`). Import both from your user memory
@@ -93,7 +99,8 @@ It asks and allows:
   `difftool`, `mergetool`, `filter-branch`, `submodule foreach`). Memory and plan files, and
   ordinary project files, don't ask.
 - `allow`: read-only `gh` commands (`issue view/list`, `pr view/list/diff/checks`,
-  `run list/view`, `release list/view`, `repo view`).
+  `run list/view`, `release list/view`, `repo view`), and the issue search that the check of
+  [docs elsewhere](reviewers.md#docs-elsewhere-that-pin-a-release) prints.
 
 Merge the three lists into your own `permissions` (deny wins over ask, ask over allow), and set
 the permission mode yourself. Adjust these before you copy:

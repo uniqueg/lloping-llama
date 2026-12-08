@@ -10,6 +10,17 @@ GitLab remotes.
 It never answers `allow`. An action the profile allows is left to your other permission rules
 (settings, auto mode, your global rules), so the gate can only add restrictions.
 
+## Threat model
+
+The gate stops well-meaning agents from pushing or merging to protected branches, or in
+repositories whose profile doesn't allow it, by mistake. It is no defence against deliberate
+obfuscation: a command built to hide a push (a name assembled at run time, a variable that holds
+more path parts than it seems to) can get past any reader of shell text; rulesets and branch
+protection are the defence there (see [Limits](#limits)). Every `ask` blocks the whole session
+until someone answers, so the gate denies where it is certain and asks only where a command that
+agents really write may do a gated action it can't rule out. Forms that only obfuscation produces
+get no new asks.
+
 ## Turn it on
 
 The plugin registers the hook (`hooks/hooks.json`); it does nothing until you point it at your
@@ -83,12 +94,26 @@ where an argument may be a gated verb: `push`, `merge`, `api`, `mr`, `edit` afte
 matches one (`m?rge`), a brace expansion or a `${...}` that names one; a word that only holds one
 doesn't count (`"${VENV}/bin/python" -m pytest tests/api` passes). A brace expansion or glob in a
 `git`, `gh` or `glab` word up to the subcommand asks (`git {push,origin} main`, `git pu?h`, `gh
-{pr,merge} 1`). A `gh api` or `glab api` call with a word the gate can't expand (an unknown
-variable, a command substitution) asks, reads included, because the word may turn into a flag,
-method or endpoint; values of fields (`-f`, `-F`), headers, `--jq`, `--template` and `--input` don't
+{pr,merge} 1`). A `gh api` or `glab api` read passes, with or without words the gate can't expand:
+a call without `-X`/`--method` (or with `GET`) and without `-f`, `-F`, `--field`, `--raw-field`,
+`--input` (or glab's `--form`) is a GET, and no gated route takes GET. A write with a word the gate
+can't expand (an unknown variable, a command substitution) in the endpoint, the method or another
+option that isn't text asks only if the endpoint may be a gated route: each unexpanded part counts
+as one path part of any value (`repos/$R/issues/$N/comments` can't be one, `repos/$R/pulls/$N/merge`
+can), one in the repository part or at the start of the endpoint may also stand for the whole
+repository part (`repos/$R/...` with `R=owner/repo`, `$R/pulls/1/merge` with `R=repos/owner/repo`),
+and a write whose whole endpoint is unexpanded asks. An unquoted `$(...)` or backquotes inside a
+word (`gh api repos/o/r/pulls/$(gh pr view --json number -q .number)/merge -X PUT`) hide the rest
+of the call from the gate, the method included: such a call counts as a write of unknown method
+whose endpoint may go on after the substitution, so it asks where a gated route may start there
+(`pulls/...`, `git/refs/...`) and passes elsewhere (`issues/$(cat n)/comments`). The same holds
+for a substitution in a field value (`-f sha=$(git rev-parse HEAD) -X PUT` on `pulls/5/merge`
+asks), and for a quoted value that ends in `$` (`-f x='5$'`), which the gate can't tell from one.
+So review replies (`gh api repos/$R/pulls/$N/comments/$ID/replies -F body=@reply.md`), comments and
+issue edits through variables pass. Values of fields (`-f`, `-F`), headers, `--jq`, `--template` and `--input` don't
 count (for `glab`, see [GitLab](#gitlab)), except the fields and bodies that name a branch in the
 branch writes listed under [API writes](#api-writes) (`ref`, `branch`, `base`, `new_name`); there,
-an unexpanded field name in any field asks too. A `gh api` call also asks, reads included, when the
+an unexpanded field name in any field asks too. A `gh api` write also asks when the
 shell may expand a brace expansion in a word other than a field value, header, `--jq` or template
 (`-X{PATCH,PATCH}`, `--input {a,b}.json`, a positional `{-fbranch=main,-fx=y}`), or a glob in the
 method (`-X PU?`). GraphQL calls (`gh api graphql`) that run a merging or ref-changing mutation
@@ -105,7 +130,9 @@ expanded, or with an `--input` body that sets `base` or isn't a JSON object in a
 gate can read (`-`, `/dev/stdin`), counts as a change of the PR's base (see [Guarded
 paths](#guarded-paths)). Gated calls to `repositories/<id>/...` routes ask. Options before the
 subcommand (`gh pr -R x merge`, `glab mr --yes=true merge`) and `-R` at the end of a short-flag
-cluster (`gh pr merge -dR x`) are read as gh and glab read them.
+cluster (`gh pr merge -dR x`) are read as gh and glab read them. A `-h` or `--help` before `--`
+that isn't an option's value (`git push --help`, `glab mr merge --help`) only prints help: the
+gate looks up no target.
 
 `gh api` endpoints are matched as GitHub may route them: with or without a leading or trailing
 slash, with repeated slashes, `.` parts, a query string or a fragment, as a full URL (any host,
@@ -131,6 +158,16 @@ hook found it empty; a FIFO blocked the hook), a PR base change through `--input
 `revertPullRequest` and `createLinkedBranch`, `POST merge-upstream`, `POST releases` and
 `PATCH releases/<id>`, and `glab api` writes to a file named `graphql`.
 
+Changed in 0.8.1: before, a `gh api` or `glab api` call with any unexpanded word asked, reads
+included; reads pass now, and writes ask only where the endpoint may be a gated route. A value
+that ends in `$`, even a quoted one (`-f x='5$'`), counts as cut by a substitution, so a gated
+route asks for any method (it passed before). A gated
+call whose endpoint was cut by backquotes (`` pulls/`cat n`/merge ``) passed; it asks now. A `$(...)`
+or backquoted substitution in double quotes didn't have quotes of its own, so `echo "$(gh api x
+--jq '"\(.a)#\(.b)"')"` couldn't be read, a gated command in such a substitution wasn't found, and
+an `$'...'` string after it wasn't decoded; an escaped backquote or `$` started a substitution.
+`--help` looked up a target.
+
 ## Verdicts
 
 ```text
@@ -153,8 +190,8 @@ the default branch or another protected branch, are denied in every profile (see
 several gated actions, the strictest verdict counts (`deny` over `ask`), with the reasons of all
 actions that led to it. `unknown: deny` in `profiles.yaml` denies gated actions on unknown
 repositories instead of asking. In every profile, a `git push` or `gh api` branch write also asks
-where another command of the line may change what it updates first (see [Pushes after other
-commands](#pushes-after-other-commands)).
+after a command of the line that may switch the branch or change push settings (see [Pushes after
+other commands](#pushes-after-other-commands)).
 
 ### Allowing an action
 
@@ -230,7 +267,7 @@ Command        Repository
 -------------  -----------------------------------------------------------------------------
 git push       the push URLs of the remote named in the command (or --repo), else of the
                branch's pushRemote, remote.pushDefault, the branch's remote or origin;
-               a URL in the command is used directly; local paths pass
+               a URL in the command is used directly; local paths and file:// URLs pass
 gh pr merge    --repo/-R and the repository in a PR URL (both count), else GH_REPO, else the
                remote marked by gh repo set-default, else all remotes (the strictest one counts)
 gh api         repos/<owner>/<repo>/... in the endpoint; {owner}/{repo} as for gh pr merge
@@ -257,10 +294,9 @@ a function body (`f() { cd x; }`, `function f { cd x; }`) or a `{ }` group (fish
 after `&&` or `||`, the block's condition
 included (`if cd x; then ...`). Use `git -C <dir>` there instead. A `{ }` group or block in a
 pipeline or in the background (`{ cd x; } | cat`) runs in a subshell, so the directory after it is
-the one before it. A push after a `cd` or any other command still asks where its branch comes from
-the checkout (see [Pushes after other commands](#pushes-after-other-commands)): name the
-destination (`git push origin HEAD:<branch>`), or run `git -C <dir> push ...` as a command of its
-own.
+the one before it. A `cd` doesn't count as a command that may switch the branch: a push after it
+asks only after a command that may switch the branch (see [Pushes after other
+commands](#pushes-after-other-commands)).
 
 A comment runs from a `#` at the start of a word to the end of the line. A quoted or escaped `#`
 (`git commit -m '#1'`, `"a#b"`, `\#`), a `#` inside a word (`x#y`, `${x#y}`, `Fix\ #1`, `x\` and a
@@ -318,7 +354,18 @@ or a pipeline may skip the change or keep it in a subshell, so a push after such
 (or changed with `set-url`) earlier in the same command counts next to the URLs git reports, e.g.
 in a repository the command creates. A `git config` that writes `remote.*` or `url.*` keys before
 a push makes the push ask, and so does a git alias set earlier in the same command. Remotes whose
-URLs are local paths are nothing to gate. Names are matched case-insensitively as `owner/repo`;
+URLs are local paths or `file://` URLs (also with a host, `file://localhost/srv/r.git`) are nothing
+to gate (changed in 0.8.1: before, a `file://` URL with a host was read as a repository on that
+host).
+
+`gh pr merge` with an argument cut by an unquoted substitution before any `--repo`
+(`gh pr merge $(gh pr list ...) --repo o/r`, `` gh pr merge `cat n` --repo o/r ``) asks: the words
+after the substitution, `--repo` included, are hidden from the gate. With `--repo` before it
+(`--repo o/r --match-head-commit $(...)`) the merge is read as usual. A gh command without
+`--repo` also asks after `gh repo set-default` (other than `--view`) or a `git config` of a
+`remote.*` key (such as `remote.origin.gh-resolved`) earlier in the line, since the gate reads
+the default before the line runs (changed in 0.8.1: before, both passed). Names are matched
+case-insensitively as `owner/repo`;
 remotes outside github.com as `host/path` (see [GitLab](#gitlab) for hosts without entries and SSH
 host aliases for GitHub, e.g. `github-work:owner/repo`).
 
@@ -414,10 +461,11 @@ Limits on GitLab: a merge of a repository with [guarded paths](#guarded-paths) a
 the gate can't list a merge request's files. GraphQL calls (`glab api graphql`, also to
 `api/graphql` or a full URL) that hold a `mutation` always ask; an `--input` body is read as text
 and, if it is JSON, decoded. A word that the gate can't expand (an unknown variable, a command
-substitution) asks in `glab mr merge`, `create`, `rebase`, `for`, `glab release create`,
-`glab stack sync` and every `glab api` call, reads included, because it may turn into a flag,
-method, endpoint or project; values of text options such as `--title` or `--description` don't
-count. Because the gate can't tell quoted from unquoted words, an unquoted variable in a text
+substitution) asks in `glab mr merge`, `create`, `rebase`, `for`, `glab release create` and
+`glab stack sync`, because it may turn into a flag or project, and in a `glab api` write whose
+endpoint may be a gated route (as for `gh api`, see [What it checks](#what-it-checks); reads pass);
+values of text options such as `--title` or `--description` don't count. Because the gate can't
+tell quoted from unquoted words, an unquoted variable in a text
 option that splits into more words (`-t $T` with `T='x --push'`) isn't seen. A project
 ID (`projects/123/...`), a custom placeholder (`--placeholder`) or a `--head` given as a project ID
 can't be resolved, so the call asks. `glab mr create` without `--head` counts the push against
@@ -509,22 +557,45 @@ profile except `contributor`, and were left to rulesets.
 ### Pushes after other commands
 
 The gate reads the current branch, the local branches, the push settings and upstreams when the
-hook runs, before any command of the line. Where another command runs before the push or alongside
-it, it may change them (`git checkout -B main && git push origin HEAD` pushes `main`). Such commands
-are: earlier commands of a list (`&&`, `||`, `;`, newlines) or of a `bash -c` string, `cd` and
-assignments included; every other command of the line if it holds a pipeline (`|`, also
-`2>&1 | tail -5`), a background command (`&`) or a coprocess (`coproc`), a command substitution,
-a loop or a here-document body that the gate reads as commands (`bash <<EOF`, `$(...)` in a body);
-and the commands before a git `!` alias. Commands in a function body (`f() { ...; }`, `function f
+hook runs, before any command of the line. Where a command that may change them runs before the
+push or alongside it, the gate can't trust what it read (`git checkout -B main && git push origin
+HEAD` pushes `main`). Commands that may change them:
+
+- git `switch`, `rebase`, `bisect`, `worktree`, `symbolic-ref` and `update-ref`; `git checkout`
+  unless it names files after `--` (`git checkout -- a.txt` doesn't count, `git checkout main --`
+  does); `git config` that may write a
+  key under `push.`, `branch.`, `remote.`, `url.`, `include` or `alias.`, or with `--edit`, but not
+  its reading forms (`--get`, `--get-all`, `--get-regexp`, `--list`, ...); `git fetch` with a
+  refspec that names a local destination (`git fetch origin main:main`); `git branch` with a
+  branch name or an option that moves, copies, forces, deletes or tracks one (`-m`, `-M`, `-c`,
+  `-C`, `-f`, `-d`, `-D`, `-t`, `-u`, `--set-upstream-to`, ...), not its listing forms or the value
+  of `--contains`, `--merged` and the like; `git remote` except `-v`, `show` and `get-url`; a git
+  subcommand that isn't built in (an alias) or isn't expanded;
+- `gh pr checkout` and `glab mr checkout`;
+- commands that run code the gate doesn't read: shells (`bash x.sh`, `sh -c ...`), `eval`,
+  `source`, `.`, interpreters (`python3`, `perl`, `ruby`, `node`), `make`, a script named by its
+  path (`./release.sh`) and a command word that isn't expanded (`$RUN`);
+- a command other than git with a word that names a path into `.git` (`cp x .git/config`), and a
+  redirection into `.git` anywhere in the line (`echo ... > .git/HEAD`).
+
+Everything else doesn't count: `cd`, `sleep`, `git add`, `commit`, `log`, `diff`, `status`,
+`fetch`, `pull`, `merge`, `reset`, `stash`, `am`, `cherry-pick` (they move the current branch's
+tip, not which branch a push updates), other `git config` keys, pipes to `tail` or `grep`,
+assignments. Such a command counts where it runs before the push: earlier in a list (`&&`, `||`,
+`;`, newlines), a `bash -c` string or a command substitution, or before a git `!` alias; and where
+it may run alongside the push: in the same pipeline (`|`), as or after a background job (`&`) or a
+coprocess (`coproc`), anywhere in a line with a loop or a here-document body that the gate reads
+as commands (`bash <<EOF`, `$(...)` in a body), and anywhere in a line where the push stands in a
+function body or a `trap` string. A command later in a list runs only after the push, so `git push
+origin HEAD 2>&1 | tail -3 && git checkout -q main` passes. Commands in a function body (`f() { ...; }`, `function f
 { ...; }`, `time function f { ...; }`, zsh's `function f g { ...; }` and anonymous `function {
 ...; }`, also when the line never calls it) and in a `trap` string (`trap '...' EXIT`, any signal)
 are checked like those of a `bash -c` string, and always count as running after other commands:
 they run wherever the function is called, or when the signal comes. Traps that reset, print or
 ignore signals (`trap - EXIT`, `trap EXIT`, `trap -p`, `trap -l`, `trap '' INT`) run no commands
-of their own; like any other command, they still count before a push. Commands after the push
-(`git push -u origin HEAD && echo done`) and comments don't
-count. Then a push asks where a refspec has no destination, because git decides where it goes from
-that state:
+of their own. Commands after the push (`git push -u origin HEAD && echo done`) and comments don't
+count. After a command that counts, a push asks where a refspec has no destination, because git
+decides where it goes from that state:
 
 - `HEAD` or `@` (also `HEAD:`): the current branch;
 - a branch (`feat`): its upstream, `push.default`, the remote's stored refspecs or a symbolic ref
@@ -533,9 +604,10 @@ that state:
 - no refspec (`git push`, `git push origin`, `--repo origin`), or no remote (`git push --tags`);
 - `--all`, `--branches` or `:` (all local branches).
 
-So `git commit -m ... && git push -u origin HEAD` and `git status; git push origin feat` ask:
-push in a command of its own, as the kit's workflow does, or name the remote and the destination
-(`git push origin HEAD:<branch>`, `git push origin feat:feat`). Destinations named literally
+So `git commit -m ... && git push -u origin HEAD 2>&1 | tail -1` passes, while `git checkout -B
+x && git push -u origin HEAD` asks: push in a command of its own, or name the remote and the
+destination (`git push origin HEAD:<branch>`, `git push origin feat:feat`). A `gh api` branch
+write with `{branch}` follows the same rule. Destinations named literally
 (`HEAD:feat`, `@:refs/heads/fix`, `feat:feat`) and tags are read as before, and a protected branch
 that the gate reads still denies.
 
@@ -600,6 +672,13 @@ wrapper (`env.exe`), are read as wrappers, a command word with a brace expansion
 a glob character or a `${` the gate doesn't read asks where an argument may be a gated verb. A brace
 expansion or glob up to a `git`, `gh` or `glab` subcommand, and a glob in a push argument, ask. A
 `#` right after the `)` of a subshell or `((...))` starts a comment. All of these are read as above.
+
+Changed in 0.8.1 (fewer asks on harmless commands, see [Threat model](#threat-model)): before, a
+push of the current branch asked after any other command of the line (`git push -u origin HEAD 2>&1
+| tail -1`, `git commit ... && git push`); it asks only after a command that may switch the branch
+or change push settings, as above. `xargs` without a replace string in front of a push
+(`... | xargs git push origin`) passed; its input counts as an argument the gate can't read, so it
+asks.
 
 ### API writes
 
@@ -695,7 +774,8 @@ Changed in 0.7.1: before, `gh api` ref updates (`git/refs`), contents writes, br
 
 ## Limits
 
-The gate guards against mistakes, not against a determined adversary. It reads the shell syntax that
+The gate guards against mistakes, not against a determined adversary (see [Threat
+model](#threat-model)). It reads the shell syntax that
 agents write: chains (`&&`, `||`, `;`, `|`, newlines), subshells, command and process substitution
 (also in double quotes), loops and conditionals (`do`, `then`, `{`, `!`, fish's `and`/`or`),
 function bodies, coprocesses, `trap` strings, `VAR=value` prefixes, wrappers such as `env`, `sudo`,
@@ -712,11 +792,16 @@ assigns stays unknown for the rest of the line. After a fish `function f` header
 isn't a `{ }` group (`f() ( ... )`), the rest of the line counts as the body. Words that hold the
 replace string of `xargs -I`, `-i` or `--replace` count as unexpanded, because xargs fills its input
 in there (`echo main | xargs -I@ gh api .../git/refs/heads/@` asks). A quoted argument made only of
-operator characters (e.g. `-o ";"`) splits the command there.
+operator characters (e.g. `-o ";"`) splits the command there. An unquoted variable that splits into
+flags (`gh api $FLAGS repos/o/r/pulls/1/merge`) or holds more path parts than one
+(`gh api -X PUT $PR/merge` with `PR=repos/o/r/pulls/1`) isn't seen. Commands that switch the
+branch through a runner the gate doesn't list (`uv run`, `npm run`, `npx`, `just`) don't count
+before a push; shells, interpreters, `make` and scripts named by their path do.
 
 The gate reads files, the current branch and git settings when the hook runs, before any command of
-the line; `git push` and `gh api` branch writes ask where another command may change them first
-(see [Pushes after other commands](#pushes-after-other-commands) and [API writes](#api-writes)).
+the line; `git push` and `gh api` branch writes ask after a command that may switch the branch or
+change push settings (see [Pushes after other commands](#pushes-after-other-commands) and [API
+writes](#api-writes)).
 Exported variables whose value comes from a command don't reach its git calls, and changes of git's
 environment through a function or a file the shell reads at startup aren't seen. The variables it
 checks are a deliberate subset: others that change what git reads (`GIT_OBJECT_DIRECTORY`,
@@ -724,13 +809,17 @@ checks are a deliberate subset: others that change what git reads (`GIT_OBJECT_D
 
 Here-document bodies are data (a PR body, a Python script), so they are taken out before the
 command is read: their words neither make it unparsable nor count as commands. Two exceptions: when
-a shell without `-c`, `source`, `.`, `eval` or `xargs` stands anywhere in the operator's line
-(`bash <<EOF 2>&1`, `cat <<EOF | sh`), or the line goes on after the body (it ends in `|`, `&&`,
-`||` or a backslash), the body is checked as commands; and command substitutions in a
-body with an unquoted delimiter (`<<EOF`) are checked, because they run. A `<<` in a comment or in
-arithmetic (`$((1<<2))`) is no here-document. A delimiter that isn't a plain word, one that goes on
-past the quotes (`<<E"OF"`), or a missing delimiter line leaves the command as it is. Backquotes and
-`$(...)` inside single quotes (also `$'...'`) are text, not substitutions.
+a shell without `-c`, `source`, `.`, `eval` or `xargs` reads the body (the command with the `<<` or
+one it pipes into: `bash <<EOF 2>&1`, `cat <<EOF | sh`), or the line goes on after the body (it
+ends in `|`, `&&`, `||` or a backslash), the body is checked as commands; and command substitutions
+in a body with an unquoted delimiter (`<<EOF`) are checked, because they run. A `<<` in a comment
+or in arithmetic (`$((1<<2))`) is no here-document. A delimiter that isn't a plain word, one that
+goes on past the quotes (`<<E"OF"`), or a missing delimiter line leaves the command as it is.
+Backquotes and `$(...)` inside single quotes (also `$'...'`) are text, not substitutions.
+
+Changed in 0.8.1: before, a body counted as shell code when a shell, `source`, `.` or `eval` stood
+anywhere in its line (`. env.sh; python3 - <<'EOF'`); now only the command with the `<<` and those
+it pipes into count.
 
 ## Development
 

@@ -1,0 +1,6 @@
+# Docs repositories of example-org: repositories whose docs may pin this org's
+# products (release, image tag, chart version), e.g. a central docs or
+# deployment repository. One <owner>/<repo> per line; # starts a comment.
+# pre-release-review and the contract reviewer check exactly these; without
+# this file they report the check as not done.
+example-org/example-docs

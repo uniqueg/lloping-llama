@@ -49,6 +49,10 @@ only).
   reference, upgrade notes, README, changelog, examples, screenshots
   where the repository has them. Docs that now contradict the code are at
   least medium.
+- **Docs elsewhere that pin the product:** if the diff changes the
+  product's version, an upgrade path or deployment settings, run
+  `pinned-docs procedure` and follow it; each place it confirms is a
+  medium finding (a NOT CHECKED result, one low finding).
 - **PR-body claims vs diff:** every claim in the PR title and body (what
   changed, what was verified and how, which issue it closes, what is out
   of scope) matches the diff and the commits. Flag claims without

@@ -54,8 +54,9 @@ hooks/            slack_send_guard.py (blocks Slack sends the people file doesn'
                   bin/claude-notify
 workflows/        Workflow tool scripts: pre-release-review
 output-styles/    Terse: short replies, context only for decisions, minimal to-dos
-bin/              claude-statusline, agent-sweep, agent-ledger, claude-notify (on the Bash tool's PATH
-                  while the plugin is enabled)
+bin/              claude-statusline, agent-sweep, agent-ledger, claude-notify, pinned-docs (on the Bash
+                  tool's PATH while the plugin is enabled)
+lib/              pinned_docs.py: the module behind bin/pinned-docs
 sweeper/          Python package of agent-sweep and agent-ledger, with its tests
 policy/           repo-policy: checks repositories against an org's repository policy (read-only)
 rules/            global.md: generic global rules to import
