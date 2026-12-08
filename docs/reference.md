@@ -264,8 +264,12 @@ an older version (release-blocking until a docs issue or PR exists; see
 refute each high and medium finding, and a last agent writes a ranked Markdown report with a
 release recommendation. `repo` is the absolute
 path of a clean checkout of the candidate; `context` is free text such as the version and the API
-standard it implements. The agents don't change the repository and post nothing; the functional
-reviewer runs the checks and the app locally. Scratch data goes into `<repo>-review-scratch` next to
+standard it implements, and must name the release version for the check of docs elsewhere
+(without one, that check reports one low "not checked" finding). The agents don't change the
+repository and post nothing; the functional reviewer runs the checks and the app locally, and
+the docs reviewer clones docs repositories into a `pinned-<hex>` scratch directory below
+`AGENT_CLONES` and removes it. Its findings skip the verifier: it confirms each place at its
+file and line, and its clones are gone by then. Scratch data goes into `<repo>-review-scratch` next to
 the checkout (returned as `scratch`); remove it after the review. Findings the verifier downgrades
 to low are listed with the low ones. If the Workflow tool doesn't
 find it by name, read `workflows/pre-release-review.js` and pass its text inline as `script` (see

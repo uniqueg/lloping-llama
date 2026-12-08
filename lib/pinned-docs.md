@@ -8,10 +8,11 @@ Run each command below on its own: no `export ...;`, `cd` or other command befor
 no `&&`, all paths written out in full. All of them only read, except the clones into the
 scratch directory, which check out no files: `pinned-docs scan` reads them from git's objects.
 
-1. **Inputs.** The version: the release version (pre-release review), or the version the PR sets
-   (contract reviewer; for a PR that only changes an upgrade path or deployment settings, the
-   current version). The product names: the repository name and its image and chart names. The
-   org: the owner of the repository's `origin` remote (read `.git/config`).
+1. **Inputs.** The version: the release version (pre-release review: from its context; if the
+   context names none, stop and report one low finding, "docs elsewhere not checked: no release
+   version"), or the version the PR sets (contract reviewer; for a PR that only changes an upgrade
+   path or deployment settings, the current version). The product names: the repository name and
+   its image and chart names. The org: the owner of the repository's `origin` remote (read `.git/config`).
 2. **Docs repositories:** `pinned-docs repos <org> --for <repository name> --release <version>`.
    It reads the overlay's `orgs/<org>/docs-repos.txt` and puts the clones under a fresh scratch
    directory below `AGENT_CLONES`, the agent clone root that the sweeper uses (see
@@ -34,6 +35,7 @@ scratch directory, which check out no files: `pinned-docs scan` reads them from 
    `<owner>/<repo>:<path>:<line>` and the pinned version; the fix is a docs issue or PR in that
    repository that names the release. For an upgrade-path or settings change, also report
    `CURRENT` places whose surroundings show the changed settings. Mention `TRACKED` places with
-   their URL, and `NOT CHECKED` files as one low finding per repository.
+   their URL, and `NOT CHECKED` files as one low finding per repository. This confirmation is the
+   verification: the pre-release review passes these findings on without a second verifier.
 7. **Clean up:** `rm -rf -- <scratch>`, with the full path of the `SCRATCH` line. If it fails,
    report the path and the error; never retry it outside the sandbox or with other rights.
