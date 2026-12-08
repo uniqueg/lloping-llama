@@ -63,6 +63,7 @@ known-first-party = [
   "codeowners",
   "exit_plan_guard",
   "pinned_docs",
+  "precompact_instructions",
   "profile_gate",
   "slack_send_guard",
 ]

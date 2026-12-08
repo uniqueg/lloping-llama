@@ -248,6 +248,36 @@ settings (`sandbox.filesystem.denyRead`, e.g. `~/**/.env` and `~/**/.env.*` with
 newline are tolerated), sends the message on stdin, so a message is never read as a file name,
 and passes the headers in a curl config on a file descriptor, so the token isn't in its argv.
 
+### PreCompact summary instructions
+
+```text
+Hook                        Event           Needs            Does
+--------------------------  --------------  ---------------  ---------------------------------
+precompact_instructions.py  PreCompact      python3 (3.10+)  prints standing instructions for
+                            (manual, auto)                   the compaction summary
+```
+
+Added in 0.9.0. Before `/compact` and before automatic compaction, Claude Code has the model
+summarise the conversation, and the summary replaces it. The hook's output becomes instructions for
+that summary, in addition to Claude Code's default ones: keep the user's requests and limits
+verbatim where short (agent limits, suspend or freeze notices; an instruction is dropped only when
+a later one replaces it), the work in progress (uncommitted or unpushed changes, the error or test
+at hand, the last step), agents with their ids and tasks, open pull requests with head, review
+round and merge gate, pending decisions, questions and commitments, and the next step of each line
+of work, each under its own heading; shorten tool output, file dumps and finished threads to a line
+with a link. The text is in `hooks/compact-instructions.md` (one file, so it can be extended
+later). Text you pass with `/compact <instructions>` also reaches the summary: Claude Code passes
+it to the hook as `custom_instructions`, and the hook then adds a note that your text wins where
+the two conflict.
+
+The hook never blocks compaction and never asks: it always exits 0 and prints plain text only, and
+its command in `hooks/hooks.json` ends in `|| true`, so even a missing script (which makes
+`python3` exit 2, the code that blocks) lets compaction go ahead. A missing or unreadable
+instructions file prints nothing, so compaction uses Claude Code's default instructions; output is
+cut at 10,000 characters, Claude Code's cap for PreCompact output. The plugin registers the hook;
+nothing to configure. When to use `/compact` and when `/clear`: see
+[Gotchas](gotchas.md#agents-and-workflows).
+
 ## Workflows
 
 ```text
