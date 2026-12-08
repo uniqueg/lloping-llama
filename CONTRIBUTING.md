@@ -82,7 +82,9 @@ cd policy && python3 -m venv .venv && .venv/bin/pip install -e '.[test]' && .ven
   && .venv/bin/ruff format --check . && .venv/bin/mypy && .venv/bin/pytest; cd ..
 # Docs
 python3 -m venv .venv && .venv/bin/pip install '.[docs]' && .venv/bin/mkdocs build --strict
-# Python hooks and skill scripts: lint, format, types, tests with 100% coverage
+# Python hooks and skill scripts: lint, format, types, tests with 100% coverage; the tests also
+# keep rules/global.md within its character budget (tests/test_rules_budget.py) and its
+# pointers resolvable (tests/test_rules_pointers.py)
 .venv/bin/pip install '.[test]'
 .venv/bin/ruff check . && .venv/bin/ruff format --check . && .venv/bin/mypy && .venv/bin/pytest
 ```

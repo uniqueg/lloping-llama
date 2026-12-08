@@ -44,7 +44,7 @@ repository's profile add to them.
    reviewed the same way.
 8. **CI and automated reviews:** follow the coding workflow's CI and ready steps: watch CI and fix
    failures (at most 3 iterations), mark the PR ready as soon as all its conditions hold, then
-   handle the automated reviewers' threads.
+   handle the automated reviewers' threads, as "GitHub and GitLab recipes" below says.
 9. **Merge or report,** as the repository's profile allows (the profile-gate hook enforces it). When
    you don't merge, run `python3 ${CLAUDE_SKILL_DIR}/scripts/codeowners.py <base>` in the
    repository, with the base ref from step 3 written out, and report:
@@ -55,3 +55,62 @@ repository's profile add to them.
 
 Never comment beyond replies to automated reviewers' threads on your own PR, unless the repository's
 profile allows it.
+
+## GitHub and GitLab recipes
+
+The coding workflow of the global rules (`rules/global.md`, steps 8 and 9, and "GitLab") points
+here for these procedures.
+
+**CI failures** (coding workflow step 8): at most 3 iterations, and no more than one push per
+iteration.
+
+- Fixes for failures unrelated to the task (e.g. outdated dependencies or tooling) go in separate
+  commits and are listed under "Unrelated fixes" in the PR body.
+- During a GitHub outage, poll its status page and re-run the affected runs as soon as it's
+  resolved, without waiting for the user.
+- Before calling a blocker a dead end, compare it with a similar case that works and try
+  reversible steps (re-run, update the branch).
+
+**Automated reviews** (step 9): marking the PR ready triggers them (e.g. GitHub Copilot, Sourcery
+AI). Wait for them: poll `gh pr view <n> --json reviews,comments` for up to 15 minutes.
+
+- A PR counts as reviewed by Sourcery when its check passed and no threads are open. In the feather
+  lane, don't wait for it at all. If the change is more than metadata and not in the light lane,
+  also wait up to 15 minutes for a posted review (one `@sourcery-ai review` comment may nudge it).
+
+**Body files:** pass comment, reply and PR body texts to `gh` via files (`-F body=@<file>` or
+`--body-file <file>`), never inline, so commands contain no backticks or `$`.
+
+- Keep those files in the session scratchpad or `$TMPDIR`; other paths are denied. `$TMPDIR` is
+  shared by all sessions, so message and body files (commit messages included) get task-unique
+  names, e.g. `<repo>-<issue>-<purpose>.md`, never generic ones like `c5.txt` or `body.md`.
+- Write those files, and one-off scripts, with the Write tool, not with here-documents
+  (`cat > <file> <<'EOF'`, which can fail in the sandbox).
+- Name them by absolute path written out (`$TMPDIR` expanded; no variables or `$(...)` in
+  `-F body=@<file>`).
+
+**Review threads:**
+
+- Reply to review comments via REST:
+  `gh api repos/<owner>/<repo>/pulls/<n>/comments/<id>/replies -F body=@<file>`.
+- List thread IDs:
+
+  ```sh
+  gh api graphql -f query='{ repository(owner: "<owner>", name: "<repo>") { pullRequest(number: <n>) { reviewThreads(first: 50) { nodes { id isResolved path } } } } }'
+  ```
+
+- Resolve a thread via GraphQL, with the query inline and the thread ID as a variable:
+
+  ```sh
+  gh api graphql -f query='mutation($id: ID!) { resolveReviewThread(input: {threadId: $id}) { thread { isResolved } } }' -f id=<thread-id>
+  ```
+
+- GraphQL queries never go via files (`-F query=@<file>` is denied).
+
+**GitLab** (MRs instead of PRs, `glab` instead of `gh`):
+
+- Draft MR: `glab mr create --draft` (add `--fill --push`, or push first with
+  `git push -u origin HEAD`); mark it ready with `glab mr update <n> --ready`.
+- CI: `glab ci status` for the branch's pipeline, `glab ci view` for its jobs and logs.
+- Name the project with its host: `--repo https://<host>/<group>/<project>` (e.g. a profiles entry
+  `gitlab.example.org/group/project`), or `GITLAB_HOST` set for the command.

@@ -313,7 +313,9 @@ Path                                    What
 rules/global.md                         generic global rules, imported from your user memory
 ```
 
-Not loaded by the plugin; see [Rules](rules.md).
+Not loaded by the plugin; see [Rules](rules.md). Every session loads it, so it has a budget of
+27,000 characters (`tests/test_rules_budget.py`); its procedures live in the skills, agents and
+pages that run them ([Releases](releases.md) among them).
 
 ## Templates
 

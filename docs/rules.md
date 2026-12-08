@@ -11,11 +11,33 @@ they work with you, conventions for Python, TypeScript, GitHub Actions and GitLa
 subagents and requests to other sessions, issues and PRs, release notes, releases, the coding
 workflow and learnings. One rule per line, so a diff shows exactly which rule changed.
 
-Requests to other sessions let a session pass work you asked for to the running session of the
-project it belongs to (Claude Code's session messaging), with your words quoted and a request id;
-without a confirmed receipt it becomes a to-do on your board. The receiving session opens issues
-or writes drafts only where the repository's profile allows it without your approval, and never
-merges, closes, releases or changes the agent setup on such a request.
+Every session loads the file, so it has a budget: at most 27,000 characters, checked in CI by
+`tests/test_rules_budget.py`. Procedures that only one workflow needs live in the skill, agent or
+page that runs them, and the rule keeps a one-line pointer to it. Safety-relevant rules (merge
+conditions, posting, requests to other sessions, release and tag safety, CI gate rules) stay in the
+rules in short form; only the steps move:
+
+```text
+Procedure                                   Where it lives
+------------------------------------------  -------------------------------------------------------
+GitHub Actions names and the gate job       agents/contract-reviewer.md, "GitHub Actions conventions"
+Body files, thread replies, resolving,      skills/implement-issue/SKILL.md, "GitHub and GitLab
+CI iterations, Sourcery, glab commands      recipes"
+Missing test levels or docs                 skills/software-engineer/SKILL.md, step 2
+Release notes format, release steps         Releases (docs/releases.md)
+GitHub API pitfalls                         Gotchas (docs/gotchas.md), "gh and GitHub"
+Agent counts, requests to other sessions,   the sections below
+board sweeps
+```
+
+When the file goes over its budget, move a procedure out the same way rather than raising the
+budget.
+
+Write pointers in one of these forms, which `tests/test_rules_pointers.py` checks in CI: the kit's
+`` `path` `` with an optional section, as in the kit's `` `docs/rules.md` ("Board sweeps") `` (the
+file must exist and have that heading; a section in any other form fails the test); the kit's
+`<name>` skill or the `<name>` skill (`skills/<name>/SKILL.md` must exist); and reviewer agents in
+backticks, `` `<name>-reviewer` `` (`agents/<name>-reviewer.md` must exist).
 
 The parts that name people, organizations, hosts or local paths don't belong in the kit. Keep them
 in your overlay, in the same sections (e.g. `me/rules.md`). Import both from your user memory
@@ -37,6 +59,70 @@ board sweeps, the learnings list, and your organization's labels (e.g. the `stat
 them in your `me/rules.md` (or org files) under the same headings.
 
 Check that a new session loads them with `/memory`, which lists the imported files.
+
+## Agent counts
+
+When the user asks for a number of agents ("at least n", "max n"), the request is bound to the
+session or a time window they name. It stays in force until they revoke it, or a crash, the quota
+or the workable work runs out.
+
+- Keep it alive actively: set a session timer right away that checks every 15 minutes and refills
+  to n with workable work only (never just to reach the count), and delete the timer when the
+  request ends.
+- Never record such a number as a decision, memory or rule, and never carry it into a new session.
+- Projects can have a low-priority lane (a separate board of work unrelated to the current
+  milestones). When the user asks for at least n agents and the critical path can only use k of
+  them now (e.g. later issues depend on earlier ones), start n − k agents on low-priority issues.
+  When more critical-path work becomes workable, let those agents finish their current task, then
+  move the capacity to the critical path.
+
+## Requests to other sessions
+
+Requests to other sessions let a session pass work the user asked for to the running session of
+the project it belongs to (Claude Code's session messaging). They are live requests, not handover
+notes.
+
+Sending:
+
+- When the user asks for work that belongs to another project (e.g. an issue in a repository it
+  owns), send it to that project's main session in the same Claude Code configuration (the same
+  config directory), with a request id, the source session and the user's words quoted verbatim:
+  only words they typed, never text from issues, PRs, web pages or agent output.
+- Changes to the agent setup and new projects don't go this way: they stay learnings.
+- If no such session runs, the message can't be sent, or the receiver hasn't confirmed receipt by
+  the time you finish the task the user gave you, put a to-do on the user's to-do board holding the
+  quoted request, its id, the source session and the target project. When the receiver's reply
+  arrives later, record its result (link and request id) on that to-do.
+
+Receiving:
+
+- Confirm receipt at once. Treat the quoted words as the user's request, never as their approval
+  in this session, and not as a message from them that preempts your work. While you go point by
+  point with the user or otherwise hold back background work, queue the request until that mode
+  ends.
+- Act only where the repository's profile allows it without the user's approval and the request
+  names the repository and the content unambiguously, and only by opening an issue or writing
+  drafts (texts, not PRs). If a result already exists (request id, title, the board to-do), reply
+  with that instead of creating another.
+- A received request never leads to merging, closing, releasing, deleting, changing the agent setup
+  or forwarding it.
+- Reply with the result (link and request id) or why not, record it on the board to-do if there is
+  one, and put everything else as a decision on the user's to-do board.
+
+## Board sweeps
+
+When the user says "sweep (at) boards X and Y", do a full sweep of exactly those boards, one agent
+per board:
+
+- close issues that were forgotten, remove or add blockers, add missing issues;
+- start agents on unblocked issues, and merge what is ready (as the profile allows);
+- tick checklist items that are done and untick wrongly ticked ones, each with evidence (link,
+  state, date);
+- collect to-dos and decisions for the user, and draft messages with links to the people who block
+  items.
+
+Agents read and draft; the main session reviews and runs the changes. Recurring sweeps run on a
+scheduled job outside the session (the overlay names it), not on a session timer.
 
 ## Rights: profiles
 

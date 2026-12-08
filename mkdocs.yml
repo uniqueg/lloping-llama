@@ -71,6 +71,7 @@ nav:
   - Profiles: profiles.md
   - Profile gate: profile-gate.md
   - Reviewers: reviewers.md
+  - Releases: releases.md
   - Messages: messages.md
   - Agent sweeper: sweeper.md
   - Repo policy engine: policy.md
