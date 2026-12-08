@@ -345,6 +345,9 @@ GIT_DIR_REDIRECTION = re.compile(r">[>|]?\s*[\"']?(?:[^\s;&|<>()\"']*/)?\.git(?:
 # Shell keywords that open and close compound commands, whose parts may not run
 BLOCK_OPENERS = frozenset({"if", "while", "until", "for", "select", "case"})
 BLOCK_CLOSERS = frozenset({"fi", "done", "esac"})
+# Words that start or end a block or group: a pipeline or & next to one
+# joins all of its commands (see ``concurrent_commands``)
+GROUP_WORDS = BLOCK_OPENERS | BLOCK_CLOSERS | {"{", "}", "then", "do", "else", "elif"}
 # Words that start a compound command: after ``coproc NAME``, they make NAME
 # the coprocess's name (``coproc ship { ...; }``), not its command
 COMPOUND_STARTS = BLOCK_OPENERS | {"{", "[["}
@@ -737,12 +740,19 @@ class Shell:
             ``sourced``).
         switched: Whether a command checked so far may switch the current
             branch, move a branch or change push settings (``may_switch``).
-        line_switches: Whether any command of the line may do so, wherever
+        line_switches: Whether a command of the line that may run
+            alongside the others may do so (``concurrent_commands``: a
+            pipeline, ``&``, ``coproc``; any command of a line with a loop
+            or a here-document body read as commands).
+        any_switches: Whether any command of the line may do so, wherever
             it stands.
         later: Whether a command may run after or alongside a command that
             follows it in the line (a pipeline, ``&``, ``coproc``, a loop, a
             here-document body read as commands, a function body or a
             trap), so that ``line_switches`` counts for it too.
+        anywhere: Whether a command stands in a function body or a trap,
+            which may run after any command of the line, so that
+            ``any_switches`` counts for it too.
     """
 
     variables: dict[str, str] = field(default_factory=dict)
@@ -761,7 +771,9 @@ class Shell:
     sourced: bool = False
     switched: bool = False
     line_switches: bool = False
+    any_switches: bool = False
     later: bool = False
+    anywhere: bool = False
 
 
 class Block(NamedTuple):
@@ -2195,7 +2207,11 @@ def branch_doubt(shell: Shell) -> bool:
         branch or change push settings, or one anywhere in the line may and
         the gated one may run after or alongside it (``Shell.later``).
     """
-    return shell.compound and (shell.switched or (shell.line_switches and shell.later))
+    return shell.compound and (
+        shell.switched
+        or (shell.line_switches and shell.later)
+        or (shell.any_switches and shell.anywhere)
+    )
 
 
 def may_switch(words: Sequence[str]) -> bool:
@@ -2792,7 +2808,9 @@ def git_actions(words: Sequence[str], ctx: Context, depth: int) -> list[Action]:
             env_change=ctx.shell.env_change,
             switched=ctx.shell.switched,
             line_switches=ctx.shell.line_switches,
+            any_switches=ctx.shell.any_switches,
             later=ctx.shell.later,
+            anywhere=ctx.shell.anywhere,
         )
         return actions_in(alias[1:] + " " + shlex.join(args), ctx.cwd, depth + 1, shell)
     return git_actions(["git", *git_opts, *shlex.split(alias), *args], ctx, depth + 1)
@@ -5194,6 +5212,7 @@ def scan_line(command: str, cwd: Path | None, depth: int = 0, shell: Shell | Non
             sure, uncertain = False, True
             shell.compound = shell.compound or counts
             shell.later = shell.later or counts
+            shell.anywhere = shell.anywhere or counts
         shell.opaque = opaque or inside
         shell.env_change = shell.env_change or changes_env(words)
         ctx = Context(cwd, shell=shell)
@@ -5250,6 +5269,7 @@ def scan_line(command: str, cwd: Path | None, depth: int = 0, shell: Shell | Non
                 # It runs later: on a signal, or where the line ends
                 shell.compound = shell.compound or counts
                 shell.later = shell.later or counts
+                shell.anywhere = shell.anywhere or counts
                 trap = PendingTrap(parts[0], expand(parts[0], shell), cwd)
                 traps.append(trap)
                 actions += actions_in(trap.checked, cwd, depth + 1, copy.deepcopy(shell))
@@ -5581,14 +5601,56 @@ def whole_line(
         shell.compound = True
     if len(simple) > 1 and (together or loops or docs):
         shell.later = True
-    shell.line_switches = shell.line_switches or any(
-        may_switch(strip_wrappers(list(c), Context(None))) for c in simple
+    concurrent = None if loops or docs else concurrent_commands(tokens)
+    switches = [may_switch(strip_wrappers(list(c), Context(None))) for c in simple]
+    shell.any_switches = shell.any_switches or any(switches)
+    shell.line_switches = shell.line_switches or (
+        any(switches)
+        if concurrent is None
+        else any(may_switch(strip_wrappers(list(c), Context(None))) for c in concurrent)
     )
     # A redirection into .git (which may write HEAD, a ref or the config)
     # counts from the start of the line: its place isn't tracked
     shell.switched = shell.switched or bool(GIT_DIR_REDIRECTION.search(masked))
     if docs and shell.compound:
         shell.env_change = shell.env_change or any(changes_env(c) for c in simple)
+
+
+def concurrent_commands(tokens: Sequence[str]) -> list[list[str]] | None:
+    """Find the commands that may run alongside the others of a line.
+
+    Those of a pipeline (``|``, ``|&``), a background job (``&``),
+    coprocesses, and every command after a ``&`` or a coprocess. A command later in a list
+    (``&&``, ``||``, ``;``) runs only after the ones before it, so it can't
+    change what they read.
+
+    Args:
+        tokens: Output of ``tokenize``.
+
+    Returns:
+        Those commands, or None where a pipeline or ``&`` joins a group, a
+        subshell or a block (``(...) | x``, ``{ ...; } &``, ``done | x``),
+        whose commands then all count.
+    """
+    items = [i for i in command_items(tokens) if i != []]
+    out: list[list[str]] = []
+    after_job = False
+    for k, item in enumerate(items):
+        if isinstance(item, str):
+            after_job = after_job or item == "&"
+            continue
+        if is_comment(item):
+            continue
+        before = items[k - 1] if k else ""
+        after = items[k + 1] if k + 1 < len(items) else ""
+        joined = any(isinstance(x, str) and x in PIPES for x in (before, after))
+        if joined and (item[0] in GROUP_WORDS or item in (["("], [")"])):
+            return None
+        if joined or after_job or is_coproc(item):
+            out.append(item)
+        # A coprocess runs alongside the commands after it, like a job
+        after_job = after_job or is_coproc(item)
+    return out
 
 
 def changes_env(words: Sequence[str]) -> bool:
