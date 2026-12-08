@@ -2337,7 +2337,8 @@ def may_switch(words: Sequence[str]) -> bool:
     if sub == "remote":
         return bool(args) and args[0] not in READING_REMOTE
     if sub == "checkout":
-        return "--" not in args
+        # A file part restores files: it needs a word after --
+        return "--" not in args[:-1]
     if sub == "config":
         return config_may_switch(args)
     if sub == "fetch":
@@ -4295,11 +4296,14 @@ def check_api_expanded(
     words = [*positionals, *options]
     words += [v for name, values in options.items() if name not in text_options for v in values]
     unexpanded = [w for w in words if "$" in w or "`" in w]
-    if not unexpanded:
+    # Words cut at a substitution, text values included, hide the rest of
+    # the call: its method too, so a gated route asks for any method
+    every = [*positionals, *options, *(v for vs in options.values() for v in vs)]
+    cut = [w for w in every if cut_at_substitution([w])]
+    if not unexpanded and not cut:
         return
+    unexpanded = unexpanded or cut
     body = GLAB_API_BODY_OPTIONS if tool == "glab" else GH_API_BODY_OPTIONS
-    # Words cut at a substitution hide the rest of the call: its method too
-    cut = cut_at_substitution([*positionals, *options, *(v for vs in options.values() for v in vs)])
     methods = None if cut else api_methods(options, body)
     marked = mark_unexpanded(positionals[0])
     if tool == "glab":
