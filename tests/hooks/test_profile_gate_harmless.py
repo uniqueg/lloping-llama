@@ -201,6 +201,7 @@ def test_pushes_after_branch_changers_ask(repo: Path, config: Path, command: str
         pytest.param("git -c k=v checkout main", True, id="checkout-c"),
         pytest.param("git checkout -b x", True, id="checkout-b"),
         pytest.param("git checkout -- a.txt", False, id="checkout-file"),
+        pytest.param("git checkout main --", True, id="checkout-empty-file-part"),
         pytest.param("git checkout HEAD -- a.txt", False, id="checkout-tree-file"),
         pytest.param("git switch main", True, id="switch"),
         pytest.param("git rebase main", True, id="rebase"),
@@ -572,3 +573,119 @@ def test_heredocs_read_by_a_shell_are_checked(repo: Path, config: Path, command:
     result = run(command, repo, config)
     assert result is not None, command
     assert result[0] == "deny", command
+
+
+# 7. Round-2 review: words cut by a substitution, gh's default repository
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        pytest.param("git push origin `echo main`", id="refspec"),
+        pytest.param("git push -u origin `cat .base-branch`", id="refspec-u"),
+        pytest.param("git push origin HEAD `echo main`", id="second-refspec"),
+        pytest.param("git push `echo origin` main", id="remote"),
+        pytest.param("git push origin `echo HEAD:main`", id="destination"),
+        pytest.param("git checkout main -- && git push origin HEAD", id="checkout-empty-files"),
+    ],
+)
+def test_pushes_with_backquoted_arguments_ask(repo: Path, config: Path, command: str) -> None:
+    """A backquoted push argument isn't expanded, wherever it stands."""
+    result = run(command, repo, config)
+    assert result is not None, command
+    assert result[0] == "ask", command
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        pytest.param("echo `git rev-parse HEAD` && git push origin HEAD:feature", id="echo"),
+        pytest.param("git push origin HEAD:feature # `x`", id="comment"),
+    ],
+)
+def test_backquotes_elsewhere_pass(repo: Path, config: Path, command: str) -> None:
+    """Backquotes outside the push's arguments don't make it ask."""
+    assert run(command, repo, config) is None, command
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        pytest.param(
+            "gh api repos/upstream-org/tool/pulls/5/merge -f sha=$(git rev-parse HEAD) -X PUT",
+            id="field",
+        ),
+        pytest.param(
+            "gh api repos/upstream-org/tool/pulls/5/merge -f a=b -f sha=`x` --method PUT",
+            id="field-backquotes",
+        ),
+        pytest.param(
+            "glab api projects/team%2Fapp/merge_requests/5/merge -f sha=$(git rev-parse HEAD)"
+            " -X PUT",
+            id="glab",
+        ),
+    ],
+)
+def test_api_calls_cut_in_a_field_ask_on_gated_routes(
+    tmp_path: Path, config: Path, command: str
+) -> None:
+    """A cut field value hides the method: a gated route asks for any method."""
+    result = run(command, tmp_path, config)
+    assert result is not None, command
+    assert result[0] == "ask", command
+
+
+@pytest.mark.parametrize(
+    ("command", "expected"),
+    [
+        pytest.param("gh api repos/o/r/issues/5/comments -f body=$(cat f)", None, id="comment"),
+        pytest.param(
+            'gh api repos/upstream-org/tool/pulls/5/merge -f sha="$(x)" -X PUT',
+            "deny",
+            id="quoted-field",
+        ),
+    ],
+)
+def test_api_calls_with_fields_follow_the_route(
+    tmp_path: Path, config: Path, command: str, expected: str | None
+) -> None:
+    """A cut field on a route that isn't gated passes; a quoted one is read as usual."""
+    result = run(command, tmp_path, config)
+    assert (result and result[0]) == expected, command
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        pytest.param(
+            "gh pr merge $(gh pr list --repo upstream-org/tool --json number -q '.[0].number')"
+            " --repo upstream-org/tool --squash",
+            id="substitution",
+        ),
+        pytest.param("gh pr merge `cat n` --repo upstream-org/tool --squash", id="backquotes"),
+        pytest.param(
+            "gh repo set-default upstream-org/tool && gh pr merge 5 --squash", id="set-default"
+        ),
+        pytest.param(
+            "git config remote.origin.gh-resolved base && gh pr merge 5 --squash", id="gh-resolved"
+        ),
+    ],
+)
+def test_gh_merges_with_hidden_targets_ask(repo: Path, config: Path, command: str) -> None:
+    """A cut word may hide --repo; a default set earlier in the line isn't read yet."""
+    result = run(command, repo, config)
+    assert result is not None, command
+    assert result[0] == "ask", command
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        pytest.param("gh pr merge 5 --squash", id="plain"),
+        pytest.param('gh pr merge "$(cat n)" --repo you/tool --squash', id="quoted"),
+        pytest.param("gh repo set-default --view && gh pr merge 5 --squash", id="view-default"),
+    ],
+)
+def test_gh_merges_with_known_targets_pass(repo: Path, config: Path, command: str) -> None:
+    """Merges in an owner-sole repository whose target the gate reads pass."""
+    assert run(command, repo, config) is None, command
