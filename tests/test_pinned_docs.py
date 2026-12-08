@@ -541,8 +541,9 @@ def _documented_rules() -> list[str]:
     """Return the allow rules that the Permissions part of docs/reviewers.md lists."""
     text = (ROOT / "docs" / "reviewers.md").read_text()
     section = text[text.index("### Permissions") :]
-    block = section[section.index("```json") : section.index("```", section.index("```json") + 7)]
-    return [r.replace("<clones>", CLONES) for r in re.findall(r'"(Bash\(.*\))"', block)]
+    start = section.index("```json\n") + len("```json\n")
+    rules = json.loads("[" + section[start : section.index("```", start)] + "]")
+    return [r.replace("<clones>", CLONES) for r in rules]
 
 
 def test_settings_example_allows_the_search_and_asks_nothing() -> None:

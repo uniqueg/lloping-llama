@@ -1,8 +1,8 @@
 # Reviewers
 
 The plugin ships three reviewer agents. Each one reads a branch's diff from a different angle, so
-that together they catch what a single reviewer misses. They only read: they never edit, commit,
-push or post.
+that together they catch what a single reviewer misses. They only read, apart from scratch clones
+of docs repositories (below): they never edit, commit, push or post.
 
 ## The three reviewers
 
@@ -113,8 +113,28 @@ commands that only read, apart from shallow clones into a scratch directory:
     SemVer precedence; a shorter pin covers its prefix (`0.7` is current for `0.7.3`). Exit
     status 1 means a line is blocking: that is advisory, the reviewer confirms each `BLOCKING`
     line in its file before it reports it.
-4. The scratch directory, which holds only git's objects, is removed by its full path; a failed
-   removal is reported, never retried with other rights.
+4. The scratch directory (`pinned-<hex>` below `AGENT_CLONES`), which holds only git's objects,
+   is removed by its full path; a failed removal is reported, never retried with other rights.
+
+The workflow takes the release version from its `context` argument; without one, the check
+reports one low "not checked" finding. Its findings skip the workflow's adversarial verifier:
+the reviewer has confirmed each place at its file and line, and the clones are gone by then.
+
+### Permissions
+
+`templates/settings.example.json` allows the issue search, and none of its ask or deny rules
+match the printed commands. To run the check without prompts, also allow the clone and the
+plugin command, with `<clones>` replaced by the absolute path in `AGENT_CLONES`:
+
+```json
+"Bash(git clone git@github.com:* <clones>/pinned-* --depth 1 -q --no-checkout)",
+"Bash(gh api \"search/issues?q=*\" --jq \".items[].html_url\")",
+"Bash(pinned-docs *)"
+```
+
+Leave the removal of the scratch directory (`rm -rf -- <clones>/pinned-<hex>`) to a prompt
+or to the [agent sweeper](sweeper.md): `*` in a rule matches spaces too, so a wildcard `rm`
+rule would allow removing other paths.
 
 ## How to combine them
 
