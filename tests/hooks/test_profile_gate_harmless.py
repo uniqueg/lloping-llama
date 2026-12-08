@@ -258,7 +258,7 @@ def test_xargs_input_of_a_push_asks(repo: Path, config: Path, command: str) -> N
     result = run(command, repo, config)
     assert result is not None, command
     assert result[0] == "ask", command
-    assert "xargs input" in result[1], command
+    assert "an argument isn't expanded" in result[1], command
 
 
 def test_api_writes_of_the_current_branch_follow_the_same_rule(repo: Path, config: Path) -> None:

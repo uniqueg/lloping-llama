@@ -1862,6 +1862,9 @@ def strip_wrappers(words: list[str], ctx: Context) -> list[str]:
         if replace:
             # xargs fills its input in for the replace string: the gate can't read it
             words = words[:i] + [w.replace(replace, XARGS_INPUT) for w in words[i:]]
+        elif name == "xargs" and i < len(words):
+            # Without one, it appends its input as more arguments
+            words = [*words, XARGS_INPUT]
     return words[i:]
 
 
