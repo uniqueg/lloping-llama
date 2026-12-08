@@ -49,7 +49,8 @@ Breaking changes       removed or renamed fields, endpoints, config keys, flags,
                        changed types, defaults, status codes; stricter validation; each one
                        called out as breaking (commit type `!`, upgrade notes)
 Ecosystem conventions  e.g. Helm values keys in camelCase, Kubernetes labels, Conventional
-                       Commits, GitHub Actions naming and gate jobs, semantic versioning,
+                       Commits, GitHub Actions naming and gate jobs (the scheme is in
+                       the agent's "GitHub Actions conventions"), semantic versioning,
                        pyproject.toml, Dockerfile and .dockerignore, the repo's own
                        CONTRIBUTING.md, AGENTS.md or CLAUDE.md
 Docs coverage          every change of behaviour, configuration, API, CLI, UI, deployment or

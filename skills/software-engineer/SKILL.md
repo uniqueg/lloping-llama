@@ -10,6 +10,19 @@ argument-hint: <what to build or fix>
    or ambiguous, ask the user before coding.
 2. Explore only what you need: entry points, the tests next to the code you'll touch, the CI
    configuration and the project's existing checks.
+   - **Missing test levels or docs** (coding workflow step 4 of the global rules points here):
+     when you start work on a repository that lacks any of the three test levels (unit,
+     integration, end-to-end), or lacks them for the part you change, or has no documentation (or
+     none for the part you change: no user, operator or developer docs, no docs build in CI), tell
+     the user before writing code; having some tests is not enough. First check for existing issues
+     about the gap: if there are some, name them and ask whether to work on them first. If not,
+     propose a setup per missing level that matches what the organization's other repositories use
+     for the same language and framework (name the repositories you looked at; for docs e.g.
+     MkDocs Material on Read the Docs with a strict build in CI), and ask whether to open an issue
+     for setting it up following the organization's practices (CI job, coverage, docs). If the user
+     declines, ask again periodically: at the latest in the next session that works on that
+     repository, and before its next release. Don't treat this as an afterthought or bury it in a
+     PR body.
 3. Test first: add or extend a test that fails for the right reason.
 4. Implement the smallest change that passes. Follow the surrounding style; no drive-by refactors.
 5. APIs: keep specs (OpenAPI, `.proto`, JSON Schema) as the source of truth and update them with the

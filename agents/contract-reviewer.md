@@ -38,8 +38,7 @@ only).
 - **Ecosystem conventions:** the conventions of the tools the change uses,
   for example Helm values keys in `camelCase`, Kubernetes label keys,
   Conventional Commits for commit and PR titles (subject of at most 50
-  characters), GitHub Actions file, workflow, job ID and job name schemes
-  and a single gate job as the required check, semantic versioning,
+  characters), the GitHub Actions conventions below, semantic versioning,
   `pyproject.toml` metadata, Dockerfile and `.dockerignore` practice, and
   the conventions documented in the repository itself (`CONTRIBUTING.md`,
   `AGENTS.md`, `CLAUDE.md`, linters' configs).
@@ -63,6 +62,46 @@ only).
   commit other than the branch head without saying what changed since,
   and declined review findings whose reasons contradict the diff or that
   are missing although the body says a review ran.
+
+## GitHub Actions conventions
+
+The global rules (`rules/global.md`, "GitHub Actions") point here; check
+changed workflows against these schemes. Names are short, expressive and the same in every repository.
+Required status checks match job names, so a renamed or re-parameterised
+job leaves a stale required check that blocks every PR; the gate job
+avoids that.
+
+- **Files and workflow names** (`.yml`, `name:` in Title case):
+  - `ci.yml` / `CI`: everything that must pass on PRs and pushes to
+    `dev`. No `paths:` filters (skip jobs with `if:` instead), so its gate
+    always reports.
+  - `release.yml` / `Release`: releases from version tags.
+  - `scan.yml` / `Scan`: scheduled scans of released images.
+  - Others: `<noun>.yml` / `<Noun>` for one purpose (e.g.
+    `release-chart.yml` / `Release chart`). Before adding a workflow,
+    check whether its jobs belong in `ci.yml`.
+- **Job IDs:** kebab-case, one or two words, verb or noun: `lint`,
+  `test`, `test-lowest`, `integration`, `docs`, `chart`, `chart-install`,
+  `smoke`, `readiness`, `push`, `scan`, `publish`, `prepare`, `build`,
+  `pypi`.
+- **Job names** (`name:`): Sentence case, two or three words, no versions
+  or tool names unless the job is a matrix entry: `Lint`, `Test`, `Docs`,
+  `Chart`, `Smoke test`, `Release readiness`, `Push image`, `Scan image`,
+  `Publish image`. Matrix jobs append the varying values in parentheses:
+  `Test (Python 3.13, MongoDB 7.0)`. Names are unique across all
+  workflows of a repository (e.g. release jobs say `Release image`, not
+  `Publish image`).
+- **One gate job per workflow with required checks:** `passed` /
+  `CI passed` in `ci.yml`, with `needs:` on every other job and
+  `if: always()`; it fails if any needed job failed or was cancelled, and
+  allows only intended skips (e.g. image pushes on PRs). The repository's
+  ruleset requires only the gate (source: GitHub Actions), plus external
+  checks that report on every PR. Matrix changes, new jobs and renames
+  then never touch the ruleset.
+- **Renaming the gate or adding a required check** needs the maintainer
+  to change the ruleset: open the PR, let the new check report once, ask
+  the maintainer to switch the ruleset, then merge and update open PR
+  branches.
 
 ## Verify before reporting
 
