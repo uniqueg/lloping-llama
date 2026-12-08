@@ -532,7 +532,6 @@ def test_current_branch_in_a_git_alias_after_other_commands_asks(
     "command",
     [
         pytest.param("git checkout -q -B main && git push origin feat fix", id="named-branches"),
-        pytest.param("git config user.name x && git push origin feat", id="other-config"),
         pytest.param("git config include.path more.cfg && git push origin feat", id="include"),
         pytest.param(
             "printf '[push]\\n\\tdefault = upstream\\n' >> .git/config; git push origin feat",

@@ -292,23 +292,35 @@ COMMENT = "\x00"
 # checked separately in body_is_code
 BODY_RUNNERS = frozenset({"source", ".", "eval"})
 # git commands that may switch the current branch, move a branch or change
-# where a push goes (see ``may_switch``)
+# where a push goes (see ``may_switch``); checkout, config and fetch count in
+# some forms only. Commands that move the current branch's tip (reset, pull,
+# merge, stash, am, cherry-pick) don't change which branch a push updates
 BRANCH_CHANGING_GIT = frozenset(
+    {"bisect", "rebase", "switch", "symbolic-ref", "update-ref", "worktree"}
+)
+# git config forms that only read, and the keys that decide where a push goes
+READING_CONFIG = frozenset(
+    {"--get", "--get-all", "--get-regexp", "--get-urlmatch", "--list", "-l", "get", "list"}
+)
+PUSH_CONFIG_KEYS = ("push.", "branch.", "remote.", "url.", "include", "alias.")
+CONFIG_VALUE_OPTIONS = frozenset(
+    {"-f", "--file", "--blob", "--type", "--default", "--comment", "--value"}
+)
+# git fetch options that take a value as the next word
+FETCH_VALUE_OPTIONS = frozenset(
     {
-        "am",
-        "bisect",
-        "checkout",
-        "cherry-pick",
-        "config",
-        "merge",
-        "pull",
-        "rebase",
-        "reset",
-        "stash",
-        "switch",
-        "symbolic-ref",
-        "update-ref",
-        "worktree",
+        "--depth",
+        "--deepen",
+        "--shallow-since",
+        "--shallow-exclude",
+        "--upload-pack",
+        "-j",
+        "--jobs",
+        "--refmap",
+        "-o",
+        "--server-option",
+        "--negotiation-tip",
+        "--filter",
     }
 )
 # git branch options that move, copy, force, delete or track a branch
@@ -316,6 +328,11 @@ BRANCH_CHANGING_OPTIONS = frozenset(
     {"--move", "--copy", "--force", "--delete", "--track", "--set-upstream-to", "--unset-upstream"}
 )
 BRANCH_CHANGING_FLAGS = frozenset("mMcCfdDtu")
+# git branch options that list branches, and those whose value is a commit or a pattern
+BRANCH_LISTING_OPTIONS = frozenset({"-l", "--list", "-a", "--all", "-r", "--remotes"})
+BRANCH_VALUE_OPTIONS = frozenset(
+    {"--contains", "--no-contains", "--merged", "--no-merged", "--points-at", "--sort", "--format"}
+)
 # git remote forms that only read
 READING_REMOTE = frozenset({"-v", "--verbose", "show", "get-url"})
 # Commands that run code the gate doesn't read, which may do anything
@@ -2184,7 +2201,11 @@ def branch_doubt(shell: Shell) -> bool:
 def may_switch(words: Sequence[str]) -> bool:
     """Tell whether a command may switch the branch, move one or change push settings.
 
-    Counted: the git commands in ``BRANCH_CHANGING_GIT``; ``git branch``
+    Counted: the git commands in ``BRANCH_CHANGING_GIT``; ``git checkout``
+    without a ``--`` file part; ``git config`` that may write a key in
+    ``PUSH_CONFIG_KEYS`` (not its reading forms, ``READING_CONFIG``);
+    ``git fetch`` with a refspec that names a local destination
+    (``main:main``); ``git branch``
     with a branch name or an option that moves, copies, forces, deletes or
     tracks one; ``git remote`` except its reading forms; a git subcommand
     that isn't built in (an alias) or isn't expanded; ``gh pr checkout``
@@ -2195,7 +2216,8 @@ def may_switch(words: Sequence[str]) -> bool:
     .git/config``; git itself only reads such paths, e.g. ``git commit -F
     .git/msg``). Not counted: everything else,
     e.g. ``cd``, ``sleep``, pipes to ``tail`` or ``grep``, ``git add``,
-    ``commit``, ``log``, ``diff`` and ``fetch``.
+    ``commit``, ``log``, ``diff``, ``reset``, ``pull``, ``merge`` and
+    ``stash``, and runners such as ``uv run`` or ``npm run``.
 
     Args:
         words: The command's words, wrappers stripped and expanded as far as
@@ -2223,15 +2245,97 @@ def may_switch(words: Sequence[str]) -> bool:
         return False
     sub, args = words[i], words[i + 1 :]
     if sub == "branch":
-        return any(
-            not a.startswith("-")
-            or a.partition("=")[0] in BRANCH_CHANGING_OPTIONS
-            or (not a.startswith("--") and not BRANCH_CHANGING_FLAGS.isdisjoint(a[1:]))
-            for a in args
-        )
+        return branch_may_switch(args)
     if sub == "remote":
         return bool(args) and args[0] not in READING_REMOTE
+    if sub == "checkout":
+        return "--" not in args
+    if sub == "config":
+        return config_may_switch(args)
+    if sub == "fetch":
+        return fetch_may_switch(args)
     return sub in BRANCH_CHANGING_GIT or sub not in GIT_BUILTINS or "$" in sub
+
+
+def branch_may_switch(args: Sequence[str]) -> bool:
+    """Tell whether ``git branch`` may create, move, delete or track a branch.
+
+    Args:
+        args: The arguments after ``branch``.
+
+    Returns:
+        True for a branch name (not the value of an option such as
+        ``--contains``, ``BRANCH_VALUE_OPTIONS``) or an option that moves,
+        copies, forces, deletes or tracks one; False for the listing forms
+        (``BRANCH_LISTING_OPTIONS``) without such an option.
+    """
+    listing = bool(BRANCH_LISTING_OPTIONS & set(args))
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        if arg in BRANCH_VALUE_OPTIONS:
+            i += 2
+            continue
+        if arg.partition("=")[0] in BRANCH_CHANGING_OPTIONS or (
+            arg.startswith("-")
+            and not arg.startswith("--")
+            and not BRANCH_CHANGING_FLAGS.isdisjoint(arg[1:])
+        ):
+            return True
+        if not arg.startswith("-") and not listing:
+            return True
+        i += 1
+    return False
+
+
+def config_may_switch(args: Sequence[str]) -> bool:
+    """Tell whether ``git config`` may write a key that decides where a push goes.
+
+    Args:
+        args: The arguments after ``config``.
+
+    Returns:
+        False for the reading forms (``READING_CONFIG``); True for
+        ``--edit`` and for a key in ``PUSH_CONFIG_KEYS`` (any case);
+        False otherwise.
+    """
+    if READING_CONFIG & set(args):
+        return False
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        if arg in ("-e", "--edit"):
+            return True
+        if arg in CONFIG_VALUE_OPTIONS:
+            i += 2
+            continue
+        if not arg.startswith("-") and arg.lower().startswith(PUSH_CONFIG_KEYS):
+            return True
+        i += 1
+    return False
+
+
+def fetch_may_switch(args: Sequence[str]) -> bool:
+    """Tell whether ``git fetch`` may update a local branch.
+
+    Args:
+        args: The arguments after ``fetch``.
+
+    Returns:
+        Whether a refspec after the remote names a destination
+        (``main:main``, ``+refs/heads/x:refs/heads/x``).
+    """
+    positionals: list[str] = []
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        if arg in FETCH_VALUE_OPTIONS:
+            i += 2
+            continue
+        if not arg.startswith("-"):
+            positionals.append(arg)
+        i += 1
+    return any(":" in refspec.lstrip("+") for refspec in positionals[1:])
 
 
 @dataclass(frozen=True)
