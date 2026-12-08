@@ -19,6 +19,8 @@ import pytest
 from conftest import git
 
 import profile_gate as pg
+import profile_gate_api as pga
+import profile_gate_switch as pgs
 
 Result = tuple[str, str] | None
 
@@ -268,7 +270,7 @@ def test_switchers_next_to_groups_ask(repo: Path, config: Path, command: str) ->
 )
 def test_may_switch(command: str, expected: bool) -> None:
     """Which commands may switch the branch or change push settings (``may_switch``)."""
-    assert pg.may_switch(command.split()) is expected
+    assert pgs.may_switch(command.split()) is expected
 
 
 @pytest.mark.parametrize(
@@ -483,7 +485,7 @@ def test_api_endpoints_cut_where_no_route_starts_pass(
     assert run(command, tmp_path, config) is None, command
 
 
-U = pg.UNEXPANDED
+U = pga.UNEXPANDED
 
 
 @pytest.mark.parametrize(
@@ -498,7 +500,7 @@ U = pg.UNEXPANDED
 )
 def test_may_be_route(endpoint: str, methods: frozenset[str] | None, expected: bool) -> None:
     """Unexpanded parts are tried as any one path part of a gated route."""
-    assert pg.may_be_route(endpoint, methods, pg.API_RULES) is expected
+    assert pga.may_be_route(endpoint, methods, pg.API_RULES) is expected
 
 
 @pytest.mark.parametrize(
@@ -511,7 +513,7 @@ def test_may_be_route(endpoint: str, methods: frozenset[str] | None, expected: b
 )
 def test_mark_unexpanded(word: str, expected: str) -> None:
     """Each expansion becomes one ``UNEXPANDED`` mark."""
-    assert pg.mark_unexpanded(word) == expected
+    assert pga.mark_unexpanded(word) == expected
 
 
 # 4. --help

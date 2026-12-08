@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 
 import profile_gate as pg
+import profile_gate_common as pgc
 
 
 @pytest.mark.parametrize(
@@ -153,7 +154,7 @@ def test_comment_text_keeps_its_words() -> None:
 )
 def test_command_name(word: str, name: str) -> None:
     """Paths, ``.exe`` and zsh's ``=`` go."""
-    assert pg.command_name(word) == name
+    assert pgc.command_name(word) == name
 
 
 @pytest.mark.parametrize(

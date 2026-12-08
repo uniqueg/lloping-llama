@@ -65,6 +65,10 @@ known-first-party = [
   "pinned_docs",
   "precompact_instructions",
   "profile_gate",
+  "profile_gate_api",
+  "profile_gate_common",
+  "profile_gate_switch",
+  "profile_gate_syntax",
   "slack_send_guard",
 ]
 
