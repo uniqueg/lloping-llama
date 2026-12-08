@@ -1119,7 +1119,7 @@ def tokenize(command: str) -> list[str]:
     """
     text = decode_quotes(join_continuations(command))
     lexer = shlex.shlex(
-        text.replace("`", " ; "),
+        split_backquotes(text),
         posix=True,
         punctuation_chars="();<>|&\n",
     )
@@ -1127,6 +1127,50 @@ def tokenize(command: str) -> list[str]:
     lexer.commenters = ""
     lexer.whitespace_split = True
     return list(lexer)
+
+
+def split_backquotes(text: str) -> str:
+    """Make backquotes separators, for ``shlex``, as ``tokenize`` reads them.
+
+    Each backquote becomes `` ; ``, so that the backquoted command is a
+    command of its own. An opening backquote outside single quotes that
+    follows a word (``pulls/`cat n`/merge``) becomes ``$ ; ``: the word ends
+    in ``$``, as a word cut at an unquoted ``$(`` does, so the gate knows
+    that its rest isn't expanded (see ``cut_at_substitution``).
+
+    Args:
+        text: The command line, with ``$'...'`` decoded.
+
+    Returns:
+        The text for ``shlex``.
+    """
+    out: list[str] = []
+    quote = ""
+    opening = True
+    i, n = 0, len(text)
+    while i < n:
+        c = text[i]
+        if quote == "'":
+            quote = "" if c == "'" else quote
+            c = " ; " if c == "`" else c
+        elif c == "\\":
+            out.append(text[i : i + 2].replace("`", " ; "))
+            i += 2
+            continue
+        elif c == "`":
+            last = out[-1][-1] if out else " "
+            glued = opening and not last.isspace() and last not in "();<>|&"
+            out.append("$ ; " if glued else " ; ")
+            opening = not opening
+            i += 1
+            continue
+        elif c == '"':
+            quote = "" if quote == '"' else '"'
+        elif c == "'" and not quote:
+            quote = "'"
+        out.append(c)
+        i += 1
+    return "".join(out)
 
 
 def may_gate(command: str) -> bool:
@@ -3183,7 +3227,11 @@ def gh_api(args: Sequence[str], ctx: Context) -> list[Action]:
             be read.
     """
     options, positionals = split_cobra(args, GH_API_VALUE_OPTIONS)
-    if not positionals or api_methods(options, GH_API_BODY_OPTIONS) == frozenset({"GET"}):
+    if not positionals:
+        return []
+    if not cut_at_substitution(args) and api_methods(options, GH_API_BODY_OPTIONS) == frozenset(
+        {"GET"}
+    ):
         # A read: no gated route takes GET
         return []
     keys = [f.partition("=")[0] for f in option_values(options, *GH_API_FIELD_OPTIONS)]
@@ -3837,9 +3885,10 @@ def graphql_queries(fields: Sequence[str], ctx: Context) -> list[str]:
             continue
         if text == "@-":
             raise GateError("cannot read a GraphQL query from stdin")
-        # An empty value is what the tokenizer leaves of query=`...`
+        # A value cut at a substitution (query=`...`, query=$(...)) ends in $
         if (
             not text.strip()
+            or cut_at_substitution([text])
             or "$(" in text
             or "`" in text
             or re.fullmatch(r"\s*\$\{?\w+\}?\s*", text)
@@ -4093,7 +4142,8 @@ def mark_unexpanded(word: str) -> str:
     """Put ``UNEXPANDED`` in place of each part of a word that the shell expands.
 
     Parts: ``$(...)`` and ``${...}`` (to their matching close), backquoted
-    text, ``$name``, ``$1`` and the special parameters (``$@``, ``$#``, ...).
+    text, ``$name``, ``$1``, the special parameters (``$@``, ``$#``, ...) and
+    a ``$`` at the end, where a substitution cut the word.
 
     Args:
         word: A word, as the gate expanded it.
@@ -4119,7 +4169,8 @@ def mark_unexpanded(word: str) -> str:
                     break
             i = j
             out.append(UNEXPANDED)
-        elif c == "$" and i + 1 < n:
+        elif c == "$":
+            # A $ at the end is a word cut at a substitution (``cut_at_substitution``)
             m = IDENTIFIER.match(word, i + 1)
             i = m.end() if m else i + 2
             out.append(UNEXPANDED)
@@ -4133,6 +4184,7 @@ def may_be_route(
     endpoint: str,
     methods: frozenset[str] | None,
     rules: Sequence[tuple[re.Pattern[str], frozenset[str], Kind]],
+    open_end: bool = False,
 ) -> bool:
     """Tell whether an endpoint with unexpanded parts may be a gated route.
 
@@ -4151,6 +4203,8 @@ def may_be_route(
         methods: The methods the call may use, or None for any.
         rules: The gated routes below the repository (``API_RULES``,
             ``GITLAB_API_RULES``).
+        open_end: Whether a substitution cut the endpoint, so that its last
+            part may stand for up to ``MAX_UNEXPANDED_PARTS`` parts.
 
     Returns:
         Whether a value of the unexpanded parts makes it a gated route.
@@ -4172,6 +4226,8 @@ def may_be_route(
             rests.append(parts[2:])
     else:
         return False
+    if open_end:
+        rests = [[*rest, *[UNEXPANDED] * k] for rest in rests for k in range(MAX_UNEXPANDED_PARTS)]
     for rest in rests:
         open_parts = [i for i, part in enumerate(rest) if UNEXPANDED in part]
         if len(open_parts) > MAX_UNEXPANDED_PARTS:
@@ -4217,7 +4273,9 @@ def check_api_expanded(
     if not unexpanded:
         return
     body = GLAB_API_BODY_OPTIONS if tool == "glab" else GH_API_BODY_OPTIONS
-    methods = api_methods(options, body)
+    # Words cut at a substitution hide the rest of the call: its method too
+    cut = cut_at_substitution([*positionals, *options, *(v for vs in options.values() for v in vs)])
+    methods = None if cut else api_methods(options, body)
     marked = mark_unexpanded(positionals[0])
     if tool == "glab":
         marked = re.sub(r"^https?://[^/]+/", "", marked, flags=re.IGNORECASE)
@@ -4225,8 +4283,26 @@ def check_api_expanded(
         endpoints = [re.sub(r"^(?:[^/]+/)*?api/v4/", "", marked).strip("/").removesuffix(".json")]
     else:
         endpoints = gh_endpoints(marked)
-    if any(may_be_route(e, methods, rules) for e in endpoints):
+    open_end = cut_at_substitution(positionals[:1])
+    if any(may_be_route(e, methods, rules, open_end) for e in endpoints):
         raise GateError(f"cannot tell what {tool} does: {unexpanded[0]!r} isn't expanded")
+
+
+def cut_at_substitution(words: Sequence[str]) -> bool:
+    """Tell whether an unquoted substitution cut one of a command's words.
+
+    ``tokenize`` splits at an unquoted ``$(`` and at a backquote, so
+    ``pulls/$(cat n)/merge -X PUT`` leaves ``pulls/$`` as the command's last
+    word, and the rest of the word and the words after the substitution
+    (here the method) out of it (see ``split_backquotes``).
+
+    Args:
+        words: Words of the command.
+
+    Returns:
+        Whether one of them ends in a bare ``$``.
+    """
+    return any(w.endswith("$") and not w.endswith("\\$") for w in words)
 
 
 def check_expanded(
@@ -4360,7 +4436,11 @@ def glab_api(args: Sequence[str], ctx: Context) -> list[Action]:
             is a GraphQL mutation (whose target the gate can't tell).
     """
     options, positionals = split_cobra(args, GLAB_API_VALUE_OPTIONS)
-    if not positionals or api_methods(options, GLAB_API_BODY_OPTIONS) == frozenset({"GET"}):
+    if not positionals:
+        return []
+    if not cut_at_substitution(args) and api_methods(options, GLAB_API_BODY_OPTIONS) == frozenset(
+        {"GET"}
+    ):
         # A read: no gated route takes GET
         return []
     check_api_expanded(options, positionals, GLAB_TEXT_OPTIONS, "glab", GITLAB_API_RULES)
