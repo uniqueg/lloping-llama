@@ -4,7 +4,8 @@
      Org files override me/ and are overridden by projects/. -->
 
 ```text
-conventions.md     how this org works: branching, labels, CI names, release and docs practice
+conventions/       the org's layer of the conventions library: one entry per topic (labels,
+                   naming, docs wording), read by conventions-for and the contract reviewer
 repo-policy.md     the desired state of every repository (used by the align-repo skill)
 docs-repos.txt     optional: repositories whose docs pin this org's releases (used by
                    pre-release-review and the contract reviewer)
