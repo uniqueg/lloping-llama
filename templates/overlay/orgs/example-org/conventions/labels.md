@@ -6,8 +6,6 @@ applies_to:
   artefacts: [issue]
 ---
 
-# Issue labels
-
 <!-- Fill in: where the org's label set is defined and how issues use it. Delete what doesn't
      apply. -->
 

@@ -5,8 +5,6 @@ applies_to:
   paths: ["*.ts", "*.tsx", "*.mts", "*.cts", "tsconfig*.json", "eslint.config.*"]
 ---
 
-# TypeScript code and tooling
-
 - TSDoc on exported APIs, and complete type annotations on exported functions, classes and module
   boundaries.
 - No `any`: use `unknown` and narrow it; where that isn't possible, a commented exception that

@@ -5,8 +5,6 @@ applies_to:
   artefacts: [commit, pull-request]
 ---
 
-# Commit messages and PR titles
-
 - [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/):
   `<type>[(scope)]: <description>`, e.g. `fix: secure permissions API`; `!` after the type or
   scope marks a breaking change.

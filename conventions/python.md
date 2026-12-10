@@ -5,8 +5,6 @@ applies_to:
   paths: ["*.py", "*.pyi", "pyproject.toml", "requirements*.txt", "setup.py", "setup.cfg", ".pre-commit-config.yaml"]
 ---
 
-# Python code and tooling
-
 - Google-style docstrings at all levels (packages, modules, classes, functions, methods, tests),
   and complete type hints.
 - `pyproject.toml` for metadata and all dependencies, no `requirements*.txt`.

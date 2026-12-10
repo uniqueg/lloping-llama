@@ -6,8 +6,6 @@ applies_to:
 policy_items: [ci.gate]
 ---
 
-# GitHub Actions workflows
-
 Names are short, expressive and the same in every repository. Required status checks match job
 names, so a renamed or re-parameterised job leaves a stale required check that blocks every PR;
 the gate job avoids that. Where the org's repository policy holds the gate's exact name (policy

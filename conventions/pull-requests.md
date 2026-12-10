@@ -5,8 +5,6 @@ applies_to:
   artefacts: [pull-request]
 ---
 
-# Pull request bodies
-
 A PR body holds the sections that apply:
 
 1. A summary of what changed and why.

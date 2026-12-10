@@ -6,8 +6,6 @@ applies_to:
   artefacts: [changelog, issue, pull-request, release-notes]
 ---
 
-# Claims in repository content
-
 Repository content (docs, READMEs, changelogs, release notes, issues and PRs) states facts: what
 the code does, what was released, what was decided in public.
 

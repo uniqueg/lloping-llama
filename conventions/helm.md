@@ -5,8 +5,6 @@ applies_to:
   paths: ["**/Chart.yaml", "**/values*.yaml", "**/values.schema.json", "charts/**"]
 ---
 
-# Helm charts
-
 - Values keys are camelCase, starting with a lower-case letter, as Helm's
   [values best practices](https://helm.sh/docs/chart_best_practices/values/) say.
 - Chart layout and templates follow Helm's

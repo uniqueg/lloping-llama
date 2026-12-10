@@ -64,9 +64,7 @@ policy_items: []
 overrides: []
 ---
 
-# Release notes
-
-The convention, written for people …
+The convention, written for people … (no `#` heading: the front matter's `title` is the title)
 
 Check: what a reviewer checks.
 

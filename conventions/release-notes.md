@@ -6,8 +6,6 @@ applies_to:
   artefacts: [release-notes]
 ---
 
-# Release notes
-
 Draft GitHub release notes in exactly this format, the same for every repository; never change it
 without asking the user:
 

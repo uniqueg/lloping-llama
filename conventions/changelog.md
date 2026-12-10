@@ -6,8 +6,6 @@ applies_to:
   artefacts: [changelog]
 ---
 
-# Changelog entries
-
 For repositories that keep a changelog file (release notes on GitHub follow K-RELNOTES):
 
 - The heading of a version entry is the version only.

@@ -6,8 +6,6 @@ applies_to:
 policy_items: [citation.file]
 ---
 
-# Citation metadata
-
 - `CITATION.cff` carries the version and date of the release it describes; the release-prep PR
   sets them before the tag (the two-PR process is in the kit's `docs/releases.md`).
 - The README has a DOI badge and a `Citation` section that use the **concept DOI**, which always

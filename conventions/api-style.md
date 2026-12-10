@@ -5,8 +5,6 @@ applies_to:
   paths: ["**/openapi*.yaml", "**/openapi*.yml", "**/openapi*.json", "**/*.proto", "**/*.graphql", "**/*.schema.json", "**/schema*.json", "**/schemas/**"]
 ---
 
-# API, spec and config schema style
-
 Additions to an API or spec (OpenAPI, JSON Schema, Protobuf, GraphQL, config schemas) use its
 existing style:
 
