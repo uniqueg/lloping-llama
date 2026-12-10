@@ -93,7 +93,7 @@ Slack's API can't list your drafts, so the skill records each one in your overla
 if the overlay has one (see [Overlay](overlay.md#the-to-do-store-optional)): a document in the
 store's `drafts` collection, written with `todo-store put drafts <id> <file>`. The ID is
 `<date>-<recipient>-<topic>` (lowercase `a-z`, `0-9` and `-` only, the topic cut to 40
-characters, `-2`, `-3`, ... if it exists); `thread_ts` (for a thread reply) and `note` are
+characters, `-2`, `-3`, ... if it exists); `threadTs` (a thread reply's `thread_ts`) and `note` are
 optional; `note` holds, e.g., the text of a draft that Slack refused because one of yours was
 already attached to the conversation.
 
@@ -103,8 +103,8 @@ already attached to the conversation.
  "project": "my-project"}
 ```
 
-Drafts with status `open` are the "N drafts waiting" count on the to-do board. Agents mark a
-draft `sent` once your message shows up in the conversation and `dropped` if you discard it.
+Drafts neither `sent` nor `dropped` are the "N drafts waiting" count on the to-do board. Agents
+mark a draft `sent` once your message shows up in the conversation and `dropped` if you discard it.
 Without a to-do store there is no ledger: agents name each draft in their next report instead.
 The ledger lives in the store rather than in a file of the overlay repository, because every
 session writes it, while an overlay may reserve its repository for the session that maintains

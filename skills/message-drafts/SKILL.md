@@ -69,7 +69,7 @@ template and schema: `templates/overlay/me/people.md` of this plugin and the doc
     {"at": "<YYYY-MM-DD>", "to": "<person or #channel>", "topic": "<one line>",
      "where": "<Slack DM or channel ID>", "link": "<channel_link>", "status": "open",
      "project": "<the session's project key, or \"\" for several>",
-     "thread_ts": "<optional, a thread reply's thread_ts>", "note": "<optional>"}
+     "threadTs": "<optional, a thread reply's thread_ts>", "note": "<optional>"}
     ```
 
     ```sh
@@ -80,15 +80,15 @@ template and schema: `templates/overlay/me/people.md` of this plugin and the doc
     report. Auto-sent messages get no ledger entry; mention them in your next report. The board
     shows the entry after the next sync of the store with the board; sync now, as the overlay's
     docs describe, if the overlay's rules ask for it after board-relevant writes.
-6. **Report.** Tell the user "N drafts waiting" (the ledger's drafts with status `open`) with the
-   links, not the texts. The to-do board shows the same count.
+6. **Report.** Tell the user "N drafts waiting" (the ledger's drafts neither `sent` nor `dropped`)
+   with the links, not the texts. The to-do board shows the same count.
 
 ## Clearing the ledger
 
 When you next read the DM or channel (e.g. while watching Slack, or when the user says a draft is
 sent), mark the draft `sent` once the user's message is there, or `dropped` if the user discarded
 the draft. Find its ID among the store's open drafts (the overlay's docs say where the store keeps
-them) by `where`, `thread_ts` and `topic`; if several fit, take the oldest. Check the ID with
+them) by `where`, `threadTs` and `topic`; if several fit, take the oldest. Check the ID with
 `todo-store get drafts <id>` first: `--merge` on an unknown ID creates a new, incomplete entry.
 
 ```sh

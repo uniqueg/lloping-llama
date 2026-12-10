@@ -110,7 +110,7 @@ An overlay may keep its to-do list in a local store with a `todo-store` command 
 - IDs of `a-z`, `0-9` and `-`;
 - the fields `to`, `topic` and `project` (required; `project` is the same value as a to-do's
   `project`, see `templates/overlay/todos/README.md`, or "" for several projects), `at`, `where`,
-  `link`, `thread_ts`, `note`, and `status` (`open`, `sent` or `dropped`);
+  `link`, `threadTs`, `note`, and `status` (`open`, `sent` or `dropped`);
 - a way to list the collection's documents, named in the overlay's docs (e.g. one JSON file per
   draft in a known folder), for the count of waiting drafts and to find a draft's ID.
 
