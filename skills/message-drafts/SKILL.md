@@ -55,20 +55,21 @@ template and schema: `templates/overlay/me/people.md` of this plugin and the doc
     - Draft: `slack_send_message_draft` with `channel_id`, `message` and, if any, `thread_ts`. If
       Slack answers `attached_draft_exists`, don't replace the user's draft: record it in the
       ledger (step 5) with `"note": "draft blocked by an existing draft: <the new text>"`, and
-      name it with its text in your next report (the board shows only the count).
+      name it in your next report by its ledger ID (the text stays in `note`).
     - Auto (all rules above hold): append the auto-send note and call `slack_send_message`.
 5. **Record it** in the overlay's to-do store, if the overlay has one (`command -v todo-store`
    finds it; the overlay's docs describe it); otherwise skip this step and name the draft in your
    next report. Write one document per draft to the store's `drafts` collection, from a file in
-   your scratchpad. ID: `<YYYY-MM-DD>-<recipient>-<topic>`, only `a-z`, `0-9` and `-` (drop `#`,
-   transliterate accents, `ä` to `ae`, remove other characters), the topic cut to 40 characters;
+   your scratchpad. ID: `<YYYY-MM-DD>-<recipient>-<topic>`, only `a-z`, `0-9` and `-` (lowercase;
+   spaces and `_` to `-`; drop `#`; transliterate accents, `ä` to `ae`; remove other characters), the topic cut to 40 characters;
    if `todo-store get drafts <id>` finds that ID already, add `-2`, `-3`, ... `note` is optional
    (step 4).
 
     ```json
     {"at": "<YYYY-MM-DD>", "to": "<person or #channel>", "topic": "<one line>",
      "where": "<Slack DM or channel ID>", "link": "<channel_link>", "status": "open",
-     "project": "<the session's project key, or \"\" for several>", "note": "<optional>"}
+     "project": "<the session's project key, or \"\" for several>",
+     "thread_ts": "<optional, a thread reply's thread_ts>", "note": "<optional>"}
     ```
 
     ```sh
@@ -86,12 +87,16 @@ template and schema: `templates/overlay/me/people.md` of this plugin and the doc
 
 When you next read the DM or channel (e.g. while watching Slack, or when the user says a draft is
 sent), mark the draft `sent` once the user's message is there, or `dropped` if the user discarded
-the draft. Find its ID by its `link` among the store's drafts (the overlay's docs say where the
-store keeps them), and check it with `todo-store get drafts <id>` first: `--merge` on an unknown ID
-creates a new, incomplete entry.
+the draft. Find its ID among the store's open drafts (the overlay's docs say where the store keeps
+them) by `where`, `thread_ts` and `topic`; if several fit, take the oldest. Check the ID with
+`todo-store get drafts <id>` first: `--merge` on an unknown ID creates a new, incomplete entry.
 
 ```sh
 echo '{"status": "sent"}' | todo-store put drafts <id> --merge
 ```
+
+A draft blocked by an existing one (its `note` holds the text) stays open until the existing draft
+is gone: then create it (step 4) and keep the entry, or mark it `dropped` if the user doesn't want
+it any more.
 
 Slack's API can't list drafts, so the ledger is the only record of what's waiting.

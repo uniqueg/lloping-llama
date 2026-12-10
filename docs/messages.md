@@ -92,8 +92,9 @@ of a comment, blocks auto-sending for the whole file.
 Slack's API can't list your drafts, so the skill records each one in your overlay's to-do store,
 if the overlay has one (see [Overlay](overlay.md#the-to-do-store-optional)): a document in the
 store's `drafts` collection, written with `todo-store put drafts <id> <file>`. The ID is
-`<date>-<recipient>-<topic>` (`a-z`, `0-9` and `-` only, the topic cut to 40 characters, `-2`,
-`-3`, ... if it exists); `note` is optional, e.g. the text of a draft that Slack refused because
+`<date>-<recipient>-<topic>` (lowercase `a-z`, `0-9` and `-` only, the topic cut to 40
+characters, `-2`, `-3`, ... if it exists); `thread_ts` (for a thread reply) and `note` are
+optional, `note`, e.g. the text of a draft that Slack refused because
 one of yours was already attached to the conversation.
 
 ```json
