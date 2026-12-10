@@ -492,6 +492,8 @@ def resolve(entries: Sequence[Entry]) -> tuple[list[Entry], dict[str, Entry], li
     for e in kept:
         valid: list[str] = []
         for target in e.overrides:
+            if target in valid:
+                continue
             other = by_id.get(target)
             if other is None:
                 errors.append(f"{e.path}: overrides unknown ID {target}")
@@ -511,11 +513,15 @@ def resolve(entries: Sequence[Entry]) -> tuple[list[Entry], dict[str, Entry], li
                     # replaces that overrider as well
                     earlier = replaced[target]
                     replaced[earlier.ident] = e
-                    valid.append(earlier.ident)
+                    if earlier.ident not in valid:
+                        valid.append(earlier.ident)
                 replaced[target] = e
                 valid.append(target)
-                if not e.paths and not e.artefacts:
-                    e.paths, e.artefacts = list(other.paths), list(other.artefacts)
+        if valid and not e.paths and not e.artefacts:
+            # Inherit the selector of the most specific entry replaced (the first one listed
+            # among equals); entries are copies, processed least specific layer first
+            source = max((by_id[i] for i in valid), key=lambda x: rank[x.layer])
+            e.paths, e.artefacts = list(source.paths), list(source.artefacts)
         e.overrides = valid
     return [e for e in kept if e.ident not in replaced], replaced, errors
 
@@ -662,7 +668,8 @@ def changed_paths(repo: Path, base: str) -> list[str]:
 
     Returns:
         The repository-relative paths of ``git diff <base>...HEAD``, then those changed in the
-        working tree or the index, then untracked files (not ignored), each once.
+        working tree or the index (deleted ones included), then untracked files (not
+        ignored), each once.
 
     Raises:
         ConventionError: If the base isn't a commit or git can't list the changes (e.g. no
@@ -708,23 +715,38 @@ def repo_guides(repo: Path, changed: Sequence[str], base: str | None) -> list[tu
     """List the repository's own guides.
 
     Args:
-        repo: The repository.
+        repo: The repository root.
         changed: The changed repository-relative paths.
         base: The base ref, if given.
 
     Returns:
-        Each existing guide once (by resolved path, for case-insensitive file systems), with
-        the reason to print; a guide the branch changes says to read it at the base.
+        Each guide once (by file identity, for case-insensitive file systems), with the reason
+        to print: a guide the branch changes binds it in its version at the base, one it adds
+        doesn't bind it, and one it deletes is listed to be read at the base.
     """
-    seen: set[Path] = set()
+    seen: set[tuple[int, int]] = set()
     guides: list[tuple[Path, str]] = []
+    folded = [p.casefold() for p in changed]
     for guide in GUIDES:
         path = repo / guide
-        if not path.exists() or path.resolve() in seen:
+        at_base = (
+            base is not None and _git(repo, "cat-file", "-e", f"{base}:{guide}").returncode == 0
+        )
+        if path.exists():
+            stat = path.stat()
+            if (stat.st_dev, stat.st_ino) in seen:
+                continue
+            seen.add((stat.st_dev, stat.st_ino))
+        elif not at_base:
             continue
-        seen.add(path.resolve())
+        key = guide.casefold()
+        touched = any(p == key or p.startswith(f"{key}/") for p in folded)
         reason = "repository guide"
-        if any(p == guide or p.startswith(f"{guide}/") for p in changed):
+        if not path.exists():
+            reason += f"; deleted by this branch: read it at {base}"
+        elif base is not None and not at_base:
+            reason += "; added by this branch: not binding for it"
+        elif touched:
             reason += f"; changed by this branch: judge the branch by its version at {base}"
         guides.append((path, reason))
     return guides
@@ -835,17 +857,19 @@ def main(
     parser.add_argument("--org", help="the org layer to read (default: the origin's owner)")
     parser.add_argument("--overlay", help="the overlay root (default: see the module docs)")
     args = parser.parse_args(argv)
-    if args.base is None and not args.artefact and not args.path:
-        parser.error("give a repository and a base ref, a --path or an --artefact")
+    if args.repo is None and not args.artefact and not args.path:
+        parser.error("give a repository (and a base ref), a --path or an --artefact")
     if args.org is not None and not _ORG.fullmatch(args.org):
         parser.error(f"not an org name: {args.org}")
 
     repo = Path(args.repo) if args.repo else None
     changed: list[str] = []
     if repo is not None:
-        if _git(repo, "rev-parse", "--show-toplevel").returncode != 0:
+        top = _git(repo, "rev-parse", "--show-toplevel")
+        if top.returncode != 0:
             err(f"error: {repo} is not a git repository")
             return 1
+        repo = Path(top.stdout.strip())
         if args.base is not None:
             try:
                 changed = changed_paths(repo, args.base)

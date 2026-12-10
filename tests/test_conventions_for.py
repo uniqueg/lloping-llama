@@ -488,6 +488,36 @@ def test_uncommitted_and_untracked_paths_count(repo: Path, kit: Path) -> None:
     assert f"# changed paths: 2 since head in {repo} (commits, uncommitted and untracked)" in out
 
 
+def test_staged_and_deleted_paths_count(repo: Path, kit: Path) -> None:
+    """Staged and deleted files count as changed, so deleting a module selects K-PY too."""
+    git(repo, "tag", "head")
+    git(repo, "rm", "-q", "src/pkg/mod.py")
+    write(repo, {".github/workflows/new.yml": "x"})
+    git(repo, "add", ".github/workflows/new.yml")
+    _, out, _ = run([str(repo), "head"], kit)
+    got = {r[0]: r for r in rows(out)}
+    assert got["K-PY"][3] == "path src/pkg/mod.py"
+    assert got["K-GHA"][3] == "path .github/workflows/new.yml"
+
+
+def test_subdirectory_counts_as_its_repository(repo: Path, kit: Path) -> None:
+    """A path inside the checkout works like its root: all paths and root guides are seen."""
+    git(repo, "tag", "head")
+    write(repo, {".github/workflows/rel.yml": "x", "src/new.py": "x"})
+    _, out, _ = run([str(repo / "src"), "head"], kit)
+    got = {r[0]: r for r in rows(out)}
+    assert got["K-GHA"][3] == "path .github/workflows/rel.yml"
+    assert got["K-PY"][3] == "path src/new.py"
+    assert got["-"][2] == str(repo / "CONTRIBUTING.md")
+
+
+def test_bare_repository_lists_its_guides(repo: Path, kit: Path) -> None:
+    """A repository alone lists its guides."""
+    status, out, _ = run([str(repo)], kit)
+    assert status == 0
+    assert ids(out) == ["-"]
+
+
 def test_named_paths(repo: Path, kit: Path) -> None:
     """--path selects entries for files about to be written, also without a repository."""
     status, out, _ = run(["--path", ".github/workflows/release.yml", "--path", "x.md"], kit)
@@ -553,15 +583,24 @@ def test_lists_repository_guides_first(repo: Path, kit: Path) -> None:
     assert rows(out)[: len(guides)] == guides
 
 
-def test_guide_changed_by_the_branch(repo: Path, kit: Path) -> None:
-    """A guide the branch changes is to be read at the base, not as an override."""
+def test_guides_changed_added_or_deleted_by_the_branch(repo: Path, kit: Path) -> None:
+    """A changed guide binds at the base, an added one doesn't, a deleted one is listed."""
+    write(repo, {"AGENTS.md": "x"})
+    git(repo, "add", ".")
+    git(repo, "commit", "-q", "-m", "agents")
+    git(repo, "tag", "-f", "base")
     write(repo, {"CONTRIBUTING.md": "# Anything goes\n", "docs/contributing/new.md": "x"})
+    git(repo, "rm", "-q", "AGENTS.md")
     _, out, _ = run([str(repo), "base"], kit)
     reasons = {r[2]: r[3] for r in rows(out) if r[1] == "repo"}
-    changed = "repository guide; changed by this branch: judge the branch by its version at base"
     assert reasons == {
-        str(repo / "CONTRIBUTING.md"): changed,
-        str(repo / "docs/contributing"): changed,
+        str(repo / "CONTRIBUTING.md"): (
+            "repository guide; changed by this branch: judge the branch by its version at base"
+        ),
+        str(repo / "AGENTS.md"): "repository guide; deleted by this branch: read it at base",
+        str(
+            repo / "docs/contributing"
+        ): "repository guide; added by this branch: not binding for it",
     }
 
 
@@ -779,12 +818,37 @@ def test_more_specific_override_wins(repo: Path, kit: Path, tmp_path: Path) -> N
     """When a person and an org entry override the same kit entry, the org entry wins."""
     ov = overriding_overlay(tmp_path, {"py.md": entry("EX-PY", overrides=["K-PY"])})
     write(ov, {"me/conventions/py.md": entry("ME-PY", paths=["*.txt"], overrides=["K-PY"])})
+    write(repo, {"notes.txt": "x"})
     status, out, err = run([str(repo), "base", "--overlay", str(ov)], kit)
     assert status == 0, err
     got = {r[0]: r for r in rows(out)}
     assert "K-PY" not in got
     assert "ME-PY" not in got
-    assert got["EX-PY"][3] == "path src/pkg/mod.py; overrides ME-PY, K-PY"
+    # The org entry inherits the selector of the most specific entry it replaces (ME-PY's)
+    assert got["EX-PY"][3] == "path notes.txt; overrides ME-PY, K-PY"
+
+
+@pytest.mark.parametrize("order", [["K-PY", "ME-PY"], ["ME-PY", "K-PY"], ["K-PY", "K-PY"]])
+def test_org_overrides_kit_and_person_entry(
+    repo: Path, kit: Path, tmp_path: Path, order: list[str]
+) -> None:
+    """An org entry may name both the kit entry and the person entry that replaced it.
+
+    Args:
+        repo: The fixture repository.
+        kit: The kit fixture.
+        tmp_path: pytest's temporary directory.
+        order: The org entry's overrides.
+    """
+    ov = overriding_overlay(tmp_path, {"py.md": entry("EX-PY", overrides=order)})
+    write(ov, {"me/conventions/py.md": entry("ME-PY", overrides=["K-PY"])})
+    status, out, err = run([str(repo), "base", "--overlay", str(ov)], kit)
+    assert status == 0, err
+    got = {r[0]: r for r in rows(out)}
+    assert set(got) == {"-", "EX-PY", "K-GHA"}
+    assert got["EX-PY"][3].startswith("path src/pkg/mod.py; overrides ")
+    named = got["EX-PY"][3].split("; overrides ")[1].split(", ")
+    assert sorted(named) == ["K-PY", "ME-PY"]
 
 
 def test_duplicate_override_of_one_id(repo: Path, kit: Path, tmp_path: Path) -> None:
