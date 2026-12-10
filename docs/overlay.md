@@ -96,8 +96,25 @@ with your name from `owner`):
 ```
 
 The `message-drafts` skill and the Slack send guard hook read this file; see
-[Messages](messages.md) for the full schema, the drafts ledger (`todos/drafts.md`) and how to
+[Messages](messages.md) for the full schema, the drafts ledger (in the to-do store) and how to
 point the hook at your overlay.
+
+### The to-do store (optional)
+
+An overlay may keep its to-do list in a local store with a `todo-store` command on the `PATH`
+(`command -v todo-store` finds it). The kit uses it only for the
+[drafts ledger](messages.md#the-drafts-ledger), and needs from it:
+
+- `todo-store put drafts <id> [file]`: writes a document (JSON from the file or stdin; `--merge`
+  updates only the given fields), and `todo-store get drafts <id>`: prints one or fails;
+- IDs of `a-z`, `0-9` and `-`;
+- the fields `to`, `topic` and `project` (required; `project` is the same value as a to-do's
+  `project`, see `templates/overlay/todos/README.md`, or "" for several projects), `at`, `where`,
+  `link`, `threadTs`, `note`, and `status` (`open`, `sent` or `dropped`);
+- a way to list the collection's documents, named in the overlay's docs (e.g. one JSON file per
+  draft in a known folder), for the count of waiting drafts and to find a draft's ID.
+
+Without such a command, the `message-drafts` skill keeps no ledger.
 
 ## Rules for the overlay
 

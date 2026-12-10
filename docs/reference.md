@@ -34,8 +34,8 @@ architect          /lloping-llama:architect <topic>              none
 code-reviewer      /lloping-llama:code-reviewer <PR or branch>   none
 implement-issue    /lloping-llama:implement-issue <issue>        profiles.yaml (via the profile
                                                                  gate)
-message-drafts     /lloping-llama:message-drafts <to> <about>    me/people.md; writes
-                                                                 todos/drafts.md
+message-drafts     /lloping-llama:message-drafts <to> <about>    me/people.md; writes the
+                                                                 to-do store's drafts
 software-engineer  /lloping-llama:software-engineer <change>     none
 ```
 
