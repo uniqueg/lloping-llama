@@ -94,8 +94,8 @@ if the overlay has one (see [Overlay](overlay.md#the-to-do-store-optional)): a d
 store's `drafts` collection, written with `todo-store put drafts <id> <file>`. The ID is
 `<date>-<recipient>-<topic>` (lowercase `a-z`, `0-9` and `-` only, the topic cut to 40
 characters, `-2`, `-3`, ... if it exists); `thread_ts` (for a thread reply) and `note` are
-optional, `note`, e.g. the text of a draft that Slack refused because
-one of yours was already attached to the conversation.
+optional; `note` holds, e.g., the text of a draft that Slack refused because one of yours was
+already attached to the conversation.
 
 ```json
 {"at": "2026-01-31", "to": "Alice", "topic": "question about the release date",
@@ -108,7 +108,7 @@ draft `sent` once your message shows up in the conversation and `dropped` if you
 Without a to-do store there is no ledger: agents name each draft in their next report instead.
 The ledger lives in the store rather than in a file of the overlay repository, because every
 session writes it, while an overlay may reserve its repository for the session that maintains
-the agent setup. Upgrading from a kit before 0.10.2, which kept the ledger in
+the agent setup. Upgrading from a kit before 0.11.0, which kept the ledger in
 `<overlay>/todos/drafts.md`: put each open `- [ ]` line into the store as above, then delete the
 file.
 
