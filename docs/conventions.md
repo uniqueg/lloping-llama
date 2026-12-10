@@ -52,7 +52,8 @@ standard library only) prints the entries that apply:
 ```sh
 # a branch: entries for the changed paths, plus commit and PR artefacts
 conventions-for ~/src/example-repo origin/main --artefact commit --artefact pull-request
-# an artefact you are about to write
+# files or an artefact you are about to write
+conventions-for --path .github/workflows/ci.yml --path src/app.py
 conventions-for --artefact release-notes
 ```
 
@@ -61,22 +62,27 @@ conventions-for --artefact release-notes
 # overlay: /path/to/agent-overlay
 # person: /path/to/agent-overlay/me/conventions
 # org: example-org (/path/to/agent-overlay/orgs/example-org/conventions)
-# changed paths: 3 since origin/main in /home/you/src/example-repo
+# changed paths: 3 since origin/main in /home/you/src/example-repo (commits, uncommitted and untracked)
 # fields: id, layer, file, matched by; most specific layer first
 -           repo  /home/you/src/example-repo/CONTRIBUTING.md                  repository guide
 EXAMPLE-CI  org   /path/to/agent-overlay/orgs/example-org/conventions/ci.md  path .github/workflows/ci.yml
 K-COMMIT    kit   /path/to/lloping-llama/conventions/commits.md              artefact commit, pull-request
 ```
 
-(The fields are separated by tabs.) It finds:
+(The fields are separated by tabs.) Changed paths are those of `git diff <base>...HEAD` plus
+uncommitted and untracked files, so path-based entries show up before the first commit. A
+repository guide the branch changes is marked "changed by this branch": the branch is judged by
+the guide's version at the base. It finds:
 
 - the **overlay** from `--overlay`, else `LLOPING_LLAMA_OVERLAY`, else the overlay that an `@`
   import of your user memory file (`$CLAUDE_CONFIG_DIR/CLAUDE.md` or `~/.claude/CLAUDE.md`) lies
-  in (a folder with `profiles.yaml` and `me/`, up to two levels above the imported file). A
+  in (a folder with `profiles.yaml` and `me/`: the imported file's folder or one of the two above
+it). A
   configured overlay that doesn't exist is an error; without any overlay it reads only the kit and
   the repository and says so;
 - the **org** from `--org`, else the owner in the repository's `origin` URL (for nested GitLab
-  groups, the top-level group).
+  groups, the top-level group); its folder `orgs/<org>/` matches in any case. An org that still
+  has the old single `conventions.md` gets a header line saying it isn't read.
 
 Exit status: 0; 1 if an entry is invalid (listed on stderr as `INVALID <file>: <reason>`; the
 valid entries are still printed) or the repository, base or overlay can't be read; 2 for usage
@@ -86,9 +92,8 @@ errors, including an artefact kind that no entry declares.
 
 - The [contract reviewer](reviewers.md#contract-reviewer) runs it on every review and reads only
   the listed files; each finding cites a convention ID or the repository guide.
-- The coding workflow's light lane (docs, text and configuration PRs) runs the contract reviewer
-  alone, because release notes, READMEs and changelogs are where conventions matter most.
-- Authors run it before they write release notes, commit messages or PR bodies (see
-  [Releases](releases.md)), so the reviewer confirms rather than corrects.
+- It runs in every lane but the feather lane; see [Reviewers](reviewers.md#how-to-combine-them).
+- Authors run it before they write code (`--path`), release notes, commit messages or PR bodies
+  (see [Releases](releases.md)), so the reviewer confirms rather than corrects.
 - A new rule about the form of an artefact becomes a library entry (a PR to the layer that owns
   it), not a line in the global rules.

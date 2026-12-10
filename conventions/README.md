@@ -21,30 +21,36 @@ kit         this folder                              K-…
 
 The more specific layer wins: repository over org over person over kit. A more specific entry
 replaces a less specific one by naming its ID in `overrides:`; it inherits the selector
-(`applies_to`) of the entry it replaces when it has none of its own. A silent contradiction
+(`applies_to`) of the entry it replaces when it has none of its own. When entries of two layers
+override the same ID, the more specific one wins and replaces the other too; two entries of one
+layer overriding the same ID are an error. A silent contradiction
 between layers is itself a finding of the contract reviewer.
 
 ## Selecting entries: `conventions-for`
 
 ```sh
-conventions-for <repo> <base> [--artefact <kind>]... [--org <org>] [--overlay <dir>]
-conventions-for --artefact <kind>...
+conventions-for <repo> <base> [--path <path>]... [--artefact <kind>]... [--org <org>] [--overlay <dir>]
+conventions-for [--path <path>]... [--artefact <kind>]...
 ```
 
-It lists the entries whose `applies_to` match the paths changed in `git diff <base>...HEAD` or a
+It lists the entries whose `applies_to` match the paths changed in `git diff <base>...HEAD`, the
+uncommitted and untracked files, the paths named with `--path` (files about to be written) or a
 named artefact, across the layers, most specific first, one tab-separated line each: ID, layer,
 file, what matched. Comment lines (`#`) say where each layer was read from. The overlay is
 `--overlay`, else `$LLOPING_LLAMA_OVERLAY`, else the overlay that an `@` import of your user
 memory file (`$CLAUDE_CONFIG_DIR/CLAUDE.md` or `~/.claude/CLAUDE.md`) lies in; the org is
-`--org`, else the owner in the repository's `origin` URL. Invalid entries are reported on
-stderr as `INVALID <file>: <reason>` and make the exit status 1.
+`--org`, else the owner in the repository's `origin` URL (the org folder matches in any case).
+A repository guide that the branch changes is marked: the branch is judged by its version at the
+base. Exit status: 0; 1 if an entry is invalid (reported on stderr as `INVALID <file>: <reason>`;
+the valid entries are still listed) or the repository, base or overlay can't be read; 2 for usage
+errors, including an artefact kind no entry declares.
 
 Who calls it:
 
 - the `contract-reviewer`, with `--artefact commit --artefact pull-request`, and reads only the
   listed files;
 - authors, before writing an artefact a convention covers, e.g.
-  `conventions-for --artefact release-notes`.
+  `conventions-for --artefact release-notes` or `conventions-for --path .github/workflows/ci.yml`.
 
 Artefact kinds of the kit: `commit` (commit messages), `pull-request` (PR title and body),
 `release-notes`, `changelog`, `issue` (issue texts). Overlay entries may add kinds.

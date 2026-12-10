@@ -93,6 +93,12 @@ ID in `overrides:`. `conventions-for` and the contract reviewer read them for re
 org. They find the overlay through `LLOPING_LLAMA_OVERLAY` or the overlay import in your user
 memory file.
 
+**Upgrading from `orgs/<org>/conventions.md`:** earlier templates had one prose file per org.
+`conventions-for` doesn't read it (its header says so). Split it into entries in
+`orgs/<org>/conventions/`, one per topic, with front matter as in the template's example
+(`orgs/example-org/conventions/labels.md`); move repository state (branching, CI gate, rulesets)
+to the org's repository policy instead.
+
 ## People and messages
 
 `me/people.md` has one section per person, with a `send` field:

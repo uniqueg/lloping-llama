@@ -79,10 +79,11 @@ pinned-docs         python3    pinned-docs repos <org> --for <repo> --release <v
                                (exit 1, advisory, if blocking); pinned-docs
                                procedure: the reviewers' procedure; see Reviewers; module in
                                lib/pinned_docs.py
-conventions-for     python3    conventions-for [<repo> [<base>]] [--artefact <kind>]...
-                    >= 3.10,   [--org <org>] [--overlay <dir>]: the conventions library
-                    git        entries that apply to the paths changed since <base> or to
-                               the named artefacts, across the kit, the overlay's person
+conventions-for     python3    conventions-for [<repo> [<base>]] [--path <path>]...
+                    >= 3.10,   [--artefact <kind>]... [--org <org>] [--overlay <dir>]: the
+                    git        conventions library entries that apply to the paths changed
+                               since <base> (uncommitted and untracked included), to named
+                               paths or to named artefacts, across the kit, the overlay's person
                                and org layers and the repository's own guides, most
                                specific first (exit 1 if an entry is invalid); see
                                Conventions; module in lib/conventions_for.py
