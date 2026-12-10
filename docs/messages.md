@@ -90,8 +90,11 @@ of a comment, blocks auto-sending for the whole file.
 ## The drafts ledger
 
 Slack's API can't list your drafts, so the skill records each one in your overlay's to-do store,
-if the overlay has one: a document in the store's `drafts` collection, written with
-`todo-store put drafts <id> <file>`.
+if the overlay has one (see [Overlay](overlay.md#the-to-do-store-optional)): a document in the
+store's `drafts` collection, written with `todo-store put drafts <id> <file>`. The ID is
+`<date>-<recipient>-<topic>` (`a-z`, `0-9` and `-` only, the topic cut to 40 characters, `-2`,
+`-3`, ... if it exists); `note` is optional, e.g. the text of a draft that Slack refused because
+one of yours was already attached to the conversation.
 
 ```json
 {"at": "2026-01-31", "to": "Alice", "topic": "question about the release date",
@@ -104,7 +107,9 @@ draft `sent` once your message shows up in the conversation and `dropped` if you
 Without a to-do store there is no ledger: agents name each draft in their next report instead.
 The ledger lives in the store rather than in a file of the overlay repository, because every
 session writes it, while an overlay may reserve its repository for the session that maintains
-the agent setup.
+the agent setup. Upgrading from a kit before 0.10.2, which kept the ledger in
+`<overlay>/todos/drafts.md`: put each open `- [ ]` line into the store as above, then delete the
+file.
 
 ## The Slack send guard hook
 

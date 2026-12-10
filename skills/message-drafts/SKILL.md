@@ -54,25 +54,31 @@ template and schema: `templates/overlay/me/people.md` of this plugin and the doc
 4. **Draft or send.**
     - Draft: `slack_send_message_draft` with `channel_id`, `message` and, if any, `thread_ts`. If
       Slack answers `attached_draft_exists`, don't replace the user's draft: record it in the
-      ledger (step 5) with `"note": "draft blocked by an existing draft: <the new text>"`.
+      ledger (step 5) with `"note": "draft blocked by an existing draft: <the new text>"`, and
+      name it with its text in your next report (the board shows only the count).
     - Auto (all rules above hold): append the auto-send note and call `slack_send_message`.
-5. **Record it** in the overlay's to-do store, if the overlay has one (a `todo-store` command;
-   the overlay's docs describe it); otherwise skip this step and name the draft in your next
-   report. Write one document per draft to the store's `drafts` collection, ID
-   `<YYYY-MM-DD>-<recipient>-<topic>` (lowercase, `-` for spaces), from a file in your scratchpad:
+5. **Record it** in the overlay's to-do store, if the overlay has one (`command -v todo-store`
+   finds it; the overlay's docs describe it); otherwise skip this step and name the draft in your
+   next report. Write one document per draft to the store's `drafts` collection, from a file in
+   your scratchpad. ID: `<YYYY-MM-DD>-<recipient>-<topic>`, only `a-z`, `0-9` and `-` (drop `#`,
+   transliterate accents, `ä` to `ae`, remove other characters), the topic cut to 40 characters;
+   if `todo-store get drafts <id>` finds that ID already, add `-2`, `-3`, ... `note` is optional
+   (step 4).
 
     ```json
     {"at": "<YYYY-MM-DD>", "to": "<person or #channel>", "topic": "<one line>",
      "where": "<Slack DM or channel ID>", "link": "<channel_link>", "status": "open",
-     "project": "<the session's project key, or \"\" for several>"}
+     "project": "<the session's project key, or \"\" for several>", "note": "<optional>"}
     ```
 
     ```sh
     todo-store put drafts <id> <file>
     ```
 
-    Auto-sent messages get no ledger entry; mention them in your next report. The store's sync
-    brings the entry to the to-do board.
+    If `put` fails or warns, fix the document; if it still fails, name the draft in your next
+    report. Auto-sent messages get no ledger entry; mention them in your next report. The board
+    shows the entry after the next sync of the store with the board; sync now, as the overlay's
+    docs describe, if the overlay's rules ask for it after board-relevant writes.
 6. **Report.** Tell the user "N drafts waiting" (the ledger's drafts with status `open`) with the
    links, not the texts. The to-do board shows the same count.
 
@@ -80,7 +86,9 @@ template and schema: `templates/overlay/me/people.md` of this plugin and the doc
 
 When you next read the DM or channel (e.g. while watching Slack, or when the user says a draft is
 sent), mark the draft `sent` once the user's message is there, or `dropped` if the user discarded
-the draft:
+the draft. Find its ID by its `link` among the store's drafts (the overlay's docs say where the
+store keeps them), and check it with `todo-store get drafts <id>` first: `--merge` on an unknown ID
+creates a new, incomplete entry.
 
 ```sh
 echo '{"status": "sent"}' | todo-store put drafts <id> --merge

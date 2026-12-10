@@ -99,6 +99,14 @@ The `message-drafts` skill and the Slack send guard hook read this file; see
 [Messages](messages.md) for the full schema, the drafts ledger (in the to-do store) and how to
 point the hook at your overlay.
 
+### The to-do store (optional)
+
+An overlay may keep its to-do list in a local store with a `todo-store` command on the `PATH`
+(`command -v todo-store` finds it). The kit uses it only for the [drafts ledger](messages.md#the-drafts-ledger),
+through two calls: `todo-store put drafts <id> [file]` writes a document (JSON from the file or
+stdin; `--merge` updates only the given fields), and `todo-store get drafts <id>` prints one or
+fails. Without such a command, the `message-drafts` skill keeps no ledger.
+
 ## Rules for the overlay
 
 - **No secrets.** No tokens, passwords, kubeconfigs or `.env` files; runbooks ask for credentials at
