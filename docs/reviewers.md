@@ -37,22 +37,21 @@ hygiene. Runs on a smaller model, because it needs less depth than the other two
 ### contract-reviewer
 
 Checks the change against what the repository and its ecosystem already promise. Each finding names
-both sides: the existing contract (with its source) and the changed line that breaks it.
+both sides: the existing contract (with its source: a convention ID such as `K-GHA`, or a
+repository guide) and the changed line that breaks it.
 
 ```text
 Area                   Checks
 ---------------------  ----------------------------------------------------------------------
-API and spec style     additions to OpenAPI, JSON Schema, Protobuf, GraphQL or config schemas
-                       follow the spec's existing style: field case, naming, enums, error
-                       shapes, pagination, versioning, required vs optional
+Conventions            the entries of the conventions library that `conventions-for` lists for
+                       the changed paths and for commits and the PR body, across the kit,
+                       org, person and repository layers (see Conventions), e.g. API and
+                       spec style (K-API), GitHub Actions names and gate jobs (K-GHA),
+                       Conventional Commits (K-COMMIT), Helm values keys (K-HELM); for tools
+                       without an entry, their own documented conventions
 Breaking changes       removed or renamed fields, endpoints, config keys, flags, variables;
                        changed types, defaults, status codes; stricter validation; each one
                        called out as breaking (commit type `!`, upgrade notes)
-Ecosystem conventions  e.g. Helm values keys in camelCase, Kubernetes labels, Conventional
-                       Commits, GitHub Actions naming and gate jobs (the scheme is in
-                       the agent's "GitHub Actions conventions"), semantic versioning,
-                       pyproject.toml, Dockerfile and .dockerignore, the repo's own
-                       CONTRIBUTING.md, AGENTS.md or CLAUDE.md
 Docs coverage          every change of behaviour, configuration, API, CLI, UI, deployment or
                        upgrade path has matching docs in the same branch
 Pinned docs elsewhere  when the diff changes a version, an upgrade path or deployment
@@ -64,6 +63,11 @@ PR-body claims         title and body match the diff: what changed, how it was v
 
 Give it the PR number (it reads the body with `gh pr view`, read-only) or, before the PR exists,
 the path of the draft PR body. Without either it skips the PR-body checks.
+
+It reads only the convention files that
+[`conventions-for <repo> <base> --artefact commit --artefact pull-request`](conventions.md#conventions-for)
+lists, so its context stays small however large the library grows. If the command fails or reports
+invalid entries, that is a low finding, and it reviews against the entries that were listed.
 
 ## Docs elsewhere that pin a release
 
@@ -139,41 +143,51 @@ rule would allow removing other paths.
 
 ## How to combine them
 
-By default, run them as **2 parallel + 1**: start the adversarial reviewer, and at the same time
-run the quality reviewer followed by the contract reviewer as one chain.
+Run **all three in parallel**:
 
 ```text
 adversarial-reviewer  ────────────────────────────────►
-quality-reviewer ──► contract-reviewer ──►
+quality-reviewer      ─────────────────────►
+contract-reviewer     ──────────────────────────►
 ```
 
-Why this arrangement:
+The adversarial reviewer is the long pole: it traces code paths and runs tests. In measurements on
+a small diff (1 file) and a large one (48 files), it took 20 to 55 minutes, while the quality and
+contract reviewers took 15 to 25 minutes together, so running them in parallel costs one agent slot
+more than chaining them, but no wall time. On the large diff, the contract reviewer was the only
+one to find spec and PR-body problems (2 medium findings); it uses the most tokens of the three,
+about 1.2 to 2 times the quality reviewer's. These numbers come from one run per arrangement; the
+variance between runs is large.
 
-- The adversarial reviewer is the long pole: it traces code paths and runs tests. In measurements
-  on a small diff (1 file) and a large one (48 files), it took 20 to 55 minutes, while quality
-  followed by contract took 15 to 25 minutes and fits inside it.
-- So 2 + 1 finishes about as fast as running all three at once, while using one agent slot less,
-  and in less than half the wall time of running the three one after another.
-- On the large diff, the contract reviewer was the only one to find spec and PR-body problems
-  (2 medium findings), so it earns its place. It uses the most tokens of the three, about 1.2 to 2
-  times the quality reviewer's.
+The lanes of the coding workflow (see [Rules](rules.md)) decide which reviewers run:
 
-These numbers come from one run per arrangement; the variance between runs is large. If you have
-slots to spare, running all three at once is fine too.
+```text
+Lane     PRs                                              Reviewers
+-------  -----------------------------------------------  ---------------------------------
+full     anything with logic, security, release           all three in parallel
+         workflows, Helm charts, Dockerfiles, ...
+light    only docs or text, defaults or configuration,    the contract reviewer alone (plus
+         removed files, CI without secrets or             your own read of the diff)
+         permissions
+feather  only metadata text (e.g. CITATION.cff version)   none
+```
+
+The light lane keeps the contract reviewer, because release notes, READMEs and changelogs are
+light-lane changes and exactly where conventions matter most.
 
 Ask Claude, for example:
 
 ```text
-Review this branch against origin/main: run the adversarial-reviewer, and in parallel the
-quality-reviewer followed by the contract-reviewer (PR #12). Then fix confirmed high and medium
-findings.
+Review this branch against origin/main: run the adversarial-reviewer, the quality-reviewer and
+the contract-reviewer (PR #12) in parallel. Then fix confirmed high and medium findings.
 ```
 
 ## After the review
 
 - Fix confirmed high and medium findings, and low ones that affect behaviour or take minutes.
 - Review again only if the first round found a high or medium finding, or the fixes changed logic;
-  then rerun the adversarial reviewer, plus any other reviewer that had a medium or high finding.
+  then rerun the adversarial reviewer, plus any other reviewer that had a medium or high finding
+  (the contract reviewer only then).
   Stop after two rounds.
 - List findings you decline, with reasons, in the PR body. The contract reviewer checks those
   reasons against the diff on the next round.

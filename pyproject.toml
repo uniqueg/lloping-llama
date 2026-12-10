@@ -61,6 +61,7 @@ convention = "google"
 [tool.ruff.lint.isort]
 known-first-party = [
   "codeowners",
+  "conventions_for",
   "exit_plan_guard",
   "pinned_docs",
   "precompact_instructions",

@@ -9,18 +9,17 @@ adversarial-reviewer  inherit  Read, Grep, Glob, Bash   correctness, failure mod
                                                         security, resource exhaustion, contracts
 quality-reviewer      sonnet   Read, Grep, Glob, Bash   duplication, dead code, tests, consistency,
                                                         docs, simplicity, commit hygiene
-contract-reviewer     inherit  Read, Grep, Glob, Bash   API and spec style, breaking changes,
-                                                        ecosystem conventions, docs coverage,
-                                                        PR-body claims vs diff
+contract-reviewer     inherit  Read, Grep, Glob, Bash   conventions library (via
+                                                        conventions-for), breaking changes,
+                                                        docs coverage, PR-body claims vs diff
 ```
 
 All three take a repository path and a base ref (e.g. `origin/main`); the contract reviewer also
 takes a PR number or a draft PR body. They review only `git diff <base>...HEAD`, verify each finding
 before reporting it, report at most 10 findings, and never edit, commit, push or post. Their prompts
 make them read-only; their `Bash` tool is needed for `git diff` and for running checks. Run them
-before a PR is marked ready, and before every push of code changes after that: the adversarial
-reviewer in parallel with the quality reviewer followed by the contract reviewer. See
-[Reviewers](reviewers.md).
+before a PR is marked ready, and before every push of code changes after that: all three in
+parallel (in the light lane, the contract reviewer alone). See [Reviewers](reviewers.md).
 
 ## Skills
 
@@ -80,6 +79,14 @@ pinned-docs         python3    pinned-docs repos <org> --for <repo> --release <v
                                (exit 1, advisory, if blocking); pinned-docs
                                procedure: the reviewers' procedure; see Reviewers; module in
                                lib/pinned_docs.py
+conventions-for     python3    conventions-for [<repo> [<base>]] [--path <path>]...
+                    >= 3.10,   [--artefact <kind>]... [--org <org>] [--overlay <dir>]: the
+                    git        conventions library entries that apply to the paths changed
+                               since <base> (uncommitted and untracked included), to named
+                               paths or to named artefacts, across the kit, the overlay's person
+                               and org layers and the repository's own guides, most
+                               specific first (exit 1 if an entry is invalid); see
+                               Conventions; module in lib/conventions_for.py
 claude-notify       bash, jq,  claude-notify "<message>": push notification via ntfy; the URL
                     curl       (and an optional token) come from ~/.config/claude-notify/config
                                (NTFY_URL=..., NTFY_TOKEN=...; override: CLAUDE_NOTIFY_CONFIG),
@@ -305,12 +312,15 @@ to low are listed with the low ones. If the Workflow tool doesn't
 find it by name, read `workflows/pre-release-review.js` and pass its text inline as `script` (see
 [Gotchas](gotchas.md)).
 
-## Rules
+## Rules and conventions
 
 ```text
 Path                                    What
 --------------------------------------  ---------------------------------------------------
 rules/global.md                         generic global rules, imported from your user memory
+conventions/                            the kit's conventions library: one entry per topic
+                                        (K-GHA, K-RELNOTES, K-COMMIT, ...), README with the
+                                        format; read by conventions-for (see Conventions)
 ```
 
 Not loaded by the plugin; see [Rules](rules.md). Every session loads it, so it has a budget of
@@ -329,7 +339,10 @@ templates/overlay/me/people.md               people schema with send: draft | au
                                              auto-send note
 templates/overlay/me/collect-machine/        linux.sh (bash), macos.sh (sh/zsh/bash),
                                              windows.ps1 (PowerShell 5.1 and 7)
-templates/overlay/orgs/example-org/          conventions.md, repo-policy.md
+templates/overlay/me/conventions/            your layer of the conventions library
+templates/overlay/orgs/example-org/          conventions/ (org layer of the conventions
+                                             library, with an example entry),
+                                             repo-policy.md
 templates/overlay/projects/example-project/  state.md, decisions.md, runbooks/, drafts/,
                                              reports/
 templates/systemd/                           agent-sweep.service (with placeholders) and

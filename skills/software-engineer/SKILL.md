@@ -25,6 +25,9 @@ argument-hint: <what to build or fix>
      PR body.
 3. Test first: add or extend a test that fails for the right reason.
 4. Implement the smallest change that passes. Follow the surrounding style; no drive-by refactors.
+   Before you write code, workflows, charts or specs, run
+   `conventions-for <repo> <base> --path <file>...` with the files you will touch and read the
+   entries it lists (e.g. `K-PY` for Python, `K-GHA` for workflows).
 5. APIs: keep specs (OpenAPI, `.proto`, JSON Schema) as the source of truth and update them with the
    code. Flag breaking changes explicitly.
 6. Workflows: keep changes runnable in dry-run or stub mode (`snakemake -n`, `nextflow run -stub`,
