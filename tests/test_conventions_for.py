@@ -478,6 +478,40 @@ def test_counts_further_matching_paths(repo: Path, kit: Path) -> None:
     assert got["K-PY"][3] == "path a.py (+2 more)"
 
 
+def test_uncommitted_and_untracked_paths_count(repo: Path, kit: Path) -> None:
+    """Paths changed in the working tree or not yet tracked select entries before a commit."""
+    git(repo, "tag", "head")
+    write(repo, {"README.md": "# Changed\n", "new.py": "x = 1\n"})
+    _, out, _ = run([str(repo), "head"], kit)
+    got = {r[0]: r for r in rows(out)}
+    assert got["K-PY"][3] == "path new.py"
+    assert f"# changed paths: 2 since head in {repo} (commits, uncommitted and untracked)" in out
+
+
+def test_named_paths(repo: Path, kit: Path) -> None:
+    """--path selects entries for files about to be written, also without a repository."""
+    status, out, _ = run(["--path", ".github/workflows/release.yml", "--path", "x.md"], kit)
+    assert status == 0
+    assert rows(out) == [
+        ["K-GHA", "kit", str(kit / "gha.md"), "path .github/workflows/release.yml"]
+    ]
+    assert "# named paths: .github/workflows/release.yml, x.md" in out
+    _, out, _ = run([str(repo), "base", "--path", "setup.py"], kit)
+    assert {r[0]: r for r in rows(out)}["K-PY"][3] == "path src/pkg/mod.py (+1 more)"
+
+
+def test_diff_failure_is_an_error(repo: Path, kit: Path) -> None:
+    """A base without a merge base (unrelated history) is an error, not zero changed paths."""
+    git(repo, "checkout", "-q", "--orphan", "other")
+    git(repo, "commit", "-q", "-m", "unrelated")
+    git(repo, "tag", "other-root")
+    git(repo, "checkout", "-q", "main")
+    status, out, err = run([str(repo), "other-root"], kit)
+    assert status == 1
+    assert out == []
+    assert err[0].startswith("error: git diff --name-only failed in ")
+
+
 def test_selects_by_artefact(repo: Path, kit: Path) -> None:
     """Named artefacts select entries in addition to the changed paths."""
     status, out, _ = run([str(repo), "base", "--artefact", "release-notes"], kit)
@@ -505,7 +539,10 @@ def test_repository_without_base_lists_guides_and_artefacts(repo: Path, kit: Pat
 def test_lists_repository_guides_first(repo: Path, kit: Path) -> None:
     """The repository's own guides come first, as the most specific layer."""
     write(repo, {"AGENTS.md": "x", "docs/contributing/style.md": "x"})
-    _, out, _ = run([str(repo), "base"], kit)
+    git(repo, "add", ".")
+    git(repo, "commit", "-q", "-m", "guides")
+    git(repo, "tag", "-f", "guides")
+    _, out, _ = run([str(repo), "guides"], kit)
     guides = [r for r in rows(out) if r[1] == "repo"]
     assert [r[2] for r in guides] == [
         str(repo / "CONTRIBUTING.md"),
@@ -514,6 +551,27 @@ def test_lists_repository_guides_first(repo: Path, kit: Path) -> None:
     ]
     assert all(r[0] == "-" and r[3] == "repository guide" for r in guides)
     assert rows(out)[: len(guides)] == guides
+
+
+def test_guide_changed_by_the_branch(repo: Path, kit: Path) -> None:
+    """A guide the branch changes is to be read at the base, not as an override."""
+    write(repo, {"CONTRIBUTING.md": "# Anything goes\n", "docs/contributing/new.md": "x"})
+    _, out, _ = run([str(repo), "base"], kit)
+    reasons = {r[2]: r[3] for r in rows(out) if r[1] == "repo"}
+    changed = "repository guide; changed by this branch: judge the branch by its version at base"
+    assert reasons == {
+        str(repo / "CONTRIBUTING.md"): changed,
+        str(repo / "docs/contributing"): changed,
+    }
+
+
+def test_guides_listed_once(repo: Path, kit: Path) -> None:
+    """Two guide names for one file (as on case-insensitive file systems) list it once."""
+    (repo / "AGENTS.md").symlink_to("CONTRIBUTING.md")
+    git(repo, "add", ".")
+    git(repo, "commit", "-q", "-m", "link")
+    _, out, _ = run([str(repo), "HEAD"], kit)
+    assert [r[2] for r in rows(out) if r[1] == "repo"] == [str(repo / "CONTRIBUTING.md")]
 
 
 def test_nothing_matches(repo: Path, tmp_path: Path) -> None:
@@ -533,7 +591,7 @@ def test_header_names_kit_overlay_and_org(repo: Path, kit: Path, overlay: Path) 
         f"# overlay: {overlay}",
         f"# person: {overlay / 'me' / 'conventions'}",
         f"# org: example-org ({overlay / 'orgs' / 'example-org' / 'conventions'})",
-        f"# changed paths: 2 since base in {repo}",
+        f"# changed paths: 2 since base in {repo} (commits, uncommitted and untracked)",
         "# fields: id, layer, file, matched by; most specific layer first",
     ]
 
@@ -594,6 +652,29 @@ def test_org_option_wins(repo: Path, kit: Path, overlay: Path) -> None:
     _, out, _ = run([str(repo), "base", "--overlay", str(overlay), "--org", "other-org"], kit)
     assert "OTHER-CI" in ids(out)
     assert "EX-CI" not in ids(out)
+
+
+def test_org_folder_ignores_case(repo: Path, kit: Path, overlay: Path) -> None:
+    """GitHub owners are case-insensitive, so the org folder matches in any case."""
+    git(repo, "remote", "set-url", "origin", "git@github.com:Example-Org/example-repo.git")
+    _, out, _ = run([str(repo), "base", "--overlay", str(overlay)], kit)
+    assert "EX-CI" in ids(out)
+    assert f"# org: Example-Org ({overlay / 'orgs' / 'example-org' / 'conventions'})" in out
+
+
+def test_org_folder_without_orgs(tmp_path: Path) -> None:
+    """An overlay without orgs/ gives the exact path, which doesn't exist."""
+    assert cf.org_folder(tmp_path, "x") == tmp_path / "orgs" / "x"
+
+
+def test_old_single_file_org_conventions(repo: Path, kit: Path, overlay: Path) -> None:
+    """An org with the old conventions.md file gets a hint that it isn't read."""
+    write(overlay, {"orgs/old-org/conventions.md": "# Conventions\n", "orgs/zz.md": "x"})
+    _, out, _ = run([str(repo), "base", "--overlay", str(overlay), "--org", "old-org"], kit)
+    assert (
+        "# org: old-org (orgs/old-org/conventions.md is the old single-file format and is not "
+        "read: split it into entries in conventions/, see the Overlay guide)"
+    ) in out
 
 
 def test_org_without_conventions(repo: Path, kit: Path, overlay: Path) -> None:
@@ -692,6 +773,18 @@ def test_override_errors(
     assert any(message in line for line in err), err
     assert all(line.startswith("INVALID ") for line in err)
     assert "K-PY" in ids(out)
+
+
+def test_more_specific_override_wins(repo: Path, kit: Path, tmp_path: Path) -> None:
+    """When a person and an org entry override the same kit entry, the org entry wins."""
+    ov = overriding_overlay(tmp_path, {"py.md": entry("EX-PY", overrides=["K-PY"])})
+    write(ov, {"me/conventions/py.md": entry("ME-PY", paths=["*.txt"], overrides=["K-PY"])})
+    status, out, err = run([str(repo), "base", "--overlay", str(ov)], kit)
+    assert status == 0, err
+    got = {r[0]: r for r in rows(out)}
+    assert "K-PY" not in got
+    assert "ME-PY" not in got
+    assert got["EX-PY"][3] == "path src/pkg/mod.py; overrides ME-PY, K-PY"
 
 
 def test_duplicate_override_of_one_id(repo: Path, kit: Path, tmp_path: Path) -> None:

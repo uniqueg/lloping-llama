@@ -16,10 +16,12 @@ The overlay root is ``--overlay``, else ``$LLOPING_LLAMA_OVERLAY``, else the ove
 ``@`` import of the user memory file (``$CLAUDE_CONFIG_DIR/CLAUDE.md`` or
 ``~/.claude/CLAUDE.md``) lies in: a directory with ``profiles.yaml`` and ``me/``.
 
-Usage: ``conventions-for [<repo> [<base>]] [--artefact <kind>]... [--org <org>]
-[--overlay <dir>]``. It prints ``#`` comment lines that say where each layer was read from,
-then one tab-separated line per entry: ID, layer, file, and what matched (a changed path, an
-artefact, an override), most specific layer first. An entry that overrides another replaces it.
+Usage: ``conventions-for [<repo> [<base>]] [--path <path>]... [--artefact <kind>]...
+[--org <org>] [--overlay <dir>]``. Changed paths are those of ``git diff <base>...HEAD`` plus
+uncommitted and untracked files; ``--path`` names files about to be written. It prints ``#``
+comment lines that say where each layer was read from, then one tab-separated line per entry:
+ID, layer, file, and what matched (a changed path, an artefact, an override), most specific
+layer first. An entry that overrides another replaces it.
 Invalid entries are reported on stderr as ``INVALID <file>: <reason>`` and make the exit status
 1; the valid entries are still listed. Usage errors exit with 2.
 """
@@ -471,8 +473,9 @@ def resolve(entries: Sequence[Entry]) -> tuple[list[Entry], dict[str, Entry], li
     Returns:
         Copies of the entries in force (overridden ones removed; an overriding entry without
         its own paths and artefacts takes those of the entry it overrides, and keeps only its
-        valid overrides), the overridden IDs with the entry that replaced each, and one
-        ``<file>: <reason>`` per error.
+        valid overrides; when entries of two layers override the same ID, the more specific
+        one wins and replaces the other too), the overridden IDs with the entry that replaced
+        each, and one ``<file>: <reason>`` per error.
     """
     rank = {layer: i for i, layer in enumerate(LAYERS)}
     by_id: dict[str, Entry] = {}
@@ -497,12 +500,18 @@ def resolve(entries: Sequence[Entry]) -> tuple[list[Entry], dict[str, Entry], li
                     f"{e.path}: overrides {target} of the {other.layer} layer, but may override "
                     "only a less specific layer"
                 )
-            elif target in replaced:
+            elif target in replaced and rank[replaced[target].layer] == rank[e.layer]:
                 errors.append(
                     f"{e.path}: {target} is overridden by both {replaced[target].ident} and "
                     f"{e.ident}"
                 )
             else:
+                if target in replaced:
+                    # A less specific layer overrode it too: the more specific entry wins and
+                    # replaces that overrider as well
+                    earlier = replaced[target]
+                    replaced[earlier.ident] = e
+                    valid.append(earlier.ident)
                 replaced[target] = e
                 valid.append(target)
                 if not e.paths and not e.artefacts:
@@ -645,22 +654,80 @@ def org_of(repo: Path) -> str | None:
 
 
 def changed_paths(repo: Path, base: str) -> list[str]:
-    """List the paths a branch changes against its base.
+    """List the paths a branch changes against its base, uncommitted work included.
 
     Args:
         repo: The repository.
         base: The base ref.
 
     Returns:
-        The repository-relative paths of ``git diff <base>...HEAD``.
+        The repository-relative paths of ``git diff <base>...HEAD``, then those changed in the
+        working tree or the index, then untracked files (not ignored), each once.
 
     Raises:
-        ConventionError: If the base isn't a commit.
+        ConventionError: If the base isn't a commit or git can't list the changes (e.g. no
+            merge base in a shallow clone).
     """
     if _git(repo, "rev-parse", "--verify", "--quiet", f"{base}^{{commit}}").returncode != 0:
         raise ConventionError(f"base {base} is not a commit in {repo} (fetch it first)")
-    result = _git(repo, "diff", "--name-only", "-z", f"{base}...HEAD")
-    return [p for p in result.stdout.split("\0") if p]
+    paths: dict[str, None] = {}
+    for args in (
+        ("diff", "--name-only", "-z", f"{base}...HEAD"),
+        ("diff", "--name-only", "-z", "HEAD"),
+        ("ls-files", "--others", "--exclude-standard", "-z"),
+    ):
+        result = _git(repo, *args)
+        if result.returncode != 0:
+            raise ConventionError(
+                f"git {' '.join(args[:2])} failed in {repo}: {result.stderr.strip()}"
+            )
+        paths.update(dict.fromkeys(p for p in result.stdout.split("\0") if p))
+    return list(paths)
+
+
+def org_folder(overlay: Path, org: str) -> Path:
+    """Find an org's folder in the overlay; GitHub owners are case-insensitive.
+
+    Args:
+        overlay: The overlay root.
+        org: The org name.
+
+    Returns:
+        ``orgs/<org>/``, or the existing folder whose name matches it ignoring case.
+    """
+    exact = overlay / "orgs" / org
+    if exact.is_dir() or not (overlay / "orgs").is_dir():
+        return exact
+    for folder in sorted((overlay / "orgs").iterdir()):
+        if folder.is_dir() and folder.name.casefold() == org.casefold():
+            return folder
+    return exact
+
+
+def repo_guides(repo: Path, changed: Sequence[str], base: str | None) -> list[tuple[Path, str]]:
+    """List the repository's own guides.
+
+    Args:
+        repo: The repository.
+        changed: The changed repository-relative paths.
+        base: The base ref, if given.
+
+    Returns:
+        Each existing guide once (by resolved path, for case-insensitive file systems), with
+        the reason to print; a guide the branch changes says to read it at the base.
+    """
+    seen: set[Path] = set()
+    guides: list[tuple[Path, str]] = []
+    for guide in GUIDES:
+        path = repo / guide
+        if not path.exists() or path.resolve() in seen:
+            continue
+        seen.add(path.resolve())
+        reason = "repository guide"
+        if any(p == guide or p.startswith(f"{guide}/") for p in changed):
+            reason += f"; changed by this branch: judge the branch by its version at {base}"
+        guides.append((path, reason))
+    return guides
 
 
 # --- command line -------------------------------------------------------------------------------
@@ -673,6 +740,58 @@ def _stderr(line: str) -> None:
         line: The line.
     """
     print(line, file=sys.stderr)
+
+
+def _layers(
+    kit: Path, overlay: Path | None, org: str | None, have_repo: bool
+) -> tuple[list[tuple[str, Path]], list[str]]:
+    """Pick the layers' folders and describe them.
+
+    Args:
+        kit: The kit's conventions library.
+        overlay: The overlay root, if any.
+        org: The org, if known.
+        have_repo: Whether a repository was given.
+
+    Returns:
+        The layers and their folders, least specific first, and the header lines about them.
+    """
+    header = [f"# kit: {kit}"]
+    dirs: list[tuple[str, Path]] = [("kit", kit)]
+    if overlay is None:
+        header.append(
+            "# overlay: none (set LLOPING_LLAMA_OVERLAY or pass --overlay; "
+            "org and person layers not read)"
+        )
+        header.append("# person: none")
+    else:
+        header.append(f"# overlay: {overlay}")
+        person = overlay / "me" / "conventions"
+        dirs.append(("person", person))
+        header.append(
+            f"# person: {person}"
+            if person.is_dir()
+            else "# person: none (no me/conventions/ in the overlay)"
+        )
+    if org is None:
+        why = "no origin remote with an owner" if have_repo else "no repository given"
+        header.append(f"# org: none ({why}; pass --org)")
+    elif overlay is None:
+        header.append(f"# org: {org} (no overlay)")
+    else:
+        folder = org_folder(overlay, org)
+        org_dir = folder / "conventions"
+        dirs.append(("org", org_dir))
+        if org_dir.is_dir():
+            header.append(f"# org: {org} ({org_dir})")
+        elif (folder / "conventions.md").is_file():
+            header.append(
+                f"# org: {org} (orgs/{folder.name}/conventions.md is the old single-file format "
+                "and is not read: split it into entries in conventions/, see the Overlay guide)"
+            )
+        else:
+            header.append(f"# org: {org} (no orgs/{org}/conventions/ in the overlay)")
+    return dirs, header
 
 
 def main(
@@ -704,13 +823,20 @@ def main(
         action="append",
         default=[],
         metavar="KIND",
-        help="an artefact kind to select entries for, e.g. pr-body (repeatable)",
+        help="an artefact kind to select entries for, e.g. pull-request (repeatable)",
+    )
+    parser.add_argument(
+        "--path",
+        action="append",
+        default=[],
+        metavar="PATH",
+        help="a repository-relative path you are about to write (repeatable)",
     )
     parser.add_argument("--org", help="the org layer to read (default: the origin's owner)")
     parser.add_argument("--overlay", help="the overlay root (default: see the module docs)")
     args = parser.parse_args(argv)
-    if args.base is None and not args.artefact:
-        parser.error("give a repository and a base ref, or at least one --artefact")
+    if args.base is None and not args.artefact and not args.path:
+        parser.error("give a repository and a base ref, a --path or an --artefact")
     if args.org is not None and not _ORG.fullmatch(args.org):
         parser.error(f"not an org name: {args.org}")
 
@@ -732,40 +858,16 @@ def main(
         return 1
 
     org = args.org or (org_of(repo) if repo is not None else None)
-    header = [f"# kit: {kit}"]
-    dirs: list[tuple[str, Path]] = [("kit", kit)]
-    if overlay is None:
-        header.append(
-            "# overlay: none (set LLOPING_LLAMA_OVERLAY or pass --overlay; "
-            "org and person layers not read)"
-        )
-        header.append("# person: none")
-    else:
-        header.append(f"# overlay: {overlay}")
-        person = overlay / "me" / "conventions"
-        dirs.append(("person", person))
-        header.append(
-            f"# person: {person}"
-            if person.is_dir()
-            else "# person: none (no me/conventions/ in the overlay)"
-        )
-    if org is None:
-        why = "no repository given" if repo is None else "no origin remote with an owner"
-        header.append(f"# org: none ({why}; pass --org)")
-    elif overlay is None:
-        header.append(f"# org: {org} (no overlay)")
-    else:
-        org_dir = overlay / "orgs" / org / "conventions"
-        dirs.append(("org", org_dir))
-        header.append(
-            f"# org: {org} ({org_dir})"
-            if org_dir.is_dir()
-            else f"# org: {org} (no orgs/{org}/conventions/ in the overlay)"
-        )
+    dirs, header = _layers(kit, overlay, org, repo is not None)
     if repo is not None and args.base is not None:
-        header.append(f"# changed paths: {len(changed)} since {args.base} in {repo}")
+        header.append(
+            f"# changed paths: {len(changed)} since {args.base} in {repo} "
+            "(commits, uncommitted and untracked)"
+        )
     else:
         header.append("# changed paths: none (no base given)")
+    if args.path:
+        header.append(f"# named paths: {', '.join(args.path)}")
     header.append("# fields: id, layer, file, matched by; most specific layer first")
 
     entries: list[Entry] = []
@@ -786,10 +888,10 @@ def main(
     for line in header:
         out(line)
     if repo is not None:
-        for guide in GUIDES:
-            if (repo / guide).exists():
-                out(f"-\trepo\t{repo / guide}\trepository guide")
-    for s in select(in_force, changed, args.artefact):
+        for path, reason in repo_guides(repo, changed, args.base):
+            out(f"-\trepo\t{path}\t{reason}")
+    paths = list(dict.fromkeys([*changed, *args.path]))
+    for s in select(in_force, paths, args.artefact):
         out(f"{s.entry.ident}\t{s.entry.layer}\t{s.entry.path}\t{s.reason}")
     for problem in errors:
         err(f"INVALID {problem}")
