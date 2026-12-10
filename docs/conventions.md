@@ -70,16 +70,16 @@ K-COMMIT    kit   /path/to/lloping-llama/conventions/commits.md              art
 ```
 
 (The fields are separated by tabs.) Changed paths are those of `git diff <base>...HEAD` plus
-uncommitted and untracked files, so path-based entries show up before the first commit. A
-repository guide the branch changes is marked "changed by this branch": the branch is judged by
-the guide's version at the base. It finds:
+uncommitted (deleted ones included) and untracked files, so path-based entries show up before
+the first commit; a path inside the checkout counts as its root. A repository guide the branch
+changes or deletes is marked: the branch is judged by the guide's version at the base; one it
+adds is marked as not binding for it. It finds:
 
 - the **overlay** from `--overlay`, else `LLOPING_LLAMA_OVERLAY`, else the overlay that an `@`
   import of your user memory file (`$CLAUDE_CONFIG_DIR/CLAUDE.md` or `~/.claude/CLAUDE.md`) lies
-  in (a folder with `profiles.yaml` and `me/`: the imported file's folder or one of the two above
-it). A
-  configured overlay that doesn't exist is an error; without any overlay it reads only the kit and
-  the repository and says so;
+  in (a folder with `profiles.yaml` and `me/`: the imported file's folder or one of the two
+  above it). A configured overlay that doesn't exist is an error; without any overlay it reads
+  only the kit and the repository and says so;
 - the **org** from `--org`, else the owner in the repository's `origin` URL (for nested GitLab
   groups, the top-level group); its folder `orgs/<org>/` matches in any case. An org that still
   has the old single `conventions.md` gets a header line saying it isn't read.
@@ -92,7 +92,7 @@ errors, including an artefact kind that no entry declares.
 
 - The [contract reviewer](reviewers.md#contract-reviewer) runs it on every review and reads only
   the listed files; each finding cites a convention ID or the repository guide.
-- It runs in every lane but the feather lane; see [Reviewers](reviewers.md#how-to-combine-them).
+- Which lanes run it: see [Reviewers](reviewers.md#how-to-combine-them).
 - Authors run it before they write code (`--path`), release notes, commit messages or PR bodies
   (see [Releases](releases.md)), so the reviewer confirms rather than corrects.
 - A new rule about the form of an artefact becomes a library entry (a PR to the layer that owns

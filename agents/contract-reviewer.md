@@ -34,11 +34,13 @@ layer, file, what matched), most specific layer first: the repository's
 own guides, then the org, person and kit entries of the conventions
 library (format: the kit's `conventions/README.md`). Read only those
 files, not the whole library. An entry that overrides another has
-already replaced it. A repository guide marked as changed by this
-branch binds the branch in its version at the base
-(`git -C <repo> show <base>:<path>`): a branch can't relax the rules it
-is reviewed by, and a loosened guide is itself a finding. If the command fails or reports `INVALID` entries,
-say so in one low finding and use the entries it listed.
+already replaced it. A repository guide the branch changes or deletes
+binds the branch in its version at the base
+(`git -C <repo> show <base>:<path>`); one it adds doesn't bind it. A
+branch can't relax the rules it is reviewed by, and a loosened or
+removed guide is itself a finding. If the command fails or reports
+`INVALID` entries, say so in one low finding and use the entries it
+listed.
 
 ## What to look for
 
