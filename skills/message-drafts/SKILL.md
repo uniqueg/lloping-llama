@@ -53,23 +53,37 @@ template and schema: `templates/overlay/me/people.md` of this plugin and the doc
    `thread_ts`.
 4. **Draft or send.**
     - Draft: `slack_send_message_draft` with `channel_id`, `message` and, if any, `thread_ts`. If
-      Slack answers `attached_draft_exists`, don't replace the user's draft: record the new text
-      in the ledger (step 5) as "draft blocked by an existing draft".
+      Slack answers `attached_draft_exists`, don't replace the user's draft: record it in the
+      ledger (step 5) with `"note": "draft blocked by an existing draft: <the new text>"`.
     - Auto (all rules above hold): append the auto-send note and call `slack_send_message`.
-5. **Record it.** Append one line per draft to `<overlay>/todos/drafts.md` (create the file with
-   a `# Slack drafts` heading if it's missing):
+5. **Record it** in the overlay's to-do store, if the overlay has one (a `todo-store` command;
+   the overlay's docs describe it); otherwise skip this step and name the draft in your next
+   report. Write one document per draft to the store's `drafts` collection, ID
+   `<YYYY-MM-DD>-<recipient>-<topic>` (lowercase, `-` for spaces), from a file in your scratchpad:
 
-    ```text
-    - [ ] <YYYY-MM-DD> <person or #channel>: <topic, one line> (<channel_link>)
+    ```json
+    {"at": "<YYYY-MM-DD>", "to": "<person or #channel>", "topic": "<one line>",
+     "where": "<Slack DM or channel ID>", "link": "<channel_link>", "status": "open",
+     "project": "<the session's project key, or \"\" for several>"}
     ```
 
-    Auto-sent messages get no ledger line; mention them in your next report.
-6. **Report.** Tell the user "N drafts waiting" (the open `- [ ]` lines of the ledger) with the
+    ```sh
+    todo-store put drafts <id> <file>
+    ```
+
+    Auto-sent messages get no ledger entry; mention them in your next report. The store's sync
+    brings the entry to the to-do board.
+6. **Report.** Tell the user "N drafts waiting" (the ledger's drafts with status `open`) with the
    links, not the texts. The to-do board shows the same count.
 
 ## Clearing the ledger
 
 When you next read the DM or channel (e.g. while watching Slack, or when the user says a draft is
-sent), tick the line (`- [x]`) once the user's message is there, or delete the line if the user
-discarded the draft. Slack's API can't list drafts, so the ledger is the only record of what's
-waiting.
+sent), mark the draft `sent` once the user's message is there, or `dropped` if the user discarded
+the draft:
+
+```sh
+echo '{"status": "sent"}' | todo-store put drafts <id> --merge
+```
+
+Slack's API can't list drafts, so the ledger is the only record of what's waiting.

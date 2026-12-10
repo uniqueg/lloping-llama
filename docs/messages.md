@@ -11,7 +11,7 @@ guard hook enforces that.
 agent writes a message for Bob
   -> skill message-drafts reads <overlay>/me/people.md
        Bob: send: draft (or channel, group, unknown) -> slack_send_message_draft
-                                                        + a line in <overlay>/todos/drafts.md
+                                                        + a ledger entry in the to-do store
        Bob: send: auto (single person)               -> slack_send_message, ending with the note
   -> hook slack_send_guard.py checks every slack_send_message / slack_schedule_message call
        and blocks it unless the people file allows it
@@ -89,14 +89,22 @@ of a comment, blocks auto-sending for the whole file.
 
 ## The drafts ledger
 
-Slack's API can't list your drafts, so the skill records each one in `<overlay>/todos/drafts.md`:
+Slack's API can't list your drafts, so the skill records each one in your overlay's to-do store,
+if the overlay has one: a document in the store's `drafts` collection, written with
+`todo-store put drafts <id> <file>`.
 
-```text
-- [ ] 2026-01-31 Alice: question about the release date (https://app.slack.com/client/T…/D…)
+```json
+{"at": "2026-01-31", "to": "Alice", "topic": "question about the release date",
+ "where": "Slack DM D…", "link": "https://app.slack.com/client/T…/D…", "status": "open",
+ "project": "my-project"}
 ```
 
-Open lines are the "N drafts waiting" count on the to-do board. Agents tick a line once your
-message shows up in the conversation and delete it if you discard the draft.
+Drafts with status `open` are the "N drafts waiting" count on the to-do board. Agents mark a
+draft `sent` once your message shows up in the conversation and `dropped` if you discard it.
+Without a to-do store there is no ledger: agents name each draft in their next report instead.
+The ledger lives in the store rather than in a file of the overlay repository, because every
+session writes it, while an overlay may reserve its repository for the session that maintains
+the agent setup.
 
 ## The Slack send guard hook
 

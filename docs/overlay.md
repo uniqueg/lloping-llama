@@ -96,7 +96,7 @@ with your name from `owner`):
 ```
 
 The `message-drafts` skill and the Slack send guard hook read this file; see
-[Messages](messages.md) for the full schema, the drafts ledger (`todos/drafts.md`) and how to
+[Messages](messages.md) for the full schema, the drafts ledger (in the to-do store) and how to
 point the hook at your overlay.
 
 ## Rules for the overlay
