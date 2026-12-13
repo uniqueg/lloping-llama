@@ -1,0 +1,118 @@
+"""The kit's skills: well-formed, listed in the docs, and generic.
+
+Every folder in ``skills/`` with a ``SKILL.md`` is a skill. Each one must have front matter
+whose ``name`` is the folder's name and a ``description``, be listed wherever the kit lists its
+skills (so a new skill can't be forgotten in the docs), and name no personal paths: the kit is
+public and generic, and what is yours (boards, project folders, hosts) belongs in the overlay,
+which a skill refers to as "the overlay's ...".
+"""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+SKILLS = sorted(p.parent for p in (ROOT / "skills").glob("*/SKILL.md"))
+
+#: Files that list every skill by name.
+LISTINGS = ["skills/README.md", "docs/reference.md", "README.md"]
+
+#: Personal paths a generic skill must not name: home folders other than tool configs
+#: (``~/.claude``, ``~/.config``), absolute home paths and claude.ai artifact links.
+_PERSONAL = re.compile(
+    r"~/(?!\.claude\b|\.config\b)[A-Za-z]|/home/[a-z]|/Users/[A-Za-z]|claude\.ai/artifact/"
+)
+
+
+def front_matter(path: Path) -> dict[str, str]:
+    """Read a SKILL.md's front matter.
+
+    Args:
+        path: The SKILL.md file.
+
+    Returns:
+        The parsed front matter, or an empty mapping if there is none.
+    """
+    text = path.read_text(encoding="utf-8")
+    end = text.find("\n---\n", 4)
+    if not text.startswith("---\n") or end < 0:
+        return {}
+    # Top-level "key: value" lines, as Claude Code reads them (descriptions may hold colons
+    # that strict YAML rejects)
+    return {
+        m["key"]: m["value"].strip()
+        for m in re.finditer(r"^(?P<key>[a-z][\w-]*):(?P<value>.*)$", text[4:end], re.MULTILINE)
+    }
+
+
+def personal_paths(text: str) -> list[str]:
+    """List the personal paths in a text.
+
+    Args:
+        text: The text.
+
+    Returns:
+        The lines that name one, stripped.
+    """
+    return [line.strip() for line in text.splitlines() if _PERSONAL.search(line)]
+
+
+def test_there_are_skills() -> None:
+    """The glob finds the kit's skills."""
+    assert len(SKILLS) >= 2
+
+
+@pytest.mark.parametrize("skill", SKILLS, ids=lambda p: p.name)
+def test_front_matter(skill: Path) -> None:
+    """The front matter names the folder and describes when to use the skill."""
+    data = front_matter(skill / "SKILL.md")
+    assert data.get("name") == skill.name
+    description = data.get("description")
+    assert isinstance(description, str)
+    assert description.strip()
+
+
+@pytest.mark.parametrize("listing", LISTINGS)
+@pytest.mark.parametrize("skill", SKILLS, ids=lambda p: p.name)
+def test_listed(skill: Path, listing: str) -> None:
+    """Every skill is named in every file that lists the skills."""
+    text = (ROOT / listing).read_text(encoding="utf-8")
+    assert re.search(rf"(?<![\w-]){re.escape(skill.name)}(?![\w-])", text), (
+        f"{skill.name} is missing from {listing}"
+    )
+
+
+@pytest.mark.parametrize("skill", SKILLS, ids=lambda p: p.name)
+def test_no_personal_paths(skill: Path) -> None:
+    """A skill's files name no personal paths."""
+    found = [
+        f"{path.relative_to(ROOT)}: {line}"
+        for path in sorted(skill.rglob("*.md"))
+        for line in personal_paths(path.read_text(encoding="utf-8"))
+    ]
+    assert found == []
+
+
+@pytest.mark.parametrize(
+    ("text", "hits"),
+    [
+        ("see ~/Work/shared/todo-store", 1),
+        ("/home/alex/x and /Users/alex/y", 1),
+        ("https://claude.ai/artifact/abc", 1),
+        ("~/.claude/CLAUDE.md and ~/.config/claude-notify/config", 0),
+        ("the overlay's to-do board", 0),
+    ],
+)
+def test_personal_path_pattern(text: str, hits: int) -> None:
+    """The pattern flags home and artifact paths, but not tool configs."""
+    assert len(personal_paths(text)) == hits
+
+
+def test_front_matter_without_header(tmp_path: Path) -> None:
+    """A file without front matter has none."""
+    path = tmp_path / "SKILL.md"
+    path.write_text("# No front matter\n", encoding="utf-8")
+    assert front_matter(path) == {}
