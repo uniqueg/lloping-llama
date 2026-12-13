@@ -29,8 +29,8 @@ _PERSONAL = re.compile(
     r"|/tmp/claude-\d|claude\.ai/(?:public/)?artifacts?/"
 )
 #: A kit command named in a skill as ``bin/<name>``.
-_BIN = re.compile(r"\bbin/(?P<name>[a-z][\w-]*)")
-#: Folders and suffixes that hold no text to scan.
+_BIN = re.compile(r"(?<![\w/.~-])bin/(?P<name>[a-z][\w-]*)")
+#: Folders that hold no text to scan.
 _SKIP = ("__pycache__",)
 
 
@@ -77,6 +77,7 @@ def test_front_matter(skill: Path) -> None:
     """The front matter names the folder and describes when to use the skill."""
     data = front_matter(skill / "SKILL.md")
     assert data.get("name") == skill.name
+    # A bare block marker (">" or "|") or empty quotes is no description
     assert data.get("description", "").strip(" >|\"'")
 
 
@@ -97,7 +98,7 @@ def test_no_personal_paths(skill: Path) -> None:
         f"{path.relative_to(ROOT)}: {line}"
         for path in sorted(skill.rglob("*"))
         if path.is_file() and not any(part in _SKIP for part in path.parts)
-        for line in personal_paths(path.read_text(encoding="utf-8"))
+        for line in personal_paths(path.read_text(encoding="utf-8", errors="replace"))
     ]
     assert found == []
 
@@ -134,6 +135,18 @@ def test_named_commands_exist(skill: Path) -> None:
 def test_personal_path_pattern(text: str, hits: int) -> None:
     """The pattern flags home and artifact paths, but not tool configs."""
     assert len(personal_paths(text)) == hits
+
+
+@pytest.mark.parametrize(
+    ("text", "names"),
+    [
+        ("run `bin/claude-notify` or bin/agent-ledger", ["claude-notify", "agent-ledger"]),
+        ("#!/usr/bin/env bash, ~/.local/bin/x, node_modules/.bin/y", []),
+    ],
+)
+def test_bin_pattern(text: str, names: list[str]) -> None:
+    """Only kit-relative ``bin/<name>`` mentions count as kit commands."""
+    assert [m["name"] for m in _BIN.finditer(text)] == names
 
 
 def test_front_matter_without_header(tmp_path: Path) -> None:

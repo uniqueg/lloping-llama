@@ -135,6 +135,14 @@ An overlay may keep its to-do list in a local store with a `todo-store` command 
 
 Without such a command, the `message-drafts` skill keeps no ledger.
 
+### What the wind-down skill reads
+
+The `wind-down` skill reads the project's `state.md` and `decisions.md` (it updates them by PR),
+`me/preferences.md` (your table format), the to-do board and its sync (named in your overlay's
+rules or docs), and, where your overlay names them, your learnings list and a notify command.
+Without a learnings list or a to-do board it puts those items into its report; without a notify
+command it uses the kit's `claude-notify`.
+
 ## Rules for the overlay
 
 - **No secrets.** No tokens, passwords, kubeconfigs or `.env` files; runbooks ask for credentials at

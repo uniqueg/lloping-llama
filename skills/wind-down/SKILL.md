@@ -42,18 +42,22 @@ share the clone root and the agent ledger: never stop their agents or touch thei
 
 ## 2. Push all work
 
-For each clone in scope:
+For each clone in scope, once no agent works in it any more (a finishing agent's clone only
+after it has reported its push, or has been stopped):
 
-1. `git -C <clone> status` and `git -C <clone> log --oneline @{upstream}..HEAD` (the whole
-   branch if it has no upstream).
+1. `git -C <clone> status` and `git -C <clone> diff --name-only @{upstream}..HEAD` with
+   `git -C <clone> log --oneline @{upstream}..HEAD` (against the base branch if it has no
+   upstream).
 2. **Leave a clone alone and report it** if a git operation is in progress (rebase, merge,
-   cherry-pick, bisect), a `.git/*.lock` file exists, or it holds secret-like files (`.env`,
-   keys, tokens) among the changes: committing would publish a broken or secret state.
+   cherry-pick, bisect), a `.git/*.lock` file exists, or secret-like files (`.env`, keys,
+   tokens) are among its uncommitted changes or unpushed commits: pushing would publish a broken
+   or secret state.
 3. **Uncommitted changes** of unfinished work: commit them on the clone's feature branch as one
    commit whose subject starts with `wip:`, staging files by name. On a default or protected
    branch, create a feature branch first.
-4. **A branch whose PR is ready** (or has auto-merge on): before pushing a `wip:` commit, turn
-   the PR back into a draft and turn auto-merge off, and say why in its body.
+4. **A branch whose PR is ready** (or has auto-merge on): before pushing commits that had no
+   review round (a `wip:` commit or an agent's unreviewed fixes), turn the PR back into a draft
+   and turn auto-merge off, and say why in its body.
 5. **Push** each branch with unpushed commits (`git -C <clone> push -u origin HEAD`).
 6. **Draft PRs:** a branch of unfinished work without a PR gets a draft PR, closing its issue as
    the rules require (create the issue if it is missing, as far as the profile allows; otherwise
@@ -119,5 +123,6 @@ One short reply:
 ## 8. Notify
 
 Send one push notification that the session is wound down, as a standalone command, with the
-overlay's notify command, or the kit's `bin/claude-notify "<message>"` if the overlay names
-none: one line, without content (no repository names of client work, no code).
+overlay's notify command, or the kit's `claude-notify "<message>"` (its `bin/claude-notify`, on
+the `PATH` with the plugin) if the overlay names none: one line, without content (no repository
+names of client work, no code).
