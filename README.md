@@ -60,6 +60,8 @@ lib/              pinned_docs.py: the module behind bin/pinned-docs
 sweeper/          Python package of agent-sweep and agent-ledger, with its tests
 policy/           repo-policy: checks repositories against an org's repository policy (read-only)
 rules/            global.md: generic global rules to import
+conventions/      the kit's conventions library (formats and naming schemes), read by
+                  conventions-for and the contract reviewer
 templates/        overlay/: the structure of your private overlay, with fill-in instructions;
                   systemd/: the sweeper's user units; settings.example.json: base permissions
 docs/             the documentation (MkDocs Material)
@@ -68,8 +70,8 @@ docs/             the documentation (MkDocs Material)
 ## Use
 
 - **Before you mark a PR ready** (and before every push after that), ask Claude to run the reviewers
-  on your branch, e.g. "review this branch against origin/main: the adversarial reviewer, and in
-  parallel the quality reviewer followed by the contract reviewer". They read the diff, verify each
+  on your branch, e.g. "review this branch against origin/main: the adversarial, quality and contract reviewers
+  in parallel". The contract reviewer checks the conventions library (`conventions/`). They read the diff, verify each
   finding and report; they never edit, commit or push.
 - **Align a repository** with your org's policy: `/lloping-llama:align-repo example-org/example-repo`
   (the policy lives in your overlay, see below).

@@ -7,9 +7,11 @@ Claude Code doesn't load it by itself, so you import it from your user memory fi
 
 `rules/global.md` holds rules that apply to every project: profiles (who may do what where), hard
 limits (sensitive data, secrets, protected branches, posting in your name), how agents report, how
-they work with you, conventions for Python, TypeScript, GitHub Actions and GitLab, delegation to
-subagents and requests to other sessions, issues and PRs, release notes, releases, the coding
-workflow and learnings. One rule per line, so a diff shows exactly which rule changed.
+they work with you, GitLab, delegation to subagents and requests to other sessions, issues and
+PRs, releases, the coding workflow and learnings. Formats and naming schemes (Python and
+TypeScript style, GitHub Actions names, release notes, commit messages, PR bodies) are not rules
+but [conventions](conventions.md): one line of the rules points to the library. One rule per
+line, so a diff shows exactly which rule changed.
 
 Every session loads the file, so it has a budget: at most 27,000 characters, checked in CI by
 `tests/test_rules_budget.py`. Procedures that only one workflow needs live in the skill, agent or
@@ -20,11 +22,13 @@ rules in short form; only the steps move:
 ```text
 Procedure                                   Where it lives
 ------------------------------------------  -------------------------------------------------------
-GitHub Actions names and the gate job       agents/contract-reviewer.md, "GitHub Actions conventions"
+Formats and naming schemes (GitHub Actions  the conventions library (conventions/, see Conventions):
+names and gate job, release notes, commits,   K-GHA, K-RELNOTES, K-COMMIT, K-PRBODY, K-PY, K-TS, ...
+PR bodies, Python and TypeScript style)
 Body files, thread replies, resolving,      skills/implement-issue/SKILL.md, "GitHub and GitLab
 CI iterations, Sourcery, glab commands      recipes"
 Missing test levels or docs                 skills/software-engineer/SKILL.md, step 2
-Release notes format, release steps         Releases (docs/releases.md)
+Release steps                               Releases (docs/releases.md)
 GitHub API pitfalls                         Gotchas (docs/gotchas.md), "gh and GitHub"
 Agent counts, requests to other sessions,   the sections below
 board sweeps

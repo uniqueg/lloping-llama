@@ -84,13 +84,13 @@ Before you mark the PR ready, ask Claude (work-in-progress pushes to a draft PR 
 review):
 
 ```text
-Review this branch against origin/main: run the adversarial-reviewer, and in parallel the
-quality-reviewer followed by the contract-reviewer. Then fix confirmed high and medium findings.
+Review this branch against origin/main: run the adversarial-reviewer, the quality-reviewer and
+the contract-reviewer in parallel. Then fix confirmed high and medium findings.
 ```
 
 The reviewers only read, apart from scratch clones of docs repositories: they never edit,
 commit or push. See [Reviewers](reviewers.md) for what
-each one checks and why they run in this order.
+each one checks and how they run together.
 
 ## Set up your overlay
 

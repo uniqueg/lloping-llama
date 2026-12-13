@@ -50,6 +50,8 @@ lib/                      Python modules behind bin/ executables (standard libra
 sweeper/                  Python package behind bin/agent-sweep and bin/agent-ledger, with tests
 policy/                   the repo-policy engine (Python package), its JSON Schema, sample spec and tests
 rules/                    global rules users import (not loaded by the plugin)
+conventions/              the conventions library's kit layer: one entry per topic, read by
+                          bin/conventions-for (README.md has the format)
 templates/                files users copy (not loaded by the plugin)
 tests/                    smoke tests, the shell lint script, and the tests of the Python hooks
                           and skill scripts (not loaded)

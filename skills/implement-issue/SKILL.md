@@ -27,8 +27,9 @@ repository's profile add to them.
 4. **Implement** following the `software-engineer` skill: test first, the smallest change, the
    docs the change affects, and the project's **existing** tests, linters, type checks and build
    green.
-5. **Commit** in small logical steps, with Conventional Commit subjects of at most 50 characters;
-   reference the issue (`Refs #<n>`) in the body.
+5. **Commit** in small logical steps, with Conventional Commit subjects of at most 50 characters
+   (convention `K-COMMIT`; `conventions-for <repo> --artefact commit` lists it and your org's
+   and the repository's own); reference the issue (`Refs #<n>`) in the body.
 6. **Push early, as a draft:** push work in progress with a standalone command, not chained with
    `&&`: `git push -u origin HEAD`. Pushes before the PR is marked ready need no review. Where the
    repository's profile gives you no push rights, fork first (`gh repo fork --remote`) and push to
@@ -37,7 +38,8 @@ repository's profile add to them.
    `gh pr create --draft --repo <owner>/<repo> --base <base-branch> --title "<title>" --body-file <file>`.
    `<title>` is a Conventional Commit subject of at most 50 characters. The body (in a file under
    `$TMPDIR` or the session scratchpad): `Closes #<n>`, summary, verification (commands and
-   results), declined review findings, open questions.
+   results), declined review findings, open questions, as the conventions that
+   `conventions-for <repo> --artefact pull-request` lists say (`K-PRBODY` and others).
 7. **Review before ready:** once the work is finished, run the reviewer agents on
    `git diff <base>...HEAD` as the coding workflow's review step says (its lanes decide which), fix
    what it says to fix, rerun the checks and push. Every push of code changes after that is

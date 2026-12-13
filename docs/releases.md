@@ -1,6 +1,6 @@
 # Releases
 
-The release procedures of the global rules (`rules/global.md`, "Release notes" and "Releases"). The
+The release procedures of the global rules (`rules/global.md`, "Releases"). The
 rules keep the principles (when to release, what goes into a release, how dependent repositories
 stay compatible) and point here for the steps. Read this page before you propose a version, hand
 over tag commands, run a release dry run or push a test tag, or suggest any manual step in a
@@ -8,17 +8,11 @@ running or failed release, and after a release is published.
 
 ## Release notes
 
-Draft GitHub release notes in exactly this format (the same for every repository; never change it
-without asking the user):
-
-1. An intro paragraph saying what the release brings, with a link to the migration guide if there
-   is one.
-2. Grouped sections, empty ones left out, in this order: `## Breaking changes`, `## Features`,
-   `## Security`, `## Fixes`, `## Documentation`, `## Maintenance`. Each bullet ends with its issue
-   and PR numbers.
-3. `## Commits`: GitHub's generated notes, copied verbatim (including "New Contributors"), without
-   their `## What's Changed` header, because they credit the authors.
-4. Last line: GitHub's generated `**Full Changelog**: …` line; don't add one of your own.
+The format of GitHub release notes is the convention `K-RELNOTES`, in the kit's conventions
+library ([`conventions/release-notes.md`](https://github.com/uniqueg/lloping-llama/blob/main/conventions/release-notes.md);
+see [Conventions](conventions.md)). Before you draft notes, run
+`conventions-for <repo> --artefact release-notes`, which also lists your org's and the
+repository's own entries; the contract reviewer checks the notes against them.
 
 ## Before you propose a version
 
@@ -36,11 +30,11 @@ Citation metadata needs two PRs per release:
 
 - Before the tag, a release-prep PR sets the version and date in `CITATION.cff` (feather lane).
 - After the release is published, a follow-up PR adds or updates the README's DOI badge and
-  Citation section. Use the concept DOI, which always resolves to the latest version, so later
-  releases need no update.
+  Citation section.
 
-Until a repository's first release with `CITATION.cff` has a DOI, its Citation section points to
-`CITATION.cff` only, without DOI or badge.
+Their format (concept DOI, what the Citation section says before the first DOI) is the convention
+`K-CITATION`
+([`conventions/citation.md`](https://github.com/uniqueg/lloping-llama/blob/main/conventions/citation.md)).
 
 ## Before you hand over tag commands
 
