@@ -9,8 +9,8 @@ of docs repositories (below): they never edit, commit, push or post.
 ```text
 Agent                 Model    Asks                                     Input
 --------------------  -------  ---------------------------------------  ---------------------------
-adversarial-reviewer  inherit  How does this change break or get        repository path, base ref
-                               abused?
+adversarial-reviewer  inherit  How does this change break or get        repository path, base ref,
+                               abused?                                  PR number or draft PR body
 quality-reviewer      sonnet   Is this change easy to maintain, tested  repository path, base ref
                                and documented?
 contract-reviewer     inherit  Does this change keep the promises the   repository path, base ref,
@@ -25,7 +25,9 @@ report at most 10 findings with a severity (high, medium, low).
 
 Tries to break the change: wrong results, failure modes, concurrency, security, resource
 exhaustion, secrets in build artefacts, behaviour that disagrees with specs or docs, breaking
-changes, tests that can't fail. Each finding comes with a concrete failure scenario and how it was
+changes, tests that can't fail. A deliberate choice with a clear, serious security cost is always
+high unless the PR body cites the user's decision on it (decision id or link), together with a
+mitigating alternative. Each finding comes with a concrete failure scenario and how it was
 verified (code path, test run, script). Ignores style.
 
 ### quality-reviewer
