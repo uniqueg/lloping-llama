@@ -112,7 +112,8 @@ whose endpoint may go on after the substitution, so it asks where a gated route 
 (`pulls/...`, `git/refs/...`) and passes elsewhere (`issues/$(cat n)/comments`). The same holds
 for a substitution in a field value (`-f sha=$(git rev-parse HEAD) -X PUT` on `pulls/5/merge`
 asks), and for a quoted value that ends in `$` (`-f x='5$'`), which the gate can't tell from one.
-So review replies (`gh api repos/$R/pulls/$N/comments/$ID/replies -F body=@reply.md`), comments and
+So replies typed by hand (`gh api repos/$R/pulls/$N/comments/$ID/replies -F body=@reply.md`;
+agents use `pr-reply` for review threads, which the gate doesn't see), comments and
 issue edits through variables pass. Values of fields (`-f`, `-F`), headers, `--jq`, `--template` and `--input` don't
 count (for `glab`, see [GitLab](#gitlab)), except the fields and bodies that name a branch in the
 branch writes listed under [API writes](#api-writes) (`ref`, `branch`, `base`, `new_name`); there,
