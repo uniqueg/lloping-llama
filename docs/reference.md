@@ -90,6 +90,15 @@ conventions-for     python3    conventions-for [<repo> [<base>]] [--path <path>]
                                and org layers and the repository's own guides, most
                                specific first (exit 1 if an entry is invalid); see
                                Conventions; module in lib/conventions_for.py
+pr-reply            python3    pr-reply --repo <owner>/<repo> --pr <n> --list: open review
+                    >= 3.10,   threads (first comment ID, author, bot or user, path:line);
+                    gh         pr-reply ... --comment <id> --body-file <file> [--no-resolve]:
+                               replies to that comment's thread and resolves it if a bot
+                               started it; only on PRs of the current gh user; reads the file
+                               itself (regular UTF-8 file of at most 64 KiB, no symlinks or
+                               secret-like paths) and sends it on stdin, so no gh call
+                               uploads a file; permissions: see below the table; module in
+                               lib/pr_reply.py
 claude-notify       bash, jq,  claude-notify "<message>": push notification via ntfy; the URL
                     curl       (and an optional token) come from ~/.config/claude-notify/config
                                (NTFY_URL=..., NTFY_TOKEN=...; override: CLAUDE_NOTIFY_CONFIG),
@@ -107,6 +116,33 @@ dependencies (PyYAML, jsonschema): install it with `pip install ./policy`. See
 Files in `bin/` are on the Bash tool's PATH while the plugin is enabled. Plugins can't set the
 status line; see [Getting started](getting-started.md#add-the-status-line). The activity time uses
 GNU `find -printf` and is left out where that is missing (e.g. macOS).
+
+`pr-reply` writes to GitHub, so `templates/settings.example.json`, which allows only reads, leaves
+it out. To let agents reply without a prompt, add `"Bash(pr-reply *)"` to `permissions.allow` in
+your own settings. It runs `gh` with `gh`'s login: if your Bash tool runs in a sandbox that hides
+`gh`'s config folder and lists `gh *` in `sandbox.excludedCommands`, list `pr-reply *` there too.
+The settings example's `gh api` deny rules on file uploads (`*=@<path>`, `--input`) match only the
+commands Claude types, not the `gh` calls `pr-reply` makes, and `pr-reply` accepts more paths than
+they do (any path except the ones below), so its own checks are what protects your files:
+
+- It refuses symlinks, hard-linked files, anything but regular files, files over 64 KiB, text that
+  isn't UTF-8 or holds NUL bytes, and empty bodies.
+- It refuses hidden names and hidden folders anywhere in the path (`.env`, `.netrc`, `.ssh/`,
+  `.config/`, `.claude/`, `.docker/`, ...), except `.git/` and `.github/`; names matching `*.pem`,
+  `*.key`, `id_*`, `*.p12`, `*.pfx`, `*credential*`, `*kubeconfig*`, `*.tfstate*`, `secret*` or
+  `*token*`; Git's `config`, `config.worktree` and `FETCH_HEAD` inside `.git/`; and `/proc`,
+  `/sys` and `/dev`. It checks the path as given, with symlinks resolved, and the file it
+  actually opened (from `/proc/self/fd` on Linux, `F_GETPATH` on macOS); where the system can't
+  tell which file was opened, it refuses.
+- More folders: set `PR_REPLY_DENY_DIRS` (colon-separated absolute paths; `~` and `~/` expand to
+  both `$HOME` and your account's home folder; symlinks are resolved), e.g. in the `env` block of
+  your settings: `"PR_REPLY_DENY_DIRS": "~/private"`. A relative or `~user` entry is a usage
+  error (exit status 2).
+- `--list` prints a header line (`COMMENT AUTHOR KIND PATH`, tab-separated), then one line per open
+  thread; without open threads, one line `no open review threads on <owner>/<repo>#<n>`.
+- It replies to any thread of your own PR, but resolves only bot threads. Replying to a person's
+  thread posts in your name: the global rules allow agents that only where the repository's profile
+  or you allow posting. The [profile gate](profile-gate.md) doesn't see `pr-reply`'s `gh` calls.
 
 ## Output styles
 
