@@ -166,7 +166,7 @@ generic rules. It denies:
   `$(` or a backtick, or `=@` file paths in home folders, `/etc`, `/root`, `/proc`, `~`,
   `$HOME`, relative paths starting with `.`, or `.env` files; `gh` body files (`--body-file`,
   `-F`) from the same folders. These lines leave `=@/tmp/…`, `=@$TMPDIR/…` and plain relative
-  paths open; the profile gate (0.14.0 and later) lets `gh api` body files come only from
+  paths open; the profile gate (0.15.0 and later) lets `gh api` body files come only from
   Claude Code's temporary folder `/tmp/claude-<uid>` and `PROFILE_GATE_FILE_ROOTS`, and covers
   most of the `gh api` lines (see [Hard denies](profile-gate.md#hard-denies));
 - force-pushes (`--force` and its abbreviations, `-f` alone or in common bundles such as

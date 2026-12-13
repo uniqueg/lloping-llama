@@ -278,7 +278,7 @@ the folder literally. A body file the shell may expand to several words (`@/tmp/
 and so does a relative path when the hook gets no working directory.
 
 These deny lines of the [base settings](rules.md#base-settings) (and of an overlay built on them)
-are covered by the gate from 0.14.0 on and can go once it is installed: `gh api` with `merge`,
+are covered by the gate from 0.15.0 on and can go once it is installed: `gh api` with `merge`,
 `Merge`, `delete`, `Delete`, `DELETE`, `protection`, `Protection`, `ruleset`, `Ruleset`, `collaborators`, `secrets`,
 `hooks`, `environments`, `--input`, `query=@`, and the `=@` body-file paths. Set
 `PROFILE_GATE_FILE_ROOTS` first if agents send body files from their clones. These stay, because
@@ -286,7 +286,7 @@ the gate doesn't cover them: `force`, `visibility`, `archived`, `/keys` and `_ke
 `user/` and deploy keys, `$(` and backticks in `gh api`, `gh` body files of other commands
 (`--body-file`, `gh issue ... -F`), and all non-`gh api` lines.
 
-Changed in 0.14.0: before, these calls passed the gate (the overlay's permission rules denied
+Changed in 0.15.0: before, these calls passed the gate (the overlay's permission rules denied
 some of them by substring, e.g. `gh api *merge*`, `gh api *--input*`, `gh api *=@~*`); merges
 through `gh api` asked like `gh pr merge`, a `DELETE` of a feature branch or a file passed, and
 GraphQL mutations other than the merging and ref-changing ones passed. A body file passed
