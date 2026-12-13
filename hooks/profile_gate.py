@@ -358,11 +358,12 @@ MAX_QUERY_BYTES = 1_000_000
 # gh picks the default repository from these remotes, in this order
 GH_REMOTE_ORDER = ("upstream", "github", "origin")
 # Body files that gh api may read (-F key=@file, --input file) must be in one
-# of these folders: $TMPDIR, Claude Code's temporary folder (sandbox $TMPDIR
-# and scratchpads) and the folders this variable names (colon-separated,
+# of these folders: Claude Code's temporary folder (the sandbox's $TMPDIR and
+# the scratchpads) and the folders this variable names (colon-separated,
 # absolute or ~/)
 FILE_ROOTS_ENV = "PROFILE_GATE_FILE_ROOTS"
-CLAUDE_TMP = Path("/tmp") / f"claude-{getattr(os, 'getuid', lambda: 0)()}"  # noqa: S108 (a fixed path Claude Code uses)
+_UID = os.getuid() if hasattr(os, "getuid") else 0
+CLAUDE_TMP = Path("/tmp") / f"claude-{_UID}"  # noqa: S108 (the fixed folder Claude Code uses)
 # Paths that name the standard input, which the hook can't read
 STDIN_PATHS = frozenset({"-", "/dev/stdin", "/dev/fd/0", "/proc/self/fd/0"})
 # Hidden folders that body files may be in (repository content)
@@ -2172,8 +2173,10 @@ class GitPush(BranchUpdate):
 class ApiBranchWrite(BranchUpdate):
     """A ``gh api`` call that writes a branch.
 
-    A ``git/refs`` or ``contents`` write, a branch merge (``merges``), a
-    fork sync (``merge-upstream``) or a rename (``branches/<b>/rename``).
+    A ``git/refs`` or ``contents`` write or a rename (``branches/<b>/rename``).
+    Branch merges (``merges``) and fork syncs (``merge-upstream``) are denied
+    in ``gh_api`` before; their routes stay here for calls whose method the
+    gate can't expand, which ask.
 
     Attributes:
         default: Whether the call writes the repository's default branch,
@@ -2929,13 +2932,15 @@ def gh_api(args: Sequence[str], ctx: Context) -> list[Action]:
         ctx: The command's context.
 
     Returns:
-        The gated actions: ref changes and merges.
+        A ``Denied`` action for a hard-denied call (a merge, a delete, a
+        settings, secret, access, key or webhook write, a GraphQL mutation
+        outside the allow-list, a body file outside the allowed folders);
+        else the gated actions: ref changes, contents writes and renames.
 
     Raises:
         GateError: If a gated call's repository can't be determined, a word
             that decides what the call does isn't expanded, or the call is a
-            GraphQL mutation that merges or changes refs or whose query can't
-            be read.
+            GraphQL mutation that changes refs or whose query can't be read.
     """
     options, positionals = split_cobra(args, GH_API_VALUE_OPTIONS)
     if not positionals:
@@ -2944,10 +2949,13 @@ def gh_api(args: Sequence[str], ctx: Context) -> list[Action]:
     denied = body_file_denials(options, ctx)
     if denied:
         return denied
-    known = None if cut_at_substitution(args) else api_methods(options, GH_API_BODY_OPTIONS)
-    if known == frozenset({"DELETE"}):
+    given = api_methods(options, GH_API_BODY_OPTIONS)
+    # A DELETE given literally is denied, even where a substitution may add
+    # another -X later (agents don't write that)
+    if given == frozenset({"DELETE"}):
         what = f"gh api DELETE {positionals[0]}"
         return [Denied("push", (), what, reason=never(what, "a resource (DELETE)"))]
+    known = None if cut_at_substitution(args) else given
     if known == frozenset({"GET"}):
         # A read: no gated route takes GET
         return []
@@ -3013,10 +3021,12 @@ def file_roots() -> list[Path]:
     """List the folders that ``gh api`` body files may be in.
 
     Returns:
-        ``$TMPDIR``, ``CLAUDE_TMP`` and the absolute or ``~/`` folders of
-        ``FILE_ROOTS_ENV``, with symlinks resolved.
+        ``CLAUDE_TMP`` and the absolute or ``~/`` folders of
+        ``FILE_ROOTS_ENV``, with symlinks resolved. The hook's own
+        ``$TMPDIR`` doesn't count: outside the sandbox it is often unset or
+        ``/tmp``, which holds other users' and tools' files.
     """
-    names = [os.environ.get("TMPDIR", ""), str(CLAUDE_TMP)]
+    names = [str(CLAUDE_TMP)]
     names += os.environ.get(FILE_ROOTS_ENV, "").split(":")
     roots: list[Path] = []
     for name in filter(None, names):
@@ -3032,13 +3042,12 @@ def body_file_denials(options: Mapping[str, list[str]], ctx: Context) -> list[Ac
 
     gh reads ``-F key=@file`` and ``--input file`` and sends their content,
     so a file elsewhere (``~/.ssh``, ``/etc``, a dotfile) may leak a secret.
+    A file name the gate can't expand (``$D/$i.md`` in a loop) passes in an
+    allowed folder named literally; a folder it can't expand is denied.
 
     Args:
         options: The call's options.
         ctx: The command's context.
-
-    A file name the gate can't expand (``$D/$i.md`` in a loop) passes in an
-    allowed folder named literally; a folder it can't expand is denied.
 
     Returns:
         A ``Denied`` action for the first file outside the allowed folders,
@@ -3065,7 +3074,8 @@ def body_file_denials(options: Mapping[str, list[str]], ctx: Context) -> list[Ac
                 what = f"gh api with the file {path}"
                 reason = (
                     f"{what}: the gate can't tell which folder the file is in; name the folder "
-                    f"literally (e.g. -F body=@$TMPDIR/{{name}}), so that it can check it"
+                    f"literally (an absolute path such as -F body=@{CLAUDE_TMP}/<name>), so "
+                    "that it can check it"
                 )
                 return [Denied("push", (), what, reason=reason)]
             # Each unexpanded part counts as one file name: check the folder
@@ -3089,8 +3099,8 @@ def body_file_denials(options: Mapping[str, list[str]], ctx: Context) -> list[Ac
                         (),
                         what,
                         reason=(
-                            f"{what}: gh api sends only files in $TMPDIR, Claude Code's "
-                            f"temporary folder or {FILE_ROOTS_ENV}, never hidden files or "
+                            f"{what}: gh api sends only files in Claude Code's temporary "
+                            f"folder ({CLAUDE_TMP}) or {FILE_ROOTS_ENV}, never hidden files or "
                             "files elsewhere (secrets in ~, /etc, dotfiles)"
                         ),
                     )
@@ -3680,18 +3690,22 @@ def graphql_actions(fields: Sequence[str], ctx: Context) -> list[Action]:
                 (),
                 what,
                 reason=(
-                    f"{what}: agents never run it through gh api (allowed: review-thread "
-                    "replies and resolves, comments, reactions, issue and PR edits, issue "
-                    "links, labels, assignees and project item fields; merge with gh pr merge)"
+                    f"{what}: agents never run it through gh api (allowed: review threads, "
+                    "reviews, comments, reactions, issue and PR edits, labels, assignees, "
+                    "issue links and project items; merge with gh pr merge)"
                 ),
             )
         ]
     if doubts:
         raise GateError(doubts[0])
-    # A change of a PR's base changes the files a later merge lands
-    if any(
-        re.search(r"\bupdatePullRequest\b", t) and re.search(r"\bbaseRefName\b", t)
-        for t in map(with_json_decoded, graphql_queries(fields, ctx))
+    # A change of a PR's base changes the files a later merge lands. The base
+    # may come in the query, in a variable's field (-f i[baseRefName]=main) or
+    # in a whole input variable the gate doesn't read (input: $i)
+    texts = list(map(with_json_decoded, graphql_queries(fields, ctx)))
+    others = [f for f in fields if not f.startswith("query=")]
+    if any(re.search(r"\bupdatePullRequest\b", t) for t in texts) and (
+        any(re.search(r"\bbaseRefName\b", t) for t in [*texts, *others])
+        or any(re.search(r"\bupdatePullRequest\s*\(\s*input\s*:\s*\\?\$", t) for t in texts)
     ):
         raise GateError("the GraphQL mutation updatePullRequest changes a PR's base by node ID")
     if asks:

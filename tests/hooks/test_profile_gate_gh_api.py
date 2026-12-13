@@ -194,8 +194,8 @@ def test_unexpanded_words_ask(tmp_path: Path, profiles_list: Path, command: str)
 def test_unexpanded_text_values_pass(tmp_path: Path, profiles_list: Path) -> None:
     """Field values, headers and filters from variables can't change the target.
 
-    Body files from variables (``-F body=@"$F"``, ``--input "$IN"``) ask since #123:
-    the gate can't tell which file gh sends.
+    Body files from variables (``-F body=@"$F"``, ``--input "$IN"``) are denied since
+    #123 (test_profile_gate_api_denies.py): the gate can't tell which folder they are in.
     """
     command = (
         'gh api -X POST repos/upstream-org/tool/issues -f title="$TITLE" -F body="$B" '

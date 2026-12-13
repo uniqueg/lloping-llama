@@ -113,6 +113,17 @@ def roots(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         "-X POST repos/you/r/actions/variables -f name=A -f value=b",
         "-X PATCH repos/you/r/actions/variables/A -f value=b",
         "-X PUT orgs/o/actions/secrets/TOKEN -f encrypted_value=x",
+        "-X PUT orgs/o/actions/secrets/X/repositories/1",
+        "-X PUT orgs/o/actions/variables/X/repositories/1",
+        "-X PUT orgs/o/actions/permissions/repositories/1",
+        "-X POST orgs/o/hooks/1/deliveries/1/attempts",
+        "-X POST orgs/o/actions/runners/registration-token",
+        "-X POST repos/you/r/actions/runners/registration-token",
+        "-X PUT repos/you/r/actions/oidc/customization/sub -F use_default=false",
+        "-X PUT orgs/o/security-managers/teams/t",
+        "-X PUT orgs/o/organization-roles/teams/t/1",
+        "-X POST orgs/o/personal-access-token-requests/1 -f action=approve",
+        "-X PUT user/codespaces/secrets/x -f encrypted_value=x",
         "-X PUT repos/you/r/actions/permissions -F enabled=false",
         # *collaborators*: collaborators, invitations, teams, members
         "-X PUT repos/you/r/collaborators/someone -f permission=admin",
@@ -250,7 +261,7 @@ def test_allowed_mutations_pass(tmp_path: Path, profiles_list: Path, mutation: s
         "updateRepository",
         "updateProjectV2Field",
         "updateTeamsRepository",
-        "addPullRequestReview",
+        "deleteIssueComment",
         "transferRepository",
     ],
 )
@@ -440,19 +451,18 @@ def test_stdin_and_raw_fields_pass(
 def test_default_roots(
     tmp_path: Path, profiles_list: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Without the variable, $TMPDIR and Claude Code's temporary folder are the roots."""
+    """Without the variable, only Claude Code's temporary folder is a root, not $TMPDIR."""
     monkeypatch.delenv(pg.FILE_ROOTS_ENV, raising=False)
     tmp = tmp_path / "tmp"
     claude = tmp_path / "claude-tmp"
-    for folder in (tmp, claude, tmp_path / "other"):
+    for folder in (tmp, claude):
         folder.mkdir()
         (folder / "b.md").write_text("ok")
     monkeypatch.setenv("TMPDIR", str(tmp))
     monkeypatch.setattr(pg, "CLAUDE_TMP", claude)
     command = "gh api repos/you/r/issues/1/comments -F body=@{}/b.md"
-    assert run(command.format(tmp), tmp_path, profiles_list) is None
     assert run(command.format(claude), tmp_path, profiles_list) is None
-    result = run(command.format(tmp_path / "other"), tmp_path, profiles_list)
+    result = run(command.format(tmp), tmp_path, profiles_list)
     assert result is not None
     assert result[0] == "deny"
 
@@ -508,6 +518,7 @@ def test_harmless_unexpanded_endpoints_pass(tmp_path: Path, profiles_list: Path,
         ("mutation { a @x { y } }", ["a"]),
         ('mutation { m(s: """block "quoted" text""") { x } }', ["m"]),
         ("mutation(\\$id: ID!) { m(input: {threadId: \\$id}) { x } }", ["m"]),
+        ("mutation(PRRT_kw-x: ID!) { m(input: {threadId: PRRT_kw-x}) { x } }", ["m"]),
     ],
 )
 def test_mutation_fields(text: str, names: list[str]) -> None:
@@ -523,6 +534,7 @@ def test_mutation_fields(text: str, names: list[str]) -> None:
         "mutation M",
         "foo { a }",
         "mutation { a } }",
+        "mutation { a - b }",
     ],
 )
 def test_unreadable_documents(text: str) -> None:
@@ -570,3 +582,48 @@ def test_glob_in_a_body_file_asks(tmp_path: Path, profiles_list: Path, roots: Pa
     assert result is not None
     assert result[0] == "ask"
     assert "may expand" in result[1]
+
+
+def test_resolving_threads_in_a_loop_passes(tmp_path: Path, profiles_list: Path) -> None:
+    """A loop's value in place of a GraphQL variable doesn't make the mutation unreadable."""
+    query = "mutation($id: ID!) { resolveReviewThread(input: {threadId: $id}) { thread { id } } }"
+    command = f"for id in PRRT_kw-a PRRT_kw-b; do gh api graphql -f query='{query}' -f id=$id; done"
+    assert run(command, tmp_path, profiles_list) is None
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        "-X DELETE repos/you/r/issues/comments/$(cat id)",
+        "-X DELETE user/packages/container/img/versions/$(cat id)",
+        "-X DELETE repos/you/r/labels/bug --jq .x $(true)",
+        "--method DELETE repos/you/r/issues/comments/1 --jq .x `true`",
+    ],
+)
+def test_deletes_beside_substitutions_are_denied(
+    tmp_path: Path, profiles_list: Path, args: str
+) -> None:
+    """A DELETE given literally is denied, whatever a substitution on the line hides."""
+    result = run(f"gh api {args}", tmp_path, profiles_list)
+    assert result is not None, args
+    assert result[0] == "deny", (args, result)
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        "-f i[pullRequestId]=x -f i[baseRefName]=main",
+        "-F i=@{roots}/i.json",
+    ],
+)
+def test_base_changes_through_graphql_variables_ask(
+    tmp_path: Path, profiles_list: Path, roots: Path, fields: str
+) -> None:
+    """A PR edit with its input in variables may change the base: it asks."""
+    (roots / "i.json").write_text('{"pullRequestId": "x", "baseRefName": "main"}')
+    query = "mutation($i: UpdatePullRequestInput!) { updatePullRequest(input: $i) { x } }"
+    command = f"gh api graphql -f query='{query}' {fields.format(roots=roots)}"
+    result = run(command, tmp_path, profiles_list)
+    assert result is not None
+    assert result[0] == "ask"
+    assert "base" in result[1]

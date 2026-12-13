@@ -14,6 +14,7 @@ import json
 import re
 import urllib.parse
 from collections.abc import Mapping, Sequence
+from typing import cast
 
 from profile_gate_common import IDENTIFIER, GateError, Kind, option_values
 
@@ -318,7 +319,11 @@ PROTECTION = (
     r"|required_signatures|restrictions(?:/(?:apps|teams|users))?)"
 )
 ENVIRONMENT = r"(?:secrets|variables|deployment-branch-policies|deployment_protection_rules)"
-PERMISSIONS = r"(?:[a-z]+(?:[-_][a-z]+)*)"
+# Actions permissions, runner tokens and OIDC claims (credentials and access)
+ACTIONS_ADMIN = (
+    r"actions/(?:permissions(?:/[^/]+){0,2}|runners/(?:registration|remove)-token"
+    r"|oidc/customization/[^/]+)"
+)
 DENIED_REPO_ROUTES: tuple[tuple[re.Pattern[str], frozenset[str], str], ...] = (
     (_route(r"pulls/[^/]+/merge"), frozenset({"PUT"}), "a merge"),
     (_route(r"merges|merge-upstream"), POST, "a merge"),
@@ -329,7 +334,7 @@ DENIED_REPO_ROUTES: tuple[tuple[re.Pattern[str], frozenset[str], str], ...] = (
     (_route(r"environments/[^/]+"), PUT_DELETE, "an environment"),
     (_route(rf"environments/[^/]+/{ENVIRONMENT}(?:/[^/]+)?"), WRITES, "an environment"),
     (_route(rf"{SECRETS}(?:/[^/]+)?"), WRITES, "a secret or variable"),
-    (_route(rf"actions/permissions(?:/{PERMISSIONS})?"), WRITES, "Actions permissions"),
+    (_route(ACTIONS_ADMIN), WRITES, "Actions permissions or credentials"),
     (_route(r"collaborators/[^/]+"), PUT_DELETE, "repository access"),
     (_route(r"invitations/[^/]+"), PATCH_DELETE, "repository access"),
     (_route(r"hooks"), POST, "a webhook"),
@@ -348,10 +353,12 @@ DENIED_REPO_ROUTES: tuple[tuple[re.Pattern[str], frozenset[str], str], ...] = (
 )
 # Whole endpoints outside a repository's routes
 ORG_ADMIN = (
-    r"hooks(?:/[^/]+){0,2}|rulesets(?:/[^/]+)?|members/[^/]+|memberships/[^/]+"
+    r"hooks(?:/[^/]+(?:/(?:config|pings|deliveries/[^/]+/attempts))?)?|rulesets(?:/[^/]+)?|members/[^/]+|memberships/[^/]+"
     r"|teams(?:/[^/]+(?:/(?:repos|members|memberships)(?:/[^/]+){0,2})?)?"
     r"|outside_collaborators/[^/]+|invitations(?:/[^/]+)?"
-    rf"|{SECRETS}(?:/[^/]+){{0,2}}|actions/permissions(?:/{PERMISSIONS})?"
+    rf"|{SECRETS}(?:/[^/]+(?:/repositories(?:/[^/]+)?)?)?|{ACTIONS_ADMIN}"
+    r"|security-managers/teams/[^/]+|organization-roles(?:/(?:teams|users)/[^/]+)?/[^/]+"
+    r"|personal-access-token(?:-request)?s(?:/[^/]+)?"
 )
 DENIED_ROUTES: tuple[tuple[re.Pattern[str], frozenset[str], str], ...] = (
     (_route(r"orgs/[^/]+"), PATCH_DELETE, "organisation settings"),
@@ -362,6 +369,11 @@ DENIED_ROUTES: tuple[tuple[re.Pattern[str], frozenset[str], str], ...] = (
         "team access",
     ),
     (_route(r"user/(?:keys|gpg_keys|ssh_signing_keys)(?:/[^/]+)?"), WRITES, "a key"),
+    (
+        _route(r"user/codespaces/secrets/[^/]+(?:/repositories(?:/[^/]+)?)?"),
+        WRITES,
+        "a secret",
+    ),
 )
 # The repository routes as rules for may_be_route (the kind is unused there)
 DENY_RULES: tuple[tuple[re.Pattern[str], frozenset[str], Kind], ...] = tuple(
@@ -495,6 +507,22 @@ ALLOWED_MUTATIONS = frozenset(
         "updatePullRequest",
         "markPullRequestReadyForReview",
         "convertPullRequestToDraft",
+        "createPullRequest",
+        "closePullRequest",
+        "reopenPullRequest",
+        "requestReviews",
+        "addPullRequestReview",
+        "addPullRequestReviewThread",
+        "submitPullRequestReview",
+        "disablePullRequestAutoMerge",
+        "markFileAsViewed",
+        "unmarkFileAsViewed",
+        "minimizeComment",
+        "unminimizeComment",
+        "addProjectV2DraftIssue",
+        "archiveProjectV2Item",
+        "unarchiveProjectV2Item",
+        "updateProjectV2ItemPosition",
     }
 )
 GRAPHQL_TOKEN = re.compile(
@@ -504,6 +532,10 @@ GRAPHQL_TOKEN = re.compile(
     r"|(?P<number>-?\d[\d.eE+-]*)"
     r"|(?P<spread>\.\.\.)"
     r"|(?P<punct>[!$&()\:=@\[\]{|}])"
+    # Anything else, e.g. a loop's value the gate put in place of a GraphQL
+    # variable ($id -> PRRT_kw-x): harmless in arguments, unreadable as a field
+    r"|(?P<other>.)",
+    re.DOTALL,
 )
 # Also a backslash before $: the shell's escape of a GraphQL variable
 # ("mutation(\$id: ID!)" in double quotes), which the gate's text keeps
@@ -518,10 +550,7 @@ def graphql_tokens(text: str) -> list[tuple[str, str]]:
 
     Returns:
         The tokens as (kind, value): ``name``, ``punct``, ``spread``,
-        ``string``, ``block`` or ``number``.
-
-    Raises:
-        ValueError: If the text holds something that isn't GraphQL.
+        ``string``, ``block``, ``number`` or ``other`` (any other character).
     """
     tokens: list[tuple[str, str]] = []
     i = 0
@@ -530,10 +559,9 @@ def graphql_tokens(text: str) -> list[tuple[str, str]]:
         if skip:
             i = skip.end()
             continue
-        m = GRAPHQL_TOKEN.match(text, i)
-        if not m or m.lastgroup is None:
-            raise ValueError(f"not GraphQL at {i}")
-        tokens.append((m.lastgroup, m[0]))
+        # The last group matches any character, so there is always a match
+        m = cast("re.Match[str]", GRAPHQL_TOKEN.match(text, i))
+        tokens.append((str(m.lastgroup), m[0]))
         i = m.end()
     return tokens
 
