@@ -126,10 +126,14 @@ they do (any path except the ones below), so its own checks are what protects yo
   isn't UTF-8 or holds NUL bytes, and empty bodies.
 - It refuses hidden names and hidden folders anywhere in the path (`.env`, `.netrc`, `.ssh/`,
   `.config/`, `.claude/`, `.docker/`, ...), except `.git/` and `.github/`; names matching `*.pem`,
-  `*.key`, `id_*`, `*.p12`, `*.pfx` or `*credential*`; and `/proc`, `/sys` and `/dev`. It checks
-  the path as given, with symlinks resolved, and the file it actually opened.
-- More folders: set `PR_REPLY_DENY_DIRS` (colon-separated, `~/` expanded), e.g. in the `env` block
-  of your settings: `"PR_REPLY_DENY_DIRS": "~/private"`.
+  `*.key`, `id_*`, `*.p12`, `*.pfx`, `*credential*`, `*kubeconfig*`, `*.tfstate*`, `secret*` or
+  `*token*`; and `/proc`, `/sys` and `/dev`. It checks the path as given, with symlinks resolved,
+  and the file it actually opened (from `/proc/self/fd` on Linux, `F_GETPATH` on macOS); where
+  the system can't tell which file was opened, it refuses.
+- More folders: set `PR_REPLY_DENY_DIRS` (colon-separated absolute paths; `~` and `~/` expand to
+  both `$HOME` and your account's home folder; symlinks are resolved), e.g. in the `env` block of
+  your settings: `"PR_REPLY_DENY_DIRS": "~/private"`. A relative or `~user` entry is a usage
+  error (exit status 2).
 - `--list` prints a header line (`COMMENT AUTHOR KIND PATH`, tab-separated), then one line per open
   thread; without open threads, one line `no open review threads on <owner>/<repo>#<n>`.
 - It replies to any thread of your own PR, but resolves only bot threads. Replying to a person's
