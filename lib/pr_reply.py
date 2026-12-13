@@ -71,6 +71,9 @@ SECRET_NAMES = (
     "secret*",
     "*token*",
 )
+# Git's files that can hold credentials (remote URLs with tokens, extra auth headers); refused
+# inside .git folders, where other files are fine
+GIT_SECRET_NAMES = frozenset({"config", "config.worktree", "fetch_head"})
 # Hidden folders are refused wherever they are (.ssh, .config, .gnupg, .aws, .docker, .claude*,
 # ...), except these, which hold repository content
 HIDDEN_FOLDERS_ALLOWED = frozenset({".git", ".github"})
@@ -206,6 +209,8 @@ def secret_reason(given: Path, real: Path, folders: Sequence[Path]) -> str | Non
     for path in (given, real):
         name = path.name.lower()
         if name.startswith(".") or any(fnmatch.fnmatch(name, p) for p in SECRET_NAMES):
+            return "its name looks like a secret"
+        if name in GIT_SECRET_NAMES and ".git" in path.parts[:-1]:
             return "its name looks like a secret"
     for path in (given, real):
         hidden = {part for part in path.parts[:-1] if part.startswith(".")}

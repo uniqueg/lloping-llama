@@ -583,6 +583,27 @@ def test_git_and_github_folders_are_fine(gh: Gh, tmp_path: Path) -> None:
         assert reply(path)[0] == 0
 
 
+@pytest.mark.parametrize(
+    "sub", [".git/config", ".git/modules/sub/config", ".git/config.worktree", ".git/FETCH_HEAD"]
+)
+def test_refuses_git_config_files(gh: Gh, tmp_path: Path, sub: str) -> None:
+    """Git's config files (remote URLs, extra headers with tokens) are refused even in .git.
+
+    Args:
+        gh: The gh stub.
+        tmp_path: pytest's temporary directory.
+        sub: The path below the clone.
+    """
+    path = tmp_path / "clone" / sub
+    path.parent.mkdir(parents=True)
+    path.write_text("[remote]\n\turl = https://x-access-token:hunter2@github.com/o/r\n")
+    status, _, err = reply(path)
+    assert status == 1
+    assert err == [f"pr-reply: refused body file {path}: its name looks like a secret"]
+    assert "hunter2" not in "".join(err)
+    assert gh.calls() == []
+
+
 def test_refuses_hard_links(gh: Gh, body: Path) -> None:
     """A file with a second hard link may be a secret file under another name."""
     os.link(body, body.parent / "second.md")
