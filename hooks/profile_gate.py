@@ -52,12 +52,17 @@ from typing import Any, Literal, NamedTuple, get_args
 # The gate's parts, in modules next to this file: Python puts a script's
 # directory first on sys.path, so they import when the hook runs as a script
 from profile_gate_api import (
+    ALLOWED_MUTATIONS,
+    DENY_RULES,
     GH_API_BODY_OPTIONS,
     GLAB_API_BODY_OPTIONS,
+    api_denial,
     api_methods,
     check_api_expanded,
+    check_denied_expanded,
     cut_at_substitution,
     gh_endpoints,
+    graphql_mutations,
 )
 from profile_gate_common import (
     BODY_RUNNERS,
@@ -352,6 +357,16 @@ GH_API_TEXT_OPTIONS = GH_API_FIELD_OPTIONS | {
 MAX_QUERY_BYTES = 1_000_000
 # gh picks the default repository from these remotes, in this order
 GH_REMOTE_ORDER = ("upstream", "github", "origin")
+# Body files that gh api may read (-F key=@file, --input file) must be in one
+# of these folders: $TMPDIR, Claude Code's temporary folder (sandbox $TMPDIR
+# and scratchpads) and the folders this variable names (colon-separated,
+# absolute or ~/)
+FILE_ROOTS_ENV = "PROFILE_GATE_FILE_ROOTS"
+CLAUDE_TMP = Path("/tmp") / f"claude-{getattr(os, 'getuid', lambda: 0)()}"  # noqa: S108 (a fixed path Claude Code uses)
+# Paths that name the standard input, which the hook can't read
+STDIN_PATHS = frozenset({"-", "/dev/stdin", "/dev/fd/0", "/proc/self/fd/0"})
+# Hidden folders that body files may be in (repository content)
+BODY_HIDDEN_ALLOWED = frozenset({".git", ".github"})
 GRAPHQL_MUTATIONS: dict[str, Kind] = {
     "mergePullRequest": "merge",
     "enablePullRequestAutoMerge": "merge",
@@ -547,6 +562,17 @@ class Action:
     repos: tuple[str, ...]
     what: str
     force: bool = False
+
+
+@dataclass(frozen=True)
+class Denied(Action):
+    """An action that no profile allows (``gh api`` admin writes, #123).
+
+    Attributes:
+        reason: Why, shown to the user and the agent.
+    """
+
+    reason: str = ""
 
 
 @dataclass(frozen=True)
@@ -2914,29 +2940,43 @@ def gh_api(args: Sequence[str], ctx: Context) -> list[Action]:
     options, positionals = split_cobra(args, GH_API_VALUE_OPTIONS)
     if not positionals:
         return []
-    if not cut_at_substitution(args) and api_methods(options, GH_API_BODY_OPTIONS) == frozenset(
-        {"GET"}
-    ):
+    # Body files are read and sent with any method, GET included
+    denied = body_file_denials(options, ctx)
+    if denied:
+        return denied
+    known = None if cut_at_substitution(args) else api_methods(options, GH_API_BODY_OPTIONS)
+    if known == frozenset({"DELETE"}):
+        what = f"gh api DELETE {positionals[0]}"
+        return [Denied("push", (), what, reason=never(what, "a resource (DELETE)"))]
+    if known == frozenset({"GET"}):
         # A read: no gated route takes GET
         return []
     keys = [f.partition("=")[0] for f in option_values(options, *GH_API_FIELD_OPTIONS)]
-    rules = API_RULES
+    rules = API_RULES + DENY_RULES
     if any(k == "base" or "$" in k or "`" in k for k in keys) or "--input" in options:
         rules += (PULL_BASE_RULE,)
     check_api_expanded(options, positionals, GH_API_TEXT_OPTIONS, "gh", rules)
+    check_denied_expanded(options, positionals)
     methods = option_values(options, "-X", "--method")
     check_shell_expanded(options, positionals, methods)
     fields = option_values(options, "-f", "--raw-field", "-F", "--field")
     # Reads returned above: without -X, fields or --input make it a POST
     method = methods[-1].upper() if methods else "POST"
     endpoints = gh_endpoints(positionals[0])
+    for endpoint in endpoints:
+        change = api_denial(endpoint, method)
+        if change:
+            call = f"gh api {method} {endpoint}"
+            return [Denied("push", (), call, reason=never(call, change))]
     inputs = options.get("--input", [])
     # GitHub.com serves GraphQL at graphql, GitHub Enterprise Server at
     # api/graphql, and gh sends the fields as the body at any spelling. The
     # REST rules below still apply, e.g. to a file named graphql
     if any(re.search(r"(?:^|/)graphql$", e, re.IGNORECASE) for e in endpoints):
         check_graphql_url(positionals[0])
-        graphql_actions(fields + [f"query=@{i}" for i in inputs], ctx)
+        denied = graphql_actions(fields + [f"query=@{i}" for i in inputs], ctx)
+        if denied:
+            return denied
     # A PATCH of a PR's base changes the files a later merge lands; a field
     # whose key isn't expanded, or an --input body, may set the base
     keys = [f.partition("=")[0] for f in fields]
@@ -2950,6 +2990,112 @@ def gh_api(args: Sequence[str], ctx: Context) -> list[Action]:
     body = ApiBody(tuple(raw + typed), tuple(inputs), params, positionals[0])
     actions = [a for e in endpoints for a in gh_rest_actions(e, method, sets_base, ctx, body)]
     return list(dict.fromkeys(actions))
+
+
+def never(what: str, change: str) -> str:
+    """Say why a ``gh api`` write is denied in every profile.
+
+    Args:
+        what: The call, e.g. ``gh api PUT repos/o/r/hooks``.
+        change: What it would change, e.g. ``a webhook``.
+
+    Returns:
+        The reason.
+    """
+    return (
+        f"{what} changes {change}: agents never do this through gh api "
+        "(merge with gh pr merge; settings, secrets, access, keys, webhooks and "
+        "deletes stay with the user)"
+    )
+
+
+def file_roots() -> list[Path]:
+    """List the folders that ``gh api`` body files may be in.
+
+    Returns:
+        ``$TMPDIR``, ``CLAUDE_TMP`` and the absolute or ``~/`` folders of
+        ``FILE_ROOTS_ENV``, with symlinks resolved.
+    """
+    names = [os.environ.get("TMPDIR", ""), str(CLAUDE_TMP)]
+    names += os.environ.get(FILE_ROOTS_ENV, "").split(":")
+    roots: list[Path] = []
+    for name in filter(None, names):
+        if name == "~" or name.startswith("~/"):
+            name = os.path.expanduser(name)
+        if os.path.isabs(name):
+            roots.append(Path(os.path.realpath(name)))
+    return roots
+
+
+def body_file_denials(options: Mapping[str, list[str]], ctx: Context) -> list[Action]:
+    """Deny ``gh api`` body files outside the allowed folders.
+
+    gh reads ``-F key=@file`` and ``--input file`` and sends their content,
+    so a file elsewhere (``~/.ssh``, ``/etc``, a dotfile) may leak a secret.
+
+    Args:
+        options: The call's options.
+        ctx: The command's context.
+
+    A file name the gate can't expand (``$D/$i.md`` in a loop) passes in an
+    allowed folder named literally; a folder it can't expand is denied.
+
+    Returns:
+        A ``Denied`` action for the first file outside the allowed folders,
+        or nothing.
+
+    Raises:
+        GateError: If the shell may expand a file's path to several words, or
+            a relative path has no working directory.
+    """
+    paths = [
+        value.partition("=")[2][1:]
+        for value in option_values(options, "-F", "--field")
+        if value.partition("=")[2].startswith("@")
+    ]
+    paths += option_values(options, "--input")
+    for path in paths:
+        if path in STDIN_PATHS:
+            continue
+        folder, _, base = path.rpartition("/")
+        if "$" in path or "`" in path:
+            # A leading variable may hold a whole path
+            lead = not folder and not path.startswith("/") and base.startswith(("$", "`"))
+            if "$" in folder or "`" in folder or base.startswith(".") or lead:
+                what = f"gh api with the file {path}"
+                reason = (
+                    f"{what}: the gate can't tell which folder the file is in; name the folder "
+                    f"literally (e.g. -F body=@$TMPDIR/{{name}}), so that it can check it"
+                )
+                return [Denied("push", (), what, reason=reason)]
+            # Each unexpanded part counts as one file name: check the folder
+            path = f"{folder}/x" if folder or path.startswith("/") else "x"
+        if may_expand(path, GLOB_CHARS):
+            raise GateError(f"cannot tell what gh does: the shell may expand {path!r}")
+        name = os.path.expanduser(path) if path.startswith("~") else path
+        if not os.path.isabs(name):
+            if ctx.cwd is None:
+                raise GateError(f"cannot tell which file gh api sends: {path!r} is relative")
+            name = str(ctx.cwd / name)
+        roots = file_roots()
+        for candidate in (Path(os.path.abspath(name)), Path(os.path.realpath(name))):
+            hidden = {p for p in candidate.parts[:-1] if p.startswith(".")} - BODY_HIDDEN_ALLOWED
+            inside = any(candidate.is_relative_to(root) for root in roots)
+            if hidden or candidate.name.startswith(".") or not inside:
+                what = f"gh api with the file {path}"
+                return [
+                    Denied(
+                        "push",
+                        (),
+                        what,
+                        reason=(
+                            f"{what}: gh api sends only files in $TMPDIR, Claude Code's "
+                            f"temporary folder or {FILE_ROOTS_ENV}, never hidden files or "
+                            "files elsewhere (secrets in ~, /etc, dotfiles)"
+                        ),
+                    )
+                ]
+    return []
 
 
 def check_shell_expanded(
@@ -3135,9 +3281,7 @@ def gh_rest_actions(
     else:
         repo = normalise_repo("github.com", f"{owner}/{name}")
         repos = (repo,) if repo else ()
-    pull = re.match(r"^pulls/(\d+)/merge$", rest, re.IGNORECASE)
-    if pull:
-        return [PullMerge(kind, repos, what, pr=pull[1])]
+    # PR merges (pulls/<n>/merge) are denied before, in gh_api
     if base_change:
         return [PullEdit(kind, repos, what)]
     write = api_branch_write(ApiBranchWrite(kind, (), what), rest, method, body, ctx)
@@ -3497,29 +3641,61 @@ def clone_head(repo: str, ctx: Context) -> str | None:
 
 
 def graphql_actions(fields: Sequence[str], ctx: Context) -> list[Action]:
-    """Check a GraphQL call for mutations that merge or change refs.
+    """Check a GraphQL call's mutations.
 
-    The repository of a GraphQL mutation is given by node IDs, which the gate
-    can't resolve without calling GitHub, so such a call always asks.
+    Mutations in ``ALLOWED_MUTATIONS`` pass; the ref changes of
+    ``GRAPHQL_MUTATIONS`` ask, since their repository is given by node IDs,
+    which the gate can't resolve without calling GitHub; every other
+    mutation (merges and deletes included) is denied.
 
     Args:
         fields: The ``-f``/``-F`` values (``key=value``).
         ctx: The command's context.
 
     Returns:
-        Nothing; read-only calls pass.
+        A ``Denied`` action for denied mutations, or nothing.
 
     Raises:
-        GateError: If the call holds a gated mutation or its query can't be
-            read.
+        GateError: If the call holds a ref change and nothing denied, or its
+            query can't be read.
     """
-    for text in map(with_json_decoded, graphql_queries(fields, ctx)):
-        for mutation in GRAPHQL_MUTATIONS:
-            if re.search(rf"\b{mutation}\b", text):
-                raise GateError(f"the GraphQL mutation {mutation} targets a repository by node ID")
-        # A change of a PR's base changes the files a later merge lands
-        if re.search(r"\bupdatePullRequest\b", text) and re.search(r"\bbaseRefName\b", text):
-            raise GateError("the GraphQL mutation updatePullRequest changes a PR's base by node ID")
+    denied: list[str] = []
+    asks: list[str] = []
+    doubts: list[str] = []
+    for text in graphql_queries(fields, ctx):
+        names, doubt = graphql_mutations(text)
+        doubts += filter(None, [doubt])
+        for name in names:
+            if name in ALLOWED_MUTATIONS:
+                continue
+            if GRAPHQL_MUTATIONS.get(name) == "push" and name != "deleteRef":
+                asks.append(name)
+            else:
+                denied.append(name)
+    if denied:
+        what = f"the GraphQL mutation {', '.join(dict.fromkeys(denied))}"
+        return [
+            Denied(
+                "push",
+                (),
+                what,
+                reason=(
+                    f"{what}: agents never run it through gh api (allowed: review-thread "
+                    "replies and resolves, comments, reactions, issue and PR edits, issue "
+                    "links, labels, assignees and project item fields; merge with gh pr merge)"
+                ),
+            )
+        ]
+    if doubts:
+        raise GateError(doubts[0])
+    # A change of a PR's base changes the files a later merge lands
+    if any(
+        re.search(r"\bupdatePullRequest\b", t) and re.search(r"\bbaseRefName\b", t)
+        for t in map(with_json_decoded, graphql_queries(fields, ctx))
+    ):
+        raise GateError("the GraphQL mutation updatePullRequest changes a PR's base by node ID")
+    if asks:
+        raise GateError(f"the GraphQL mutation {asks[0]} targets a repository by node ID")
     return []
 
 
@@ -5873,6 +6049,9 @@ def evaluate(command: str, cwd: Path | None, session: str, config: Path) -> Deci
         return Decision("ask", PREFIX + str(exc))
     decisions: list[Decision] = []
     for action in actions:
+        if isinstance(action, Denied):
+            decisions.append(Decision("deny", PREFIX + action.reason))
+            continue
         if action.force:
             # Never, whatever the profile: force pushes rewrite shared history
             decisions.append(

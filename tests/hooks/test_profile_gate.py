@@ -673,7 +673,8 @@ def test_api_placeholders(make_repo: Callable[..., Path], profiles_list: Path) -
 
 def test_api_bad_repo_asks(tmp_path: Path, profiles_list: Path) -> None:
     """An endpoint whose owner/repo can't be normalised asks."""
-    result = run("gh api -X PUT repos/a/.git/pulls/1/merge", tmp_path, profiles_list)
+    command = "gh api repos/a/.git/git/refs -f ref=refs/heads/x -f sha=a"
+    result = run(command, tmp_path, profiles_list)
     assert result is not None
     assert "cannot tell which repository" in result[1]
 
@@ -930,9 +931,14 @@ def test_gh_repo_flag_before_subcommand(tmp_path: Path, profiles_list: Path) -> 
 
 def test_api_by_repository_id_asks(tmp_path: Path, profiles_list: Path) -> None:
     """repositories/<id> routes to gated endpoints ask."""
-    result = run("gh api -X PUT repositories/123/pulls/1/merge", tmp_path, profiles_list)
+    command = "gh api repositories/123/git/refs -f ref=refs/heads/x -f sha=a"
+    result = run(command, tmp_path, profiles_list)
     assert result is not None
     assert "cannot tell which repository" in result[1]
+    # Merges through gh api are denied in every profile (#123)
+    result = run("gh api -X PUT repositories/123/pulls/1/merge", tmp_path, profiles_list)
+    assert result is not None
+    assert result[0] == "deny"
     assert run("gh api repositories/123/issues", tmp_path, profiles_list) is None
 
 

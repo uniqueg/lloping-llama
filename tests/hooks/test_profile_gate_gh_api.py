@@ -120,7 +120,7 @@ def test_graphql_endpoint_spellings(tmp_path: Path, profiles_list: Path, endpoin
     """GraphQL is recognised at every endpoint spelling."""
     result = run(f"gh api {endpoint} -f query='{MERGE}'", tmp_path, profiles_list)
     assert result is not None, endpoint
-    assert result[0] == "ask", endpoint
+    assert result[0] == "deny", endpoint
     assert "mergePullRequest" in result[1], endpoint
     read = f"gh api {endpoint} -f query='{{ viewer {{ login }} }}'"
     assert run(read, tmp_path, profiles_list) is None, endpoint
@@ -192,10 +192,14 @@ def test_unexpanded_words_ask(tmp_path: Path, profiles_list: Path, command: str)
 
 
 def test_unexpanded_text_values_pass(tmp_path: Path, profiles_list: Path) -> None:
-    """Field values, headers, filters and bodies from variables can't change the target."""
+    """Field values, headers and filters from variables can't change the target.
+
+    Body files from variables (``-F body=@"$F"``, ``--input "$IN"``) ask since #123:
+    the gate can't tell which file gh sends.
+    """
     command = (
-        'gh api -X POST repos/upstream-org/tool/issues -f title="$TITLE" -F body=@"$F" '
-        '-H "Accept: $A" --jq "$JQ" --template "$T" --input "$IN"'
+        'gh api -X POST repos/upstream-org/tool/issues -f title="$TITLE" -F body="$B" '
+        '-H "Accept: $A" --jq "$JQ" --template "$T"'
     )
     assert run(command, tmp_path, profiles_list) is None
 
@@ -303,7 +307,7 @@ def test_encoded_slash_in_owner_still_asks(tmp_path: Path, profiles_list: Path) 
     """Decoding %2F must not shift the owner/repo parts past the gate."""
     result = run("gh api -X PUT repos/a%2Fb/c/pulls/1/merge", tmp_path, profiles_list)
     assert result is not None
-    assert result[0] == "ask"
+    assert result[0] == "deny"
 
 
 def test_large_graphql_file_asks(tmp_path: Path, profiles_list: Path) -> None:
