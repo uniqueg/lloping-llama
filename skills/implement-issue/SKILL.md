@@ -80,34 +80,16 @@ AI). Wait for them: poll `gh pr view <n> --json reviews,comments` for up to 15 m
   lane, don't wait for it at all. If the change is more than metadata and not in the light lane,
   also wait up to 15 minutes for a posted review (one `@sourcery-ai review` comment may nudge it).
 
-**Body files:** pass comment, reply and PR body texts to `gh` via files (`-F body=@<file>` or
-`--body-file <file>`), never inline, so commands contain no backticks or `$`.
+**Review threads:** `pr-reply --repo <owner>/<repo> --pr <n> --list` lists the open threads with
+their first comment's ID; `pr-reply --repo <owner>/<repo> --pr <n> --comment <id> --body-file
+<file>` replies to one and resolves it if a bot started it (`--no-resolve` to keep it open). It
+works only on your own PRs.
 
-- Keep those files in the session scratchpad or `$TMPDIR`; other paths are denied. `$TMPDIR` is
-  shared by all sessions, so message and body files (commit messages included) get task-unique
-  names, e.g. `<repo>-<issue>-<purpose>.md`, never generic ones like `c5.txt` or `body.md`.
-- Write those files, and one-off scripts, with the Write tool, not with here-documents
-  (`cat > <file> <<'EOF'`, which can fail in the sandbox).
-- Name them by absolute path written out (`$TMPDIR` expanded; no variables or `$(...)` in
-  `-F body=@<file>`).
-
-**Review threads:**
-
-- Reply to review comments via REST:
-  `gh api repos/<owner>/<repo>/pulls/<n>/comments/<id>/replies -F body=@<file>`.
-- List thread IDs:
-
-  ```sh
-  gh api graphql -f query='{ repository(owner: "<owner>", name: "<repo>") { pullRequest(number: <n>) { reviewThreads(first: 50) { nodes { id isResolved path } } } } }'
-  ```
-
-- Resolve a thread via GraphQL, with the query inline and the thread ID as a variable:
-
-  ```sh
-  gh api graphql -f query='mutation($id: ID!) { resolveReviewThread(input: {threadId: $id}) { thread { isResolved } } }' -f id=<thread-id>
-  ```
-
-- GraphQL queries never go via files (`-F query=@<file>` is denied).
+**Body files** (replies, comments, PR bodies): write the text to a file with the Write tool, never
+inline in a command, and never with here-documents. For `gh` (`--body-file <file>`,
+`-F body=@<file>`), keep it in the session scratchpad or `$TMPDIR` (other paths are denied),
+named by its absolute path written out; `$TMPDIR` is shared, so these files (commit messages
+too) get task-unique names, e.g. `<repo>-<issue>-<purpose>.md`.
 
 **GitLab** (MRs instead of PRs, `glab` instead of `gh`):
 
