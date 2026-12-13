@@ -144,8 +144,11 @@ Rights don't change between sessions. Pick the permission mode in your user sett
 
 !!! warning "The rules need a base deny list"
 
-    The gate covers pushes and merges only. Before you allow `Bash(gh api *)` or switch to the
-    mode `auto`, add the [base settings](#base-settings) below to your user settings.
+    The gate covers pushes, merges and the `gh api` calls it hard-denies (merges, deletes,
+    settings, secrets, access, keys, webhooks, GraphQL mutations outside an allow-list, body
+    files outside a few folders; see [Hard denies](profile-gate.md#hard-denies)). Before you
+    allow `Bash(gh api *)` or switch to the mode `auto`, add the [base settings](#base-settings)
+    below to your user settings.
 
 ## Base settings
 
@@ -162,7 +165,9 @@ generic rules. It denies:
   `visibility`, `archived`, `/keys`, `_keys`, `--input`, `query=@` (GraphQL from a file),
   `$(` or a backtick, or `=@` file paths in home folders, `/etc`, `/root`, `/proc`, `~`,
   `$HOME`, relative paths starting with `.`, or `.env` files (`=@/tmp/…`, `=@$TMPDIR/…` and plain
-  relative paths stay open); `gh` body files (`--body-file`, `-F`) from the same folders;
+  relative paths stay open here; the profile gate from 0.14.0 on lets `gh api` body files come
+  only from Claude Code's temporary folder and `PROFILE_GATE_FILE_ROOTS`, and covers most of
+  these lines, see [Hard denies](profile-gate.md#hard-denies)); `gh` body files (`--body-file`, `-F`) from the same folders;
 - force-pushes (`--force` and its abbreviations, `-f` alone or in common bundles such as
   `-uf` and `-vf`, `+refspec`, also quoted, `--mirror` and its abbreviations) and remote branch
   deletions (`--delete`, `-d`), also behind `git -C <dir>`;

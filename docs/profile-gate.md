@@ -4,7 +4,10 @@
 overlay's `profiles.yaml` (see [Profiles](profiles.md)) to `gh`, `glab` and `git` commands: before a
 command runs, it finds the actions that change a GitHub or GitLab repository, works out which
 repository each one targets and answers `deny` or `ask` where the profile doesn't allow the action,
-or where a merge touches [guarded paths](#guarded-paths). See [GitLab](#gitlab) for `glab` and
+or where a merge touches [guarded paths](#guarded-paths). In every profile it also denies the `gh
+api` calls agents never make: merges, deletes, and writes of settings, secrets, access, keys and
+webhooks, GraphQL mutations outside an allow-list, and body files outside a few folders (see [Hard
+denies](#hard-denies)). See [GitLab](#gitlab) for `glab` and
 GitLab remotes.
 
 It never answers `allow`. An action the profile allows is left to your other permission rules
@@ -29,10 +32,15 @@ profiles file. Set the variable in your user settings (`~/.claude/settings.json`
 ```json
 {
   "env": {
-    "LLOPING_LLAMA_PROFILES": "~/overlay/profiles.yaml"
+    "LLOPING_LLAMA_PROFILES": "~/overlay/profiles.yaml",
+    "PROFILE_GATE_FILE_ROOTS": "~/agent-clones"
   }
 }
 ```
+
+`PROFILE_GATE_FILE_ROOTS` is optional: it names the folders, besides Claude Code's temporary
+folder, that `gh api` body files may come from (see [Hard denies](#hard-denies)). Set it to the
+folder of your agents' clones if they keep reply files there.
 
 The hook needs `python3` with PyYAML, or [uv](https://docs.astral.sh/uv/), which fetches PyYAML on
 the first run. Without either, it asks before every gated action and says why; without `python3`,
@@ -83,9 +91,10 @@ deny    gh api merges, deletes, and writes of settings, secrets, access, keys an
         webhooks; GraphQL mutations outside a short allow-list (see Hard denies)
 ```
 
-Everything else passes: other `git`, `gh` and `glab` commands, reads through `gh api` and `glab
-api`, and commands without `git`, `gh` or `glab`. Names and other words are read as the shell joins
-them: with quotes and backslashes removed (`g""it`, `g\it`), line continuations joined (outside
+Everything else passes: other `git`, `gh` and `glab` commands, reads through `gh api` (with body
+files only from the allowed folders, see [Hard denies](#hard-denies)) and `glab api`, and
+commands without `git`, `gh` or `glab`. Names and other words are read as the shell joins them:
+with quotes and backslashes removed (`g""it`, `g\it`), line continuations joined (outside
 single quotes and comments), ANSI-C strings decoded (`$'\x67it'`, also in `trap` and `bash -c`
 strings, substitutions and refspecs), bash's `$"..."` read as a double-quoted string, and zsh's
 `=git` (git's path) read as `git`. Only escapes that bash and zsh decode alike are read in `$'...'`:
@@ -114,7 +123,8 @@ whose endpoint may go on after the substitution, so it asks where a gated route 
 (`pulls/...`, `git/refs/...`) and passes elsewhere (`issues/$(cat n)/comments`). The same holds
 for a substitution in a field value (`-f sha=$(git rev-parse HEAD) -X PUT` on `pulls/5/merge`
 asks), and for a quoted value that ends in `$` (`-f x='5$'`), which the gate can't tell from one.
-So replies typed by hand (`gh api repos/$R/pulls/$N/comments/$ID/replies -F body=@reply.md`;
+So replies typed by hand (`gh api repos/$R/pulls/$N/comments/$ID/replies -F
+body=@/tmp/claude-1000/reply.md`, with the body file in an allowed folder;
 agents use `pr-reply` for review threads, which the gate doesn't see), comments and
 issue edits through variables pass. Values of fields (`-f`, `-F`), headers, `--jq` and `--template` don't
 count (for `glab`, see [GitLab](#gitlab)), except the fields and bodies that name a branch in the
@@ -193,7 +203,10 @@ branches/<b>/protection/..., tags/protection,   branch and tag protection, rules
   rulesets
 environments/<e>/...                            environments with their secrets and policies
 actions|dependabot|codespaces/secrets|variables secrets and variables
-actions/permissions/...                         Actions permissions
+actions/permissions/...,                        Actions permissions, runner tokens, OIDC
+  actions/runners/registration-token,             claims
+  actions/runners/remove-token,
+  actions/oidc/customization/<claim>
 collaborators/<u>, invitations/<id>             repository access
 hooks/...                                       webhooks (create, edit, test, redeliver)
 keys (POST)                                     deploy keys
@@ -201,25 +214,43 @@ vulnerability-alerts, automated-security-fixes, security settings
   private-vulnerability-reporting
 orgs/<o> (PATCH); orgs/<o>/hooks, rulesets,     organisation settings, access, secrets and
   members, memberships, teams, invitations,       webhooks
-  outside_collaborators, secrets, variables,
-  actions/permissions
+  outside_collaborators, secrets, variables
+  (and their repository grants), Actions
+  permissions and runner tokens,
+  security-managers, organization-roles,
+  personal-access-tokens and their requests
 teams/<id>/...                                  team access
-user/keys, user/gpg_keys, user/ssh_signing_keys your keys
+user/keys, user/gpg_keys, user/ssh_signing_keys your keys and Codespaces secrets
+  user/codespaces/secrets
 ```
 
 Repository routes count below `repos/<owner>/<repo>/` and `repositories/<id>/`, in every spelling
-listed under [What it checks](#what-it-checks); reads of all of them pass. An endpoint the gate
+listed under [What it checks](#what-it-checks); reads of all of them pass (body files are checked
+on reads too, see below). An endpoint the gate
 can't expand asks where it may be one of these routes (`gh api -X PUT orgs/o/hooks/$(cat n)`,
 `gh api user/$(cat n)`), and so does a method it can't expand (`-X "$M"`).
 
-GraphQL mutations pass only from this allow-list: `addPullRequestReviewThreadReply`,
-`resolveReviewThread`, `unresolveReviewThread`, `addComment`, `updateIssueComment`,
-`addReaction`, `removeReaction`, `createIssue`, `updateIssue`, `closeIssue`, `reopenIssue`,
-`updatePullRequest` (a change of its base asks, see [Guarded paths](#guarded-paths)),
-`markPullRequestReadyForReview`, `convertPullRequestToDraft`, `addLabelsToLabelable`,
-`removeLabelsFromLabelable`, `addAssigneesToAssignable`, `removeAssigneesFromAssignable`,
-`addBlockedBy`, `removeBlockedBy`, `addSubIssue`, `removeSubIssue`, `reprioritizeSubIssue`,
-`addProjectV2ItemById`, `updateProjectV2ItemFieldValue` and `clearProjectV2ItemFieldValue`. The
+GraphQL mutations pass only from this allow-list, the everyday work on issues, PRs, reviews and
+boards:
+
+- review threads: `addPullRequestReviewThreadReply`, `resolveReviewThread`,
+  `unresolveReviewThread`, `addPullRequestReviewThread`;
+- reviews: `requestReviews`, `addPullRequestReview`, `submitPullRequestReview`,
+  `markFileAsViewed`, `unmarkFileAsViewed`;
+- comments and reactions: `addComment`, `updateIssueComment`, `minimizeComment`,
+  `unminimizeComment`, `addReaction`, `removeReaction`;
+- issues: `createIssue`, `updateIssue`, `closeIssue`, `reopenIssue`;
+- PRs: `createPullRequest`, `updatePullRequest` (a change of its base asks, see [Guarded
+  paths](#guarded-paths)), `closePullRequest`, `reopenPullRequest`,
+  `markPullRequestReadyForReview`, `convertPullRequestToDraft`, `disablePullRequestAutoMerge`;
+- labels, assignees and links: `addLabelsToLabelable`, `removeLabelsFromLabelable`,
+  `addAssigneesToAssignable`, `removeAssigneesFromAssignable`, `addBlockedBy`, `removeBlockedBy`,
+  `addSubIssue`, `removeSubIssue`, `reprioritizeSubIssue`;
+- project items: `addProjectV2ItemById`, `addProjectV2DraftIssue`,
+  `updateProjectV2ItemFieldValue`, `clearProjectV2ItemFieldValue`, `updateProjectV2ItemPosition`,
+  `archiveProjectV2Item`, `unarchiveProjectV2Item`.
+
+The
 ref-changing mutations (`createRef`, `updateRef`, `updateRefs`, `createCommitOnBranch`,
 `updatePullRequestBranch`, `revertPullRequest`, `createLinkedBranch`) ask, as before. Every other
 mutation is denied, `deleteRef` and the merging ones included. The gate reads the top-level fields
@@ -230,16 +261,29 @@ brackets) asks.
 Body files (`-F <key>=@<path>`, `--field <key>=@<path>`, `--input <path>`) must lie in a body-file
 root, both as written and with symbolic links resolved, and outside hidden folders other than
 `.git` and `.github`; otherwise the call is denied, a read included, since the file's content goes
-to GitHub. The roots are `$TMPDIR`, Claude Code's temporary folder `/tmp/claude-<uid>`, and the
-entries of `PROFILE_GATE_FILE_ROOTS`: a `:`-separated list of absolute paths or paths under `~/`
-(e.g. `~/Work/agent-clones`, so that body files in agent clones pass; relative entries are
-ignored). Standard input (`-`, `/dev/stdin`) passes this check. Variables the gate knows
-(`$TMPDIR`, `$HOME`, assignments earlier in the line) are expanded first. A file name it can't
+to GitHub. The roots are Claude Code's temporary folder `/tmp/claude-<uid>` (the sandbox's
+`$TMPDIR` and the session scratchpads) and the entries of `PROFILE_GATE_FILE_ROOTS`: a
+`:`-separated list of absolute paths or paths under `~/` (e.g. `~/Work/agent-clones`, so that body
+files in agent clones pass; relative entries are
+ignored). The hook's own `$TMPDIR` is no root: outside the sandbox it is often unset or `/tmp`.
+Standard input (`-`, `/dev/stdin`) passes this check. Variables the gate knows (from the hook's
+environment, such as `$HOME`, and assignments earlier in the line) are expanded first; since the
+hook's `$TMPDIR` may differ from the command's, write body files' paths out
+(`/tmp/claude-1000/reply.md`) rather than `$TMPDIR/reply.md`. A file name it can't
 expand in a folder it can check passes, so loops such as `for i in 1 2; do gh api ... -F
 body=@$D/$i.md; done` work, unless the name starts with a dot; a body file whose folder it can't
 tell (`-F body=@"$F"`, `--input $DIR/x.json`, `-F body=@$f.md`) is denied, with the advice to name
-the folder literally. A body file the shell may expand to several words (`@$TMPDIR/*.md`) asks,
+the folder literally. A body file the shell may expand to several words (`@/tmp/claude-1000/*.md`) asks,
 and so does a relative path when the hook gets no working directory.
+
+These deny lines of the [base settings](rules.md#base-settings) (and of an overlay built on them)
+are covered by the gate from 0.14.0 on and can go once it is installed: `gh api` with `merge`,
+`Merge`, `delete`, `DELETE`, `protection`, `ruleset`, `Ruleset`, `collaborators`, `secrets`,
+`hooks`, `environments`, `--input`, `query=@`, and the `=@` body-file paths. Set
+`PROFILE_GATE_FILE_ROOTS` first if agents send body files from their clones. These stay, because
+the gate doesn't cover them: `force`, `visibility`, `archived`, `/keys` and `_keys` outside
+`user/` and deploy keys, `$(` and backticks in `gh api`, `gh` body files of other commands
+(`--body-file`, `gh issue ... -F`), and all non-`gh api` lines.
 
 Changed in 0.14.0: before, these calls passed the gate (the overlay's permission rules denied
 some of them by substring, e.g. `gh api *merge*`, `gh api *--input*`, `gh api *=@~*`); merges
@@ -768,26 +812,25 @@ and cache:
 ```text
 Call                                         Branches
 -------------------------------------------  ----------------------------------------------------
-POST, PATCH, DELETE                          the ref in the endpoint: heads/<branch> is the
+POST, PATCH                                  the ref in the endpoint: heads/<branch> is the
 repos/<o>/<r>/git/refs/<ref>                 branch; tags/... and other refs are none
 POST repos/<o>/<r>/git/refs                  the ref field (-f ref=refs/heads/<branch>) or the
                                              ref key of the --input body: refs/heads/<branch>
                                              is the branch; refs/tags/... and other refs/...
                                              are none
-PUT, DELETE repos/<o>/<r>/contents/<path>    the branch field (-f branch=<branch>) or the branch
+PUT repos/<o>/<r>/contents/<path>            the branch field (-f branch=<branch>) or the branch
                                              key of the --input body; without one, the call
                                              writes the default branch, which is always denied
-POST repos/<o>/<r>/merges                    the base field or key: the branch the merge commit
-                                             lands on
-POST repos/<o>/<r>/merge-upstream            the branch field or key: the fork's branch synced
 POST repos/<o>/<r>/branches/<b>/rename       <b> (also percent-decoded, release%2F1) and the
                                              new_name field or key
 ```
 
 These are all the `gh api` REST calls the check covers. Other calls that change branches, such as
-`PUT pulls/<n>/update-branch` (a PR's head branch) and GraphQL mutations, are gated by profile only
-(see [What it checks](#what-it-checks)); `PUT pulls/<n>/merge` is a PR merge, which GitHub applies
-to the PR's base under its rulesets.
+`PUT pulls/<n>/update-branch` (a PR's head branch) and ref-changing GraphQL mutations, are gated by
+profile only (see [What it checks](#what-it-checks)). Deletes (`DELETE git/refs/...`, `DELETE
+contents/...`), merges (`PUT pulls/<n>/merge`, `POST merges`) and fork syncs (`POST
+merge-upstream`) are denied before any branch lookup (see [Hard denies](#hard-denies)); with a
+method the gate can't expand they ask.
 
 How the gate reads a call:
 
@@ -822,14 +865,13 @@ It asks because it can't tell the branch, as for unclear push targets:
 - a typed `-F` value gh sends as JSON `true`, `false`, `null` or a number, or `-F
   branch=@<file>` that can't be read;
 - `{branch}` on a detached HEAD;
-- a `POST git/refs` without a ref, and `PATCH` or `DELETE` on `git/refs` without one in the
-  endpoint;
-- a `merges`, `merge-upstream` or `rename` call without its `base`, `branch` or `new_name`;
+- a `POST git/refs` without a ref, and `PATCH` on `git/refs` without one in the endpoint;
+- a `rename` call without its `new_name`;
 - calls to `repositories/<id>/...` routes, as before.
 
-The ask names the field the route reads (`-f base=<branch>` for `merges`, `-f new_name=<branch>`
-for a rename). Only a contents write without its `branch` writes the default branch; for the other
-routes a body without the key reads the fields given, or asks if there are none.
+The ask names the field the route reads (`-f new_name=<branch>` for a rename). Only a contents
+write without its `branch` writes the default branch; for the other routes a body without the key
+reads the fields given, or asks if there are none.
 
 It asks because the branch gh sends may differ from the one it reads at hook time, unless a branch
 it reads is protected anyway (then it denies):
