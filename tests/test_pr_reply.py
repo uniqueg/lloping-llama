@@ -7,6 +7,7 @@ file and logs every call (arguments and standard input). No test reaches GitHub.
 from __future__ import annotations
 
 import errno
+import fcntl
 import json
 import os
 import pwd
@@ -402,6 +403,12 @@ def test_refuses_a_symlink(gh: Gh, body: Path) -> None:
         ".git-credentials",
         ".credentials.json",
         "credentials.tfrc.json",
+        "kubeconfig",
+        "prod.KubeConfig.yaml",
+        "terraform.tfstate",
+        "terraform.tfstate.backup",
+        "secrets.md",
+        "github_token.txt",
     ],
 )
 def test_refuses_secret_like_names(gh: Gh, tmp_path: Path, name: str) -> None:
@@ -445,11 +452,70 @@ def test_refuses_secret_folders_in_home(
 
 
 def test_secret_folders_of_both_homes() -> None:
-    """The account's home folder from the password database counts too, whatever HOME says."""
-    folders = pr_reply.secret_folders({"HOME": "/elsewhere"})
-    account = Path(pwd.getpwuid(os.getuid()).pw_dir)
-    assert Path("/elsewhere/.ssh") in folders
-    assert account / ".ssh" in folders
+    """``~/`` expands to the account's home folder too, whatever HOME says."""
+    folders = pr_reply.secret_folders({"HOME": "/elsewhere", "PR_REPLY_DENY_DIRS": "~/p"})
+    account = Path(os.path.realpath(pwd.getpwuid(os.getuid()).pw_dir))
+    assert folders == [Path("/elsewhere/p"), account / "p"]
+
+
+def test_secret_folders_are_listed_once() -> None:
+    """HOME equal to the account's home folder gives each folder once."""
+    account = pwd.getpwuid(os.getuid()).pw_dir
+    folders = pr_reply.secret_folders({"HOME": account, "PR_REPLY_DENY_DIRS": "~/p:~/p"})
+    assert folders == [Path(os.path.realpath(account)) / "p"]
+
+
+def test_secret_folders_without_deny_dirs() -> None:
+    """Without PR_REPLY_DENY_DIRS there are no extra folders (hidden folders are refused anyway)."""
+    assert pr_reply.secret_folders({"HOME": "/elsewhere"}) == []
+
+
+def test_secret_folders_without_account_entry(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An account missing from the password database (e.g. a container) falls back to HOME.
+
+    Args:
+        monkeypatch: pytest's monkeypatch fixture.
+    """
+
+    def missing(uid: int) -> pwd.struct_passwd:
+        raise KeyError(uid)
+
+    monkeypatch.setattr(pwd, "getpwuid", missing)
+    folders = pr_reply.secret_folders({"HOME": "/elsewhere", "PR_REPLY_DENY_DIRS": "~/p:~"})
+    assert folders == [Path("/elsewhere/p"), Path("/elsewhere")]
+
+
+def test_deny_dirs_are_resolved(gh: Gh, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A PR_REPLY_DENY_DIRS entry that is a symlink protects the folder it leads to."""
+    real = tmp_path / "private"
+    real.mkdir()
+    (tmp_path / "link").symlink_to(real, target_is_directory=True)
+    path = real / "a.md"
+    path.write_text("x\n")
+    monkeypatch.setenv("PR_REPLY_DENY_DIRS", str(tmp_path / "link"))
+    status, _, err = reply(path)
+    assert status == 1
+    assert err == [f"pr-reply: refused body file {path}: it is in a secret folder"]
+    assert gh.calls() == []
+
+
+@pytest.mark.parametrize("entry", ["relative/dir", "~bob/private", "./x"])
+def test_deny_dirs_must_be_absolute(
+    gh: Gh, body: Path, monkeypatch: pytest.MonkeyPatch, entry: str
+) -> None:
+    """Relative and ``~user`` entries in PR_REPLY_DENY_DIRS are usage errors (exit 2).
+
+    Args:
+        gh: The gh stub.
+        body: The body file.
+        monkeypatch: pytest's monkeypatch fixture.
+        entry: The entry.
+    """
+    monkeypatch.setenv("PR_REPLY_DENY_DIRS", f"/abs:{entry}")
+    with pytest.raises(SystemExit) as exc:
+        reply(body)
+    assert exc.value.code == 2
+    assert gh.calls() == []
 
 
 def test_extra_deny_folders(gh: Gh, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -467,9 +533,9 @@ def test_extra_deny_folders(gh: Gh, tmp_path: Path, monkeypatch: pytest.MonkeyPa
 
 
 def test_secret_folders_without_home() -> None:
-    """Without HOME, the account's home folder still counts."""
-    folders = pr_reply.secret_folders({})
-    assert Path(pwd.getpwuid(os.getuid()).pw_dir) / ".gnupg" in folders
+    """Without HOME, ``~/`` still expands to the account's home folder."""
+    folders = pr_reply.secret_folders({"PR_REPLY_DENY_DIRS": "~/p"})
+    assert folders == [Path(os.path.realpath(pwd.getpwuid(os.getuid()).pw_dir)) / "p"]
 
 
 def test_refuses_a_secret_folder_reached_through_a_symlinked_folder(
@@ -499,11 +565,10 @@ def test_refuses_a_secret_folder_reached_through_a_symlinked_folder(
         "/home/x/.azure/a.md",
     ],
 )
-def test_refuses_system_and_credential_folders(gh: Gh, path: str) -> None:
-    """Paths under /proc, /sys, /dev or any .ssh, .gnupg, .aws, .kube folder are refused.
+def test_refuses_system_and_credential_folders(path: str) -> None:
+    """Paths under /proc or in hidden folders (.aws, .kube, .claude-*, .docker, ...) are refused.
 
     Args:
-        gh: The gh stub.
         path: The path.
     """
     assert pr_reply.secret_reason(Path(path), Path(path), []) == "it is in a secret folder"
@@ -554,34 +619,86 @@ def test_refuses_a_parent_swapped_for_a_symlink(
     assert gh.calls() == []
 
 
-@pytest.mark.parametrize("swap", [False, True])
-def test_swap_check_without_proc(
-    gh: Gh, body: Path, monkeypatch: pytest.MonkeyPatch, swap: bool
-) -> None:
-    """Without /proc/self/fd, the opened file must be the checked one (same device and inode).
+def no_proc(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make /proc/self/fd look missing, as on macOS.
+
+    Args:
+        monkeypatch: pytest's monkeypatch fixture.
+    """
+    real_readlink = os.readlink
+
+    def readlink(path: str) -> str:
+        if path.startswith("/proc/self/fd/"):
+            raise FileNotFoundError(path)
+        return real_readlink(path)
+
+    monkeypatch.setattr(os, "readlink", readlink)
+
+
+def test_refuses_without_a_kernel_path(gh: Gh, body: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Without /proc/self/fd and F_GETPATH, the opened file can't be checked: refused.
 
     Args:
         gh: The gh stub.
         body: The body file.
         monkeypatch: pytest's monkeypatch fixture.
-        swap: Whether the file is replaced after the open.
     """
-    real_readlink = os.readlink
-
-    def no_proc(path: str) -> str:
-        if path.startswith("/proc/self/fd/"):
-            if swap:
-                body.unlink()
-            raise FileNotFoundError(path)
-        return real_readlink(path)
-
-    monkeypatch.setattr(os, "readlink", no_proc)
+    no_proc(monkeypatch)
+    monkeypatch.delattr(fcntl, "F_GETPATH", raising=False)
     status, _, err = reply(body)
-    if swap:
+    assert status == 1
+    assert err == [f"pr-reply: refused body file {body}: can't check which file it opened"]
+    assert gh.calls() == []
+
+
+@pytest.mark.parametrize("secret", [False, True])
+def test_kernel_path_from_f_getpath(
+    gh: Gh, body: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, secret: bool
+) -> None:
+    """Without /proc/self/fd (macOS), F_GETPATH tells which file was opened.
+
+    Args:
+        gh: The gh stub.
+        body: The body file.
+        tmp_path: pytest's temporary directory.
+        monkeypatch: pytest's monkeypatch fixture.
+        secret: Whether the opened file is in a secret folder (swapped after the checks).
+    """
+    no_proc(monkeypatch)
+    opened = tmp_path / ".ssh" / "notes.md" if secret else body
+    monkeypatch.setattr(fcntl, "F_GETPATH", 50, raising=False)
+
+    def fake_fcntl(fd: int, cmd: int, arg: bytes) -> bytes:
+        assert (cmd, len(arg)) == (50, 1024)
+        return os.fsencode(opened).ljust(len(arg), b"\0")
+
+    monkeypatch.setattr(fcntl, "fcntl", fake_fcntl)
+    status, _, err = reply(body)
+    if secret:
         assert status == 1
         assert err == [f"pr-reply: refused body file {body}: it changed while it was read"]
     else:
-        assert status == 0
+        assert (status, err) == (0, [])
+
+
+def test_f_getpath_failure(gh: Gh, body: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An F_GETPATH that fails counts as no kernel path: refused.
+
+    Args:
+        gh: The gh stub.
+        body: The body file.
+        monkeypatch: pytest's monkeypatch fixture.
+    """
+    no_proc(monkeypatch)
+    monkeypatch.setattr(fcntl, "F_GETPATH", 50, raising=False)
+
+    def broken(fd: int, cmd: int, arg: bytes) -> bytes:
+        raise OSError(errno.EBADF, "bad")
+
+    monkeypatch.setattr(fcntl, "fcntl", broken)
+    status, _, err = reply(body)
+    assert status == 1
+    assert err == [f"pr-reply: refused body file {body}: can't check which file it opened"]
 
 
 def test_realpath_failure(gh: Gh, body: Path, monkeypatch: pytest.MonkeyPatch) -> None:

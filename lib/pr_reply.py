@@ -17,8 +17,9 @@ The command reads the body file itself and hands the text to ``gh`` on standard 
 never match. It refuses symlinks, hard-linked files, anything but regular files, files over
 64 KiB, text that isn't UTF-8 (or holds NUL bytes), empty bodies, hidden or secret-like file
 names, files in hidden folders (except ``.git`` and ``.github``), in ``/proc``, ``/sys`` or
-``/dev`` or in the folders that ``PR_REPLY_DENY_DIRS`` names (colon-separated, ``~/``
-expanded), and checks the file it opened again; it never prints the content of a refused file.
+``/dev`` or in the folders that ``PR_REPLY_DENY_DIRS`` names (colon-separated, absolute or
+``~/``), and checks the file it opened again (refusing where the kernel can't name it); it never
+prints the content of a refused file.
 
 Exit status: 0 on success, 1 when it refuses or ``gh`` fails, 2 on usage errors.
 """
@@ -26,7 +27,9 @@ Exit status: 0 on success, 1 when it refuses or ``gh`` fails, 2 on usage errors.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import errno
+import fcntl
 import fnmatch
 import json
 import os
@@ -56,13 +59,22 @@ BOT_LOGINS = frozenset(
 
 # Secret-like file names (matched against the lower-case name); hidden names (.env, .netrc,
 # .vault-token, .git-credentials, ...) are refused as a whole
-SECRET_NAMES = ("*.pem", "*.key", "id_*", "*.p12", "*.pfx", "*credential*")
+SECRET_NAMES = (
+    "*.pem",
+    "*.key",
+    "id_*",
+    "*.p12",
+    "*.pfx",
+    "*credential*",
+    "*kubeconfig*",
+    "*.tfstate*",
+    "secret*",
+    "*token*",
+)
 # Hidden folders are refused wherever they are (.ssh, .config, .gnupg, .aws, .docker, .claude*,
 # ...), except these, which hold repository content
 HIDDEN_FOLDERS_ALLOWED = frozenset({".git", ".github"})
-# Folders below the home folder whose files are never sent (hidden, so covered above too); add
-# your own with PR_REPLY_DENY_DIRS (colon-separated, ~ expanded)
-HOME_SECRET_FOLDERS = (".ssh", ".config", ".gnupg")
+# Add folders of your own with PR_REPLY_DENY_DIRS (colon-separated, absolute or ~/)
 SYSTEM_FOLDERS = (Path("/proc"), Path("/sys"), Path("/dev"))
 
 REPO_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9._-]+$")
@@ -148,26 +160,35 @@ def is_bot(login: str, typename: str) -> bool:
 
 
 def secret_folders(environ: Mapping[str, str]) -> list[Path]:
-    """List the secret folders below the home folders.
+    """List the folders that ``PR_REPLY_DENY_DIRS`` names, with symlinks resolved.
 
-    Both ``$HOME`` and the account's home folder from the password database count, so a
-    changed ``HOME`` doesn't open the real one.
+    ``~`` and ``~/`` expand to both ``$HOME`` and the account's home folder from the password
+    database, so a changed ``HOME`` doesn't open the real one.
 
     Args:
         environ: The environment.
 
     Returns:
         The folders.
+
+    Raises:
+        ValueError: If an entry is neither absolute nor ``~`` or ``~/...``.
     """
-    homes = [Path(pwd.getpwuid(os.getuid()).pw_dir)]
-    if environ.get("HOME"):
-        homes.append(Path(environ["HOME"]))
-    folders = [home / sub for home in homes for sub in HOME_SECRET_FOLDERS]
+    homes = [environ["HOME"]] if environ.get("HOME") else []
+    # No password database entry (e.g. in a container): HOME only
+    with contextlib.suppress(KeyError):
+        homes.append(pwd.getpwuid(os.getuid()).pw_dir)
+    folders: list[Path] = []
     for item in filter(None, environ.get("PR_REPLY_DENY_DIRS", "").split(":")):
         if item == "~" or item.startswith("~/"):
-            folders += [home / item[2:] for home in homes]
+            paths = [os.path.join(home, item[2:]) for home in homes]
+        elif os.path.isabs(item):
+            paths = [item]
         else:
-            folders.append(Path(item))
+            raise ValueError(f"PR_REPLY_DENY_DIRS: not an absolute or ~/ path: {item}")
+        for path in map(Path, map(os.path.realpath, paths)):
+            if path not in folders:
+                folders.append(path)
     return folders
 
 
@@ -177,7 +198,7 @@ def secret_reason(given: Path, real: Path, folders: Sequence[Path]) -> str | Non
     Args:
         given: The absolute path as given (not resolved).
         real: The path with symlinks resolved.
-        folders: The secret folders below the home folders.
+        folders: The extra secret folders (``PR_REPLY_DENY_DIRS``).
 
     Returns:
         The reason, or None if the path doesn't look secret.
@@ -199,24 +220,34 @@ def secret_reason(given: Path, real: Path, folders: Sequence[Path]) -> str | Non
 def opened_path(fd: int) -> Path | None:
     """Find the path of an open file, as the kernel sees it.
 
+    Uses ``/proc/self/fd`` (Linux), else ``fcntl.F_GETPATH`` (macOS).
+
     Args:
         fd: The file descriptor.
 
     Returns:
-        The path, or None where ``/proc/self/fd`` is missing (e.g. macOS).
+        The path, or None where the kernel can't tell.
     """
     try:
         return Path(os.readlink(f"/proc/self/fd/{fd}"))
     except OSError:
+        pass
+    get_path = getattr(fcntl, "F_GETPATH", None)
+    if get_path is None:
         return None
+    try:
+        buffer = fcntl.fcntl(fd, get_path, bytes(1024))
+    except OSError:
+        return None
+    return Path(os.fsdecode(buffer.split(b"\0", 1)[0]))
 
 
-def read_body(name: str, environ: Mapping[str, str]) -> str:
+def read_body(name: str, folders: Sequence[Path]) -> str:
     """Read and check a body file.
 
     Args:
         name: The path as given on the command line.
-        environ: The environment.
+        folders: The extra secret folders (``PR_REPLY_DENY_DIRS``).
 
     Returns:
         The body text.
@@ -228,7 +259,6 @@ def read_body(name: str, environ: Mapping[str, str]) -> str:
     def refuse(reason: str) -> Refused:
         return Refused(f"refused body file {name}: {reason}")
 
-    folders = secret_folders(environ)
     try:
         given = Path(os.path.abspath(name))
         real = Path(os.path.realpath(name))
@@ -256,13 +286,8 @@ def read_body(name: str, environ: Mapping[str, str]) -> str:
         # elsewhere (O_NOFOLLOW covers only the last part): check the file that was opened
         opened = opened_path(fd)
         if opened is None:
-            try:
-                same = os.path.samestat(info, os.stat(real))
-            except OSError:
-                same = False
-            if not same:
-                raise refuse("it changed while it was read")
-        elif secret_reason(opened, opened, folders):
+            raise refuse("can't check which file it opened")
+        if secret_reason(opened, opened, folders):
             raise refuse("it changed while it was read")
         if info.st_size > MAX_BYTES:
             raise refuse("it is larger than 64 KiB")
@@ -536,11 +561,16 @@ def main(
     if not args.list and not (args.comment and args.body_file):
         parser.error("give --list, or --comment and --body-file")
 
+    if not args.list:
+        try:
+            folders = secret_folders(os.environ if environ is None else environ)
+        except ValueError as exc:
+            parser.error(str(exc))
     try:
         if args.list:
             list_threads(fetch(args.repo, args.pr), args.repo, args.pr, out)
         else:
-            text = read_body(args.body_file, os.environ if environ is None else environ)
+            text = read_body(args.body_file, folders)
             pr = fetch(args.repo, args.pr)
             reply(pr, args.repo, args.pr, args.comment, text, not args.no_resolve, out)
     except Refused as exc:
