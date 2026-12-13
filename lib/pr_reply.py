@@ -14,9 +14,11 @@ one replies to a thread and, by default, resolves it.
 
 The command reads the body file itself and hands the text to ``gh`` on standard input, so no
 ``gh`` call names a file (``-F body=@<file>``) and permission rules that deny such uploads
-never match. It refuses symlinks, anything but regular files, files over 64 KiB, text that
-isn't UTF-8 (or holds NUL bytes), empty bodies, secret-like file names and files in secret
-folders, and never prints the content of a refused file.
+never match. It refuses symlinks, hard-linked files, anything but regular files, files over
+64 KiB, text that isn't UTF-8 (or holds NUL bytes), empty bodies, hidden or secret-like file
+names, files in hidden folders (except ``.git`` and ``.github``), in ``/proc``, ``/sys`` or
+``/dev`` or in the folders that ``PR_REPLY_DENY_DIRS`` names (colon-separated, ``~/``
+expanded), and checks the file it opened again; it never prints the content of a refused file.
 
 Exit status: 0 on success, 1 when it refuses or ``gh`` fails, 2 on usage errors.
 """
@@ -52,12 +54,15 @@ BOT_LOGINS = frozenset(
     }
 )
 
-# Secret-like file names (matched against the lower-case name)
-SECRET_NAMES = (".env*", "*.pem", "*.key", "id_*", ".netrc", ".pgpass", "*.p12", "*.pfx")
-# Folders below the home folder whose files are never sent
-HOME_SECRET_FOLDERS = (".ssh", ".config", ".gnupg", "Work/private")
-# Folders that are secret wherever they are, and system folders
-SECRET_FOLDER_NAMES = frozenset({".ssh", ".gnupg", ".aws", ".kube"})
+# Secret-like file names (matched against the lower-case name); hidden names (.env, .netrc,
+# .vault-token, .git-credentials, ...) are refused as a whole
+SECRET_NAMES = ("*.pem", "*.key", "id_*", "*.p12", "*.pfx", "*credential*")
+# Hidden folders are refused wherever they are (.ssh, .config, .gnupg, .aws, .docker, .claude*,
+# ...), except these, which hold repository content
+HIDDEN_FOLDERS_ALLOWED = frozenset({".git", ".github"})
+# Folders below the home folder whose files are never sent (hidden, so covered above too); add
+# your own with PR_REPLY_DENY_DIRS (colon-separated, ~ expanded)
+HOME_SECRET_FOLDERS = (".ssh", ".config", ".gnupg")
 SYSTEM_FOLDERS = (Path("/proc"), Path("/sys"), Path("/dev"))
 
 REPO_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9._-]+$")
@@ -157,7 +162,13 @@ def secret_folders(environ: Mapping[str, str]) -> list[Path]:
     homes = [Path(pwd.getpwuid(os.getuid()).pw_dir)]
     if environ.get("HOME"):
         homes.append(Path(environ["HOME"]))
-    return [home / sub for home in homes for sub in HOME_SECRET_FOLDERS]
+    folders = [home / sub for home in homes for sub in HOME_SECRET_FOLDERS]
+    for item in filter(None, environ.get("PR_REPLY_DENY_DIRS", "").split(":")):
+        if item == "~" or item.startswith("~/"):
+            folders += [home / item[2:] for home in homes]
+        else:
+            folders.append(Path(item))
+    return folders
 
 
 def secret_reason(given: Path, real: Path, folders: Sequence[Path]) -> str | None:
@@ -172,15 +183,32 @@ def secret_reason(given: Path, real: Path, folders: Sequence[Path]) -> str | Non
         The reason, or None if the path doesn't look secret.
     """
     for path in (given, real):
-        if any(fnmatch.fnmatch(path.name.lower(), pattern) for pattern in SECRET_NAMES):
+        name = path.name.lower()
+        if name.startswith(".") or any(fnmatch.fnmatch(name, p) for p in SECRET_NAMES):
             return "its name looks like a secret"
     for path in (given, real):
-        if SECRET_FOLDER_NAMES.intersection(path.parts[:-1]):
+        hidden = {part for part in path.parts[:-1] if part.startswith(".")}
+        if hidden - HIDDEN_FOLDERS_ALLOWED:
             return "it is in a secret folder"
         for folder in (*SYSTEM_FOLDERS, *folders):
             if path.is_relative_to(folder):
                 return "it is in a secret folder"
     return None
+
+
+def opened_path(fd: int) -> Path | None:
+    """Find the path of an open file, as the kernel sees it.
+
+    Args:
+        fd: The file descriptor.
+
+    Returns:
+        The path, or None where ``/proc/self/fd`` is missing (e.g. macOS).
+    """
+    try:
+        return Path(os.readlink(f"/proc/self/fd/{fd}"))
+    except OSError:
+        return None
 
 
 def read_body(name: str, environ: Mapping[str, str]) -> str:
@@ -196,13 +224,17 @@ def read_body(name: str, environ: Mapping[str, str]) -> str:
     Raises:
         Refused: If the file is refused; the message never holds its content.
     """
-    given = Path(os.path.abspath(name))
-    real = Path(os.path.realpath(name))
 
     def refuse(reason: str) -> Refused:
         return Refused(f"refused body file {name}: {reason}")
 
-    reason = secret_reason(given, real, secret_folders(environ))
+    folders = secret_folders(environ)
+    try:
+        given = Path(os.path.abspath(name))
+        real = Path(os.path.realpath(name))
+    except OSError as exc:
+        raise refuse(f"can't read it ({errno.errorcode.get(exc.errno or 0, exc)})") from None
+    reason = secret_reason(given, real, folders)
     if reason:
         raise refuse(reason)
     try:
@@ -218,6 +250,20 @@ def read_body(name: str, environ: Mapping[str, str]) -> str:
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode):
             raise refuse("it isn't a regular file")
+        if info.st_nlink > 1:
+            raise refuse("it has more than one hard link")
+        # A parent folder swapped for a symlink between the checks and the open would lead
+        # elsewhere (O_NOFOLLOW covers only the last part): check the file that was opened
+        opened = opened_path(fd)
+        if opened is None:
+            try:
+                same = os.path.samestat(info, os.stat(real))
+            except OSError:
+                same = False
+            if not same:
+                raise refuse("it changed while it was read")
+        elif secret_reason(opened, opened, folders):
+            raise refuse("it changed while it was read")
         if info.st_size > MAX_BYTES:
             raise refuse("it is larger than 64 KiB")
         data = os.read(fd, MAX_BYTES + 1)

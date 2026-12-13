@@ -6,6 +6,7 @@ file and logs every call (arguments and standard input). No test reaches GitHub.
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import pwd
@@ -388,7 +389,20 @@ def test_refuses_a_symlink(gh: Gh, body: Path) -> None:
 
 @pytest.mark.parametrize(
     "name",
-    [".env", ".env.local", "server.pem", "tls.KEY", "id_ed25519", "id_rsa.pub", ".netrc", "a.p12"],
+    [
+        ".env",
+        ".env.local",
+        "server.pem",
+        "tls.KEY",
+        "id_ed25519",
+        "id_rsa.pub",
+        ".netrc",
+        "a.p12",
+        ".vault-token",
+        ".git-credentials",
+        ".credentials.json",
+        "credentials.tfrc.json",
+    ],
 )
 def test_refuses_secret_like_names(gh: Gh, tmp_path: Path, name: str) -> None:
     """Files with secret-like names are refused without printing their content.
@@ -407,9 +421,7 @@ def test_refuses_secret_like_names(gh: Gh, tmp_path: Path, name: str) -> None:
     assert gh.calls() == []
 
 
-@pytest.mark.parametrize(
-    "sub", [".ssh/notes.md", ".config/gh/hosts.yml", ".gnupg/x", "Work/private/a.md"]
-)
+@pytest.mark.parametrize("sub", [".ssh/notes.md", ".config/gh/hosts.yml", ".gnupg/x"])
 def test_refuses_secret_folders_in_home(
     gh: Gh, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sub: str
 ) -> None:
@@ -438,7 +450,20 @@ def test_secret_folders_of_both_homes() -> None:
     account = Path(pwd.getpwuid(os.getuid()).pw_dir)
     assert Path("/elsewhere/.ssh") in folders
     assert account / ".ssh" in folders
-    assert account / "Work" / "private" in folders
+
+
+def test_extra_deny_folders(gh: Gh, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """PR_REPLY_DENY_DIRS adds folders (colon-separated, ~ expanded, empty parts ignored)."""
+    home = tmp_path / "home"
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("PR_REPLY_DENY_DIRS", f"::~/Work/private:{tmp_path / 'other'}")
+    for sub in (home / "Work" / "private" / "a.md", tmp_path / "other" / "b.md"):
+        sub.parent.mkdir(parents=True)
+        sub.write_text("x\n")
+        status, _, err = reply(sub)
+        assert status == 1
+        assert err == [f"pr-reply: refused body file {sub}: it is in a secret folder"]
+    assert gh.calls() == []
 
 
 def test_secret_folders_without_home() -> None:
@@ -463,7 +488,17 @@ def test_refuses_a_secret_folder_reached_through_a_symlinked_folder(
     assert err == [f"pr-reply: refused body file {path}: it is in a secret folder"]
 
 
-@pytest.mark.parametrize("path", ["/proc/self/environ", "/home/x/.aws/notes", "/srv/a/.kube/c.md"])
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/proc/self/environ",
+        "/home/x/.aws/notes",
+        "/srv/a/.kube/c.md",
+        "/home/x/.claude-academic/notes.md",
+        "/home/x/.docker/config.json",
+        "/home/x/.azure/a.md",
+    ],
+)
 def test_refuses_system_and_credential_folders(gh: Gh, path: str) -> None:
     """Paths under /proc, /sys, /dev or any .ssh, .gnupg, .aws, .kube folder are refused.
 
@@ -472,6 +507,93 @@ def test_refuses_system_and_credential_folders(gh: Gh, path: str) -> None:
         path: The path.
     """
     assert pr_reply.secret_reason(Path(path), Path(path), []) == "it is in a secret folder"
+
+
+def test_git_and_github_folders_are_fine(gh: Gh, tmp_path: Path) -> None:
+    """Body files in a clone's .git or .github folder are fine (agents write them there)."""
+    for sub in (".git/R620.md", ".github/reply.md"):
+        path = tmp_path / "clone" / sub
+        path.parent.mkdir(parents=True)
+        path.write_text("Fixed.\n")
+        assert reply(path)[0] == 0
+
+
+def test_refuses_hard_links(gh: Gh, body: Path) -> None:
+    """A file with a second hard link may be a secret file under another name."""
+    os.link(body, body.parent / "second.md")
+    status, _, err = reply(body)
+    assert status == 1
+    assert err == [f"pr-reply: refused body file {body}: it has more than one hard link"]
+    assert gh.calls() == []
+
+
+def test_refuses_a_parent_swapped_for_a_symlink(
+    gh: Gh, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A parent folder swapped for a symlink to a secret folder after the checks is caught."""
+    home = tmp_path / "home"
+    (home / ".ssh").mkdir(parents=True)
+    (home / ".ssh" / "notes.md").write_text("hunter2\n")
+    monkeypatch.setenv("HOME", str(home))
+    folder = tmp_path / "d"
+    folder.mkdir()
+    (folder / "notes.md").write_text("harmless\n")
+    real_open = os.open
+
+    def swap_then_open(path: str, flags: int, *args: int) -> int:
+        (folder / "notes.md").unlink()
+        folder.rmdir()
+        folder.symlink_to(home / ".ssh", target_is_directory=True)
+        return real_open(path, flags, *args)
+
+    monkeypatch.setattr(os, "open", swap_then_open)
+    path = folder / "notes.md"
+    status, _, err = reply(path)
+    assert status == 1
+    assert err == [f"pr-reply: refused body file {path}: it changed while it was read"]
+    assert gh.calls() == []
+
+
+@pytest.mark.parametrize("swap", [False, True])
+def test_swap_check_without_proc(
+    gh: Gh, body: Path, monkeypatch: pytest.MonkeyPatch, swap: bool
+) -> None:
+    """Without /proc/self/fd, the opened file must be the checked one (same device and inode).
+
+    Args:
+        gh: The gh stub.
+        body: The body file.
+        monkeypatch: pytest's monkeypatch fixture.
+        swap: Whether the file is replaced after the open.
+    """
+    real_readlink = os.readlink
+
+    def no_proc(path: str) -> str:
+        if path.startswith("/proc/self/fd/"):
+            if swap:
+                body.unlink()
+            raise FileNotFoundError(path)
+        return real_readlink(path)
+
+    monkeypatch.setattr(os, "readlink", no_proc)
+    status, _, err = reply(body)
+    if swap:
+        assert status == 1
+        assert err == [f"pr-reply: refused body file {body}: it changed while it was read"]
+    else:
+        assert status == 0
+
+
+def test_realpath_failure(gh: Gh, body: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A path that can't be resolved (e.g. a folder removed meanwhile) is refused cleanly."""
+
+    def broken(path: str) -> str:
+        raise FileNotFoundError(errno.ENOENT, "gone", path)
+
+    monkeypatch.setattr(os.path, "realpath", broken)
+    status, _, err = reply(body)
+    assert status == 1
+    assert err == [f"pr-reply: refused body file {body}: can't read it (ENOENT)"]
 
 
 def test_refuses_a_large_file(gh: Gh, body: Path) -> None:
