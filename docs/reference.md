@@ -87,6 +87,15 @@ conventions-for     python3    conventions-for [<repo> [<base>]] [--path <path>]
                                and org layers and the repository's own guides, most
                                specific first (exit 1 if an entry is invalid); see
                                Conventions; module in lib/conventions_for.py
+pr-reply            python3    pr-reply --repo <owner>/<repo> --pr <n> --list: open review
+                    >= 3.10,   threads (first comment ID, author, bot or user, path:line);
+                    gh         pr-reply ... --comment <id> --body-file <file> [--no-resolve]:
+                               replies to that comment's thread and resolves it if a bot
+                               started it; only on PRs of the current gh user; reads the file
+                               itself (regular UTF-8 file of at most 64 KiB, no symlinks or
+                               secret-like paths) and sends it on stdin, so no gh call
+                               uploads a file; see Permissions below; module in
+                               lib/pr_reply.py
 claude-notify       bash, jq,  claude-notify "<message>": push notification via ntfy; the URL
                     curl       (and an optional token) come from ~/.config/claude-notify/config
                                (NTFY_URL=..., NTFY_TOKEN=...; override: CLAUDE_NOTIFY_CONFIG),
@@ -101,7 +110,14 @@ The repo policy engine (`repo-policy`) lives in `policy/`; it isn't in `bin/` be
 dependencies (PyYAML, jsonschema): install it with `pip install ./policy`. See
 [Repo policy engine](policy.md).
 
-Files in `bin/` are on the Bash tool's PATH while the plugin is enabled. Plugins can't set the
+Files in `bin/` are on the Bash tool's PATH while the plugin is enabled.
+
+`pr-reply` writes to GitHub, so `templates/settings.example.json`, which allows only reads, leaves
+it out. To let agents reply without a prompt, add `"Bash(pr-reply *)"` to `permissions.allow` in
+your own settings. It runs `gh` with `gh`'s login: if your Bash tool runs in a sandbox that hides
+`gh`'s config folder and lists `gh *` in `sandbox.excludedCommands`, list `pr-reply *` there too.
+Its body-file checks stand in for `gh api` deny rules on file uploads (`*=@<path>`, `--input`),
+which match only the commands Claude types, not the `gh` calls `pr-reply` makes. Plugins can't set the
 status line; see [Getting started](getting-started.md#add-the-status-line). The activity time uses
 GNU `find -printf` and is left out where that is missing (e.g. macOS).
 
