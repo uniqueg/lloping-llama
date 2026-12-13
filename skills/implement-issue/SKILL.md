@@ -79,17 +79,20 @@ AI). Wait for them: poll `gh pr view <n> --json reviews,comments` for up to 15 m
 - A PR counts as reviewed by Sourcery when its check passed and no threads are open. In the feather
   lane, don't wait for it at all. If the change is more than metadata and not in the light lane,
   also wait up to 15 minutes for a posted review (one `@sourcery-ai review` comment may nudge it).
+- Reply to and resolve their threads with `pr-reply` ("Review threads" below).
 
 **Review threads:** `pr-reply --repo <owner>/<repo> --pr <n> --list` lists the open threads with
 their first comment's ID; `pr-reply --repo <owner>/<repo> --pr <n> --comment <id> --body-file
 <file>` replies to one and resolves it if a bot started it (`--no-resolve` to keep it open). It
-works only on your own PRs.
+works only on your own PRs; reply to a person's thread only where the profile or the user allows
+posting.
 
 **Body files** (replies, comments, PR bodies): write the text to a file with the Write tool, never
 inline in a command, and never with here-documents. For `gh` (`--body-file <file>`,
 `-F body=@<file>`), keep it in the session scratchpad or `$TMPDIR` (other paths are denied),
 named by its absolute path written out; `$TMPDIR` is shared, so these files (commit messages
-too) get task-unique names, e.g. `<repo>-<issue>-<purpose>.md`.
+too) get task-unique names, e.g. `<repo>-<issue>-<purpose>.md`. GraphQL queries stay inline
+(`-F query=@<file>` is denied).
 
 **GitLab** (MRs instead of PRs, `glab` instead of `gh`):
 
