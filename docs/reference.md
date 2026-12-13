@@ -256,7 +256,11 @@ profile-gate  PreToolUse (Bash)   bash; python3 with PyYAML  denies or asks befo
                                                              merges, syncs, renames) to default or
                                                              protected branches; asks for those
                                                              where other commands share the line
-                                                             (any profile); opt-in
+                                                             (any profile); denies gh api merges,
+                                                             deletes, settings, secrets, access,
+                                                             keys and webhooks, GraphQL mutations
+                                                             outside an allow-list and body files
+                                                             outside allowed folders; opt-in
                                                              via LLOPING_LLAMA_PROFILES
 ```
 

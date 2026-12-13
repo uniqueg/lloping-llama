@@ -13,6 +13,9 @@ them. Each line says what goes wrong and what works. Copy the ones that apply in
   scripts and message files with the Write tool and run them by path.
 - **`$TMPDIR` is shared by all agents** of a session: give body and message files unique names
   (repository and issue in the name) and absolute paths, or another agent commits or posts yours.
+  For `gh api` body files, write the path out (`-F body=@/tmp/claude-<uid>/<name>`): the profile
+  gate expands `$TMPDIR` from its own environment, which may differ from the sandbox's, and
+  denies files outside `/tmp/claude-<uid>` and `PROFILE_GATE_FILE_ROOTS`.
 - **Read-only config paths**: sandboxed Bash can't write paths in `denyWrite` (agent config,
   memory); use the Write and Edit tools, which go through the permission rules instead.
 - **`.env.example` is readable**, every other `.env*` is denied (in your sandbox settings'
@@ -45,7 +48,8 @@ them. Each line says what goes wrong and what works. Copy the ones that apply in
   large queries may be refused by the permission rules.
 - **Labels**: `gh issue create --label "a,b"` takes one comma-separated string. `--blocked-by` and
   `--parent` work at creation; existing issues need the REST sub-issue calls or GraphQL
-  (`addSubIssue`, `removeBlockedBy`).
+  (`addSubIssue`, `removeBlockedBy`). Removals go through GraphQL (`removeSubIssue`,
+  `removeBlockedBy`): the profile gate denies every `gh api -X DELETE`.
 - **Issue dependencies** of existing issues:
   `POST /repos/<owner>/<repo>/issues/<n>/dependencies/blocked_by` with the blocking issue's `id`
   (not its number); list them with `gh api repos/<owner>/<repo>/issues/<n>/dependencies/blocked_by`.
