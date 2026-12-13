@@ -124,6 +124,10 @@ def roots(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         "-X PUT orgs/o/organization-roles/teams/t/1",
         "-X POST orgs/o/personal-access-token-requests/1 -f action=approve",
         "-X PUT user/codespaces/secrets/x -f encrypted_value=x",
+        "-X POST repos/you/r/actions/runners/generate-jitconfig -f name=x",
+        "-X PUT orgs/o/actions/runner-groups/1/repositories/2",
+        "-X POST orgs/o/organization-roles -f name=x",
+        "-X PUT user/installations/1/repositories/2",
         "-X PUT repos/you/r/actions/permissions -F enabled=false",
         # *collaborators*: collaborators, invitations, teams, members
         "-X PUT repos/you/r/collaborators/someone -f permission=admin",
@@ -627,3 +631,34 @@ def test_base_changes_through_graphql_variables_ask(
     assert result is not None
     assert result[0] == "ask"
     assert "base" in result[1]
+
+
+def test_values_put_in_single_quotes_dont_hide_a_mutation(
+    tmp_path: Path, profiles_list: Path
+) -> None:
+    """In single quotes gh sends $c as it is: a value that closes a string hides nothing."""
+    value = '"}) {clientMutationId} } query { viewer { login } } #'
+    for name in ("mergePullRequest", "updateRef"):
+        query = (
+            'mutation { addComment(input:{subjectId:"I_1", body:"$c"}) {clientMutationId} '
+            f'{name}(input:{{pullRequestId:"PR_1"}}) {{clientMutationId}} }}'
+        )
+        command = f"c='{value}'; gh api graphql -f query='{query}'"
+        result = run(command, tmp_path, profiles_list)
+        assert result is not None, name
+        assert result[0] == "ask", (name, result)
+
+
+def test_base_named_only_in_text_passes(tmp_path: Path, profiles_list: Path) -> None:
+    """A PR edit whose title or body names baseRefName changes no base."""
+    query = (
+        'mutation { updatePullRequest(input:{pullRequestId:"P", title:"fix baseRefName"}) '
+        "{ clientMutationId } }"
+    )
+    assert (
+        run(f"gh api graphql -f query='{query}' -f note=baseRefName", tmp_path, profiles_list)
+        is None
+    )
+    query = "mutation($i: UpdatePullRequestInput!) { updatePullRequest(, input: $i) { x } }"
+    result = run(f"gh api graphql -f query='{query}' -F i=@x.json", tmp_path, profiles_list)
+    assert result is not None

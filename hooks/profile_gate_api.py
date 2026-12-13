@@ -321,7 +321,9 @@ PROTECTION = (
 ENVIRONMENT = r"(?:secrets|variables|deployment-branch-policies|deployment_protection_rules)"
 # Actions permissions, runner tokens and OIDC claims (credentials and access)
 ACTIONS_ADMIN = (
-    r"actions/(?:permissions(?:/[^/]+){0,2}|runners/(?:registration|remove)-token"
+    r"actions/(?:permissions(?:/[^/]+){0,2}"
+    r"|runners/(?:registration-token|remove-token|generate-jitconfig)"
+    r"|runner-groups(?:/[^/]+(?:/(?:repositories|runners)(?:/[^/]+)?)?)?"
     r"|oidc/customization/[^/]+)"
 )
 DENIED_REPO_ROUTES: tuple[tuple[re.Pattern[str], frozenset[str], str], ...] = (
@@ -353,11 +355,12 @@ DENIED_REPO_ROUTES: tuple[tuple[re.Pattern[str], frozenset[str], str], ...] = (
 )
 # Whole endpoints outside a repository's routes
 ORG_ADMIN = (
-    r"hooks(?:/[^/]+(?:/(?:config|pings|deliveries/[^/]+/attempts))?)?|rulesets(?:/[^/]+)?|members/[^/]+|memberships/[^/]+"
+    r"hooks(?:/[^/]+(?:/(?:config|pings|deliveries/[^/]+/attempts))?)?"
+    r"|rulesets(?:/[^/]+)?|members/[^/]+|memberships/[^/]+"
     r"|teams(?:/[^/]+(?:/(?:repos|members|memberships)(?:/[^/]+){0,2})?)?"
     r"|outside_collaborators/[^/]+|invitations(?:/[^/]+)?"
     rf"|{SECRETS}(?:/[^/]+(?:/repositories(?:/[^/]+)?)?)?|{ACTIONS_ADMIN}"
-    r"|security-managers/teams/[^/]+|organization-roles(?:/(?:teams|users)/[^/]+)?/[^/]+"
+    r"|security-managers/teams/[^/]+|organization-roles(?:/(?:teams|users)/[^/]+)?(?:/[^/]+)?"
     r"|personal-access-token(?:-request)?s(?:/[^/]+)?"
 )
 DENIED_ROUTES: tuple[tuple[re.Pattern[str], frozenset[str], str], ...] = (
@@ -369,6 +372,7 @@ DENIED_ROUTES: tuple[tuple[re.Pattern[str], frozenset[str], str], ...] = (
         "team access",
     ),
     (_route(r"user/(?:keys|gpg_keys|ssh_signing_keys)(?:/[^/]+)?"), WRITES, "a key"),
+    (_route(r"user/installations/[^/]+/repositories/[^/]+"), WRITES, "app access"),
     (
         _route(r"user/codespaces/secrets/[^/]+(?:/repositories(?:/[^/]+)?)?"),
         WRITES,

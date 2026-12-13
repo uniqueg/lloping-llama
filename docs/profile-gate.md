@@ -88,7 +88,8 @@ merge   gh pr merge (also --auto);
         glab mr merge (and its alias accept); glab mr create --auto-merge;
         glab api PUT merge_requests/<n>/merge and POST merge_trains/merge_requests/<n>
 deny    gh api merges, deletes, and writes of settings, secrets, access, keys and
-        webhooks; GraphQL mutations outside a short allow-list (see Hard denies)
+        webhooks; GraphQL mutations outside an allow-list; body files outside the
+        allowed folders (see Hard denies)
 ```
 
 Everything else passes: other `git`, `gh` and `glab` commands, reads through `gh api` (with body
@@ -124,7 +125,7 @@ whose endpoint may go on after the substitution, so it asks where a gated route 
 for a substitution in a field value (`-f sha=$(git rev-parse HEAD) -X PUT` on `pulls/5/merge`
 asks), and for a quoted value that ends in `$` (`-f x='5$'`), which the gate can't tell from one.
 So replies typed by hand (`gh api repos/$R/pulls/$N/comments/$ID/replies -F
-body=@/tmp/claude-1000/reply.md`, with the body file in an allowed folder;
+body=@/tmp/claude-<uid>/reply.md`, with the body file in an allowed folder;
 agents use `pr-reply` for review threads, which the gate doesn't see), comments and
 issue edits through variables pass. Values of fields (`-f`, `-F`), headers, `--jq` and `--template` don't
 count (for `glab`, see [GitLab](#gitlab)), except the fields and bodies that name a branch in the
@@ -269,16 +270,16 @@ ignored). The hook's own `$TMPDIR` is no root: outside the sandbox it is often u
 Standard input (`-`, `/dev/stdin`) passes this check. Variables the gate knows (from the hook's
 environment, such as `$HOME`, and assignments earlier in the line) are expanded first; since the
 hook's `$TMPDIR` may differ from the command's, write body files' paths out
-(`/tmp/claude-1000/reply.md`) rather than `$TMPDIR/reply.md`. A file name it can't
+(`/tmp/claude-<uid>/reply.md`) rather than `$TMPDIR/reply.md`. A file name it can't
 expand in a folder it can check passes, so loops such as `for i in 1 2; do gh api ... -F
 body=@$D/$i.md; done` work, unless the name starts with a dot; a body file whose folder it can't
 tell (`-F body=@"$F"`, `--input $DIR/x.json`, `-F body=@$f.md`) is denied, with the advice to name
-the folder literally. A body file the shell may expand to several words (`@/tmp/claude-1000/*.md`) asks,
+the folder literally. A body file the shell may expand to several words (`@/tmp/claude-<uid>/*.md`) asks,
 and so does a relative path when the hook gets no working directory.
 
 These deny lines of the [base settings](rules.md#base-settings) (and of an overlay built on them)
 are covered by the gate from 0.14.0 on and can go once it is installed: `gh api` with `merge`,
-`Merge`, `delete`, `DELETE`, `protection`, `ruleset`, `Ruleset`, `collaborators`, `secrets`,
+`Merge`, `delete`, `Delete`, `DELETE`, `protection`, `Protection`, `ruleset`, `Ruleset`, `collaborators`, `secrets`,
 `hooks`, `environments`, `--input`, `query=@`, and the `=@` body-file paths. Set
 `PROFILE_GATE_FILE_ROOTS` first if agents send body files from their clones. These stay, because
 the gate doesn't cover them: `force`, `visibility`, `archived`, `/keys` and `_keys` outside

@@ -164,10 +164,11 @@ generic rules. It denies:
   letter), `DELETE`, `collaborators`, `secrets`, `hooks`, `environments`, `force`,
   `visibility`, `archived`, `/keys`, `_keys`, `--input`, `query=@` (GraphQL from a file),
   `$(` or a backtick, or `=@` file paths in home folders, `/etc`, `/root`, `/proc`, `~`,
-  `$HOME`, relative paths starting with `.`, or `.env` files (`=@/tmp/…`, `=@$TMPDIR/…` and plain
-  relative paths stay open here; the profile gate from 0.14.0 on lets `gh api` body files come
-  only from Claude Code's temporary folder and `PROFILE_GATE_FILE_ROOTS`, and covers most of
-  these lines, see [Hard denies](profile-gate.md#hard-denies)); `gh` body files (`--body-file`, `-F`) from the same folders;
+  `$HOME`, relative paths starting with `.`, or `.env` files; `gh` body files (`--body-file`,
+  `-F`) from the same folders. These lines leave `=@/tmp/…`, `=@$TMPDIR/…` and plain relative
+  paths open; the profile gate (0.14.0 and later) lets `gh api` body files come only from
+  Claude Code's temporary folder `/tmp/claude-<uid>` and `PROFILE_GATE_FILE_ROOTS`, and covers
+  most of the `gh api` lines (see [Hard denies](profile-gate.md#hard-denies));
 - force-pushes (`--force` and its abbreviations, `-f` alone or in common bundles such as
   `-uf` and `-vf`, `+refspec`, also quoted, `--mirror` and its abbreviations) and remote branch
   deletions (`--delete`, `-d`), also behind `git -C <dir>`;

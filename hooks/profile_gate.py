@@ -63,6 +63,7 @@ from profile_gate_api import (
     cut_at_substitution,
     gh_endpoints,
     graphql_mutations,
+    graphql_tokens,
 )
 from profile_gate_common import (
     BODY_RUNNERS,
@@ -3675,6 +3676,16 @@ def graphql_actions(fields: Sequence[str], ctx: Context) -> list[Action]:
     for text in graphql_queries(fields, ctx):
         names, doubt = graphql_mutations(text)
         doubts += filter(None, [doubt])
+        # The gate puts known values in for $name even in single quotes, where
+        # gh sends $name as it is; a value that closes a string may hide a
+        # field from the parser. A merging or ref-changing name the parser
+        # didn't find, anywhere in a text that runs mutations, asks
+        hidden = [
+            m
+            for m in GRAPHQL_MUTATIONS
+            if names and m not in names and re.search(rf"\b{m}\b", with_json_decoded(text))
+        ]
+        doubts += [f"cannot tell whether the GraphQL query runs {m}" for m in hidden]
         for name in names:
             if name in ALLOWED_MUTATIONS:
                 continue
@@ -3702,10 +3713,13 @@ def graphql_actions(fields: Sequence[str], ctx: Context) -> list[Action]:
     # may come in the query, in a variable's field (-f i[baseRefName]=main) or
     # in a whole input variable the gate doesn't read (input: $i)
     texts = list(map(with_json_decoded, graphql_queries(fields, ctx)))
-    others = [f for f in fields if not f.startswith("query=")]
+    keys = [f.partition("=")[0] for f in fields if not f.startswith("query=")]
     if any(re.search(r"\bupdatePullRequest\b", t) for t in texts) and (
-        any(re.search(r"\bbaseRefName\b", t) for t in [*texts, *others])
-        or any(re.search(r"\bupdatePullRequest\s*\(\s*input\s*:\s*\\?\$", t) for t in texts)
+        any(("name", "baseRefName") in graphql_tokens(t) for t in texts)
+        or any(re.search(r"\bbaseRefName\b", k) for k in keys)
+        or any(
+            re.search(r"\bupdatePullRequest\s*\([\s,]*input[\s,]*:[\s,]*\\?\$", t) for t in texts
+        )
     ):
         raise GateError("the GraphQL mutation updatePullRequest changes a PR's base by node ID")
     if asks:
