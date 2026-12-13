@@ -69,16 +69,18 @@ one is missing, the hook fails and asks before every Bash command.
 ```text
 Action  Commands
 ------  -------------------------------------------------------------------------------
-push    git push (and git aliases that run it); gh api calls that create, update or
-        delete refs (git/refs), rename branches, update a PR branch, sync a fork
-        (merge-upstream), create a release (and its tag), or write contents;
+push    git push (and git aliases that run it); gh api calls that create or update
+        refs (git/refs), rename branches, update a PR branch, create a release (and
+        its tag), or write contents;
         glab mr create with --push, --fill (unless --push=false) or
         --create-source-branch; glab mr rebase; glab mr for; glab release create;
         glab stack sync; glab api calls that create or delete branches or tags, write
         files, commits or a changelog, create a release (and its tag), or rebase an MR
-merge   gh pr merge (also --auto); gh api PUT pulls/<n>/merge and POST merges;
+merge   gh pr merge (also --auto);
         glab mr merge (and its alias accept); glab mr create --auto-merge;
         glab api PUT merge_requests/<n>/merge and POST merge_trains/merge_requests/<n>
+deny    gh api merges, deletes, and writes of settings, secrets, access, keys and
+        webhooks; GraphQL mutations outside a short allow-list (see Hard denies)
 ```
 
 Everything else passes: other `git`, `gh` and `glab` commands, reads through `gh api` and `glab
@@ -114,16 +116,17 @@ for a substitution in a field value (`-f sha=$(git rev-parse HEAD) -X PUT` on `p
 asks), and for a quoted value that ends in `$` (`-f x='5$'`), which the gate can't tell from one.
 So replies typed by hand (`gh api repos/$R/pulls/$N/comments/$ID/replies -F body=@reply.md`;
 agents use `pr-reply` for review threads, which the gate doesn't see), comments and
-issue edits through variables pass. Values of fields (`-f`, `-F`), headers, `--jq`, `--template` and `--input` don't
+issue edits through variables pass. Values of fields (`-f`, `-F`), headers, `--jq` and `--template` don't
 count (for `glab`, see [GitLab](#gitlab)), except the fields and bodies that name a branch in the
 branch writes listed under [API writes](#api-writes) (`ref`, `branch`, `base`, `new_name`); there,
 an unexpanded field name in any field asks too. A `gh api` write also asks when the
 shell may expand a brace expansion in a word other than a field value, header, `--jq` or template
 (`-X{PATCH,PATCH}`, `--input {a,b}.json`, a positional `{-fbranch=main,-fx=y}`), or a glob in the
-method (`-X PU?`). GraphQL calls (`gh api graphql`) that run a merging or ref-changing mutation
-(e.g. `mergePullRequest`, `enqueuePullRequest`, `createRef`, `createLinkedBranch`,
-`updatePullRequestBranch`), in a `query` field or an `--input` file, always ask, because they name
-their target by node ID. A JSON body is decoded, and `\uXXXX` escapes are decoded in bodies that
+method (`-X PU?`). GraphQL calls (`gh api graphql`) that run a ref-changing mutation (e.g.
+`createRef`, `createLinkedBranch`, `updatePullRequestBranch`), in a `query` field or an `--input`
+file, always ask, because they name their target by node ID; merging ones (`mergePullRequest`,
+`enqueuePullRequest`, ...) and other mutations outside the allow-list are denied (see [Hard
+denies](#hard-denies)). A JSON body is decoded, and `\uXXXX` escapes are decoded in bodies that
 aren't strict JSON too, so escapes don't hide a name. `updatePullRequest` asks when it sets
 `baseRefName`, a change of the PR's base. So does a `query` the gate can't read: `query="$(cat f)"`,
 `query="$Q"`, `-F query=@-`, a file that doesn't exist, isn't a regular file (`/dev/stdin`, a FIFO)
@@ -172,6 +175,78 @@ or backquoted substitution in double quotes didn't have quotes of its own, so `e
 an `$'...'` string after it wasn't decoded; an escaped backquote or `$` started a substitution.
 `--help` looked up a target.
 
+## Hard denies
+
+Some `gh api` calls are denied in every profile, whatever `profiles.yaml` says: agents never make
+them through `gh api`. Merges go through `gh pr merge`, which the profile and [guarded
+paths](#guarded-paths) check; settings, secrets, access, keys, webhooks and deletes stay with the
+user. The reason names the call and what it changes.
+
+```text
+Calls                                           Denied
+----------------------------------------------  ----------------------------------------------
+-X DELETE (any endpoint)                        every delete: refs, contents, releases, ...
+repos/<o>/<r>/pulls/<n>/merge (PUT),            merges and fork syncs
+  merges, merge-upstream (POST)
+repos/<o>/<r> (PATCH), transfer (POST)          repository settings, transfers
+branches/<b>/protection/..., tags/protection,   branch and tag protection, rulesets
+  rulesets
+environments/<e>/...                            environments with their secrets and policies
+actions|dependabot|codespaces/secrets|variables secrets and variables
+actions/permissions/...                         Actions permissions
+collaborators/<u>, invitations/<id>             repository access
+hooks/...                                       webhooks (create, edit, test, redeliver)
+keys (POST)                                     deploy keys
+vulnerability-alerts, automated-security-fixes, security settings
+  private-vulnerability-reporting
+orgs/<o> (PATCH); orgs/<o>/hooks, rulesets,     organisation settings, access, secrets and
+  members, memberships, teams, invitations,       webhooks
+  outside_collaborators, secrets, variables,
+  actions/permissions
+teams/<id>/...                                  team access
+user/keys, user/gpg_keys, user/ssh_signing_keys your keys
+```
+
+Repository routes count below `repos/<owner>/<repo>/` and `repositories/<id>/`, in every spelling
+listed under [What it checks](#what-it-checks); reads of all of them pass. An endpoint the gate
+can't expand asks where it may be one of these routes (`gh api -X PUT orgs/o/hooks/$(cat n)`,
+`gh api user/$(cat n)`), and so does a method it can't expand (`-X "$M"`).
+
+GraphQL mutations pass only from this allow-list: `addPullRequestReviewThreadReply`,
+`resolveReviewThread`, `unresolveReviewThread`, `addComment`, `updateIssueComment`,
+`addReaction`, `removeReaction`, `createIssue`, `updateIssue`, `closeIssue`, `reopenIssue`,
+`updatePullRequest` (a change of its base asks, see [Guarded paths](#guarded-paths)),
+`markPullRequestReadyForReview`, `convertPullRequestToDraft`, `addLabelsToLabelable`,
+`removeLabelsFromLabelable`, `addAssigneesToAssignable`, `removeAssigneesFromAssignable`,
+`addBlockedBy`, `removeBlockedBy`, `addSubIssue`, `removeSubIssue`, `reprioritizeSubIssue`,
+`addProjectV2ItemById`, `updateProjectV2ItemFieldValue` and `clearProjectV2ItemFieldValue`. The
+ref-changing mutations (`createRef`, `updateRef`, `updateRefs`, `createCommitOnBranch`,
+`updatePullRequestBranch`, `revertPullRequest`, `createLinkedBranch`) ask, as before. Every other
+mutation is denied, `deleteRef` and the merging ones included. The gate reads the top-level fields
+of every `mutation` operation in the document, with aliases resolved and strings and comments
+skipped; a document it can't read (a fragment spread at the top level of a mutation, unbalanced
+brackets) asks.
+
+Body files (`-F <key>=@<path>`, `--field <key>=@<path>`, `--input <path>`) must lie in a body-file
+root, both as written and with symbolic links resolved, and outside hidden folders other than
+`.git` and `.github`; otherwise the call is denied, a read included, since the file's content goes
+to GitHub. The roots are `$TMPDIR`, Claude Code's temporary folder `/tmp/claude-<uid>`, and the
+entries of `PROFILE_GATE_FILE_ROOTS`: a `:`-separated list of absolute paths or paths under `~/`
+(e.g. `~/Work/agent-clones`, so that body files in agent clones pass; relative entries are
+ignored). Standard input (`-`, `/dev/stdin`) passes this check. Variables the gate knows
+(`$TMPDIR`, `$HOME`, assignments earlier in the line) are expanded first. A file name it can't
+expand in a folder it can check passes, so loops such as `for i in 1 2; do gh api ... -F
+body=@$D/$i.md; done` work, unless the name starts with a dot; a body file whose folder it can't
+tell (`-F body=@"$F"`, `--input $DIR/x.json`, `-F body=@$f.md`) is denied, with the advice to name
+the folder literally. A body file the shell may expand to several words (`@$TMPDIR/*.md`) asks,
+and so does a relative path when the hook gets no working directory.
+
+Changed in 0.14.0: before, these calls passed the gate (the overlay's permission rules denied
+some of them by substring, e.g. `gh api *merge*`, `gh api *--input*`, `gh api *=@~*`); merges
+through `gh api` asked like `gh pr merge`, a `DELETE` of a feature branch or a file passed, and
+GraphQL mutations other than the merging and ref-changing ones passed. A body file passed
+wherever it was, and `--input` was never checked as a path.
+
 ## Verdicts
 
 ```text
@@ -185,6 +260,7 @@ developer                  -                            ask: ask <owner>
 contributor                deny: push to your fork      deny: the maintainers merge
 merge_asks (any profile)   -                            ask: <who> merges guarded paths
 protected branch (any)     deny: never push there       -
+hard deny (any)            deny: never through gh api   deny: merge with gh pr merge
 unknown repository         ask once per session: record its profile in profiles.yaml
 ```
 
