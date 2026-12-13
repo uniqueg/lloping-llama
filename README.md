@@ -44,7 +44,7 @@ Plugins can't set the status line, so add it to your `~/.claude/settings.json` y
 .claude-plugin/   plugin.json and marketplace.json
 agents/           adversarial-reviewer, quality-reviewer, contract-reviewer
 skills/           align-repo, architect, code-reviewer, implement-issue, message-drafts,
-                  software-engineer
+                  software-engineer, wind-down
 hooks/            slack_send_guard.py (blocks Slack sends the people file doesn't allow),
                   exit_plan_guard.py (holds ExitPlanMode while a question or offer is open),
                   profile-gate (applies the repository profiles to gh, glab and git commands),
