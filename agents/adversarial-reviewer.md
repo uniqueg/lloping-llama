@@ -29,6 +29,11 @@ Concrete ways the changed code fails or can be abused:
 - Security: authentication or authorization bypass, injection (queries,
   shell, templates, YAML), secrets in logs or errors, SSRF, unsafe
   deserialization, trusting client input, overly broad permissions.
+- Accepted security risks: a deliberate choice with a clear and serious
+  security cost (secrets or data exposed, permissions or trust widened, a
+  guard or check weakened, untrusted code run) that the PR body does not
+  name as the user's decision. Report it as high, and name a mitigating
+  alternative even if it costs more.
 - Resource exhaustion at scale: anything an ordinary (authenticated or
   anonymous) user can make grow without limit (stored records, list
   responses, query or filter size, per-request work) and what that costs
