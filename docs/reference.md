@@ -110,7 +110,9 @@ The repo policy engine (`repo-policy`) lives in `policy/`; it isn't in `bin/` be
 dependencies (PyYAML, jsonschema): install it with `pip install ./policy`. See
 [Repo policy engine](policy.md).
 
-Files in `bin/` are on the Bash tool's PATH while the plugin is enabled.
+Files in `bin/` are on the Bash tool's PATH while the plugin is enabled. Plugins can't set the
+status line; see [Getting started](getting-started.md#add-the-status-line). The activity time uses
+GNU `find -printf` and is left out where that is missing (e.g. macOS).
 
 `pr-reply` writes to GitHub, so `templates/settings.example.json`, which allows only reads, leaves
 it out. To let agents reply without a prompt, add `"Bash(pr-reply *)"` to `permissions.allow` in
@@ -133,10 +135,6 @@ they do (any path except the ones below), so its own checks are what protects yo
 - It replies to any thread of your own PR, but resolves only bot threads. Replying to a person's
   thread posts in your name: the global rules allow agents that only where the repository's profile
   or you allow posting. The [profile gate](profile-gate.md) doesn't see `pr-reply`'s `gh` calls.
-
-Plugins can't set the
-status line; see [Getting started](getting-started.md#add-the-status-line). The activity time uses
-GNU `find -printf` and is left out where that is missing (e.g. macOS).
 
 ## Output styles
 
