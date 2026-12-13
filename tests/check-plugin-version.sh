@@ -17,8 +17,9 @@ manifest=.claude-plugin/plugin.json
 # Paths that don't change what an installed plugin does: docs, tests, CI,
 # repository metadata, the rules users import from their own clone, the
 # repo-policy engine (installed from a clone with `pip install ./policy`,
-# never run from the plugin) and the sweeper's pyproject.toml (it only pins
-# dev tools: bin/agent-sweep imports the stdlib-only package directly).
+# never run from the plugin) and the sweeper's pyproject.toml (package
+# metadata and dev tools: bin/agent-sweep imports the stdlib-only package
+# directly and never reads it).
 # Templates ship: skills read them from the installed plugin.
 # CONTRIBUTING.md ("Versions") names these categories and points here:
 # update it when a category changes

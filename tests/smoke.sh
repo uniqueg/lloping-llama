@@ -331,7 +331,7 @@ check "version needs a fetched base" test "$(vrc no-such-ref)" = 1
 vcommit 0.1.0 docs/b.md README.md tests/x.sh rules/r.md .github/workflows/ci.yml
 check "version passes docs-only changes" test "$(vrc "$base")" = 0
 # The policy engine is installed from a clone, not run from the plugin; the
-# sweeper's pyproject.toml only pins its dev tools
+# plugin never reads the sweeper's pyproject.toml
 vcommit 0.1.0 policy/pyproject.toml policy/repo_policy/cli.py sweeper/pyproject.toml
 check "version passes policy engine and sweeper dev-tool changes" test "$(vrc "$base")" = 0
 vcommit 0.1.0 sweeper/agent_sweeper/sweep.py
