@@ -109,6 +109,8 @@ def isolated_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(home / ".gitconfig"))
     monkeypatch.setenv("LLOPING_LLAMA_STATE_DIR", str(tmp_path / "state"))
+    # Body files in the test's directory may be sent (wherever pytest puts it)
+    monkeypatch.setenv(pg.FILE_ROOTS_ENV, str(tmp_path))
     for name in (
         "GH_REPO",
         "CLAUDE_PLUGIN_DATA",
