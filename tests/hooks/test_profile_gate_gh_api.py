@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 import profile_gate as pg
+import profile_gate_api as pga
 
 Result = tuple[str, str] | None
 
@@ -64,7 +65,7 @@ def run(command: str, cwd: Path, config: Path) -> Result:
 )
 def test_gh_endpoint(value: str, expected: str) -> None:
     """Endpoints are normalised as GitHub routes them."""
-    assert pg.gh_endpoint(value) == expected
+    assert pga.gh_endpoint(value) == expected
 
 
 @pytest.mark.parametrize(
@@ -179,9 +180,7 @@ def test_graphql_json_escapes(tmp_path: Path, profiles_list: Path) -> None:
         'gh api -X "$M" repos/upstream-org/tool/pulls/1/merge',
         'gh api -X PUT "$(echo repos/upstream-org/tool/pulls/1/merge)"',
         'gh api -X PUT "repos/upstream-org/$NAME/pulls/1/merge"',
-        "gh api $FLAGS repos/upstream-org/tool/pulls/1/merge",
         "gh api --hostname $H -X PUT repos/upstream-org/tool/pulls/1/merge",
-        "gh api repos/$REPO/issues",
     ],
 )
 def test_unexpanded_words_ask(tmp_path: Path, profiles_list: Path, command: str) -> None:

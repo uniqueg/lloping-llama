@@ -12,7 +12,8 @@
       "Bash(gh run view *)",
       "Bash(gh release list *)",
       "Bash(gh release view *)",
-      "Bash(gh repo view *)"
+      "Bash(gh repo view *)",
+      "Bash(gh api \"search/issues?q=*\" --jq \".items[].html_url\")"
     ],
     "ask": [
       "Edit(//**/CLAUDE.md)",

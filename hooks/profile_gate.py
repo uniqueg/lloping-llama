@@ -29,7 +29,9 @@ which repository a gated action targets.
 from __future__ import annotations
 
 import contextlib
+import copy
 import dataclasses
+import fnmatch
 import functools
 import glob
 import itertools
@@ -45,7 +47,38 @@ import urllib.parse
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Literal, get_args
+from typing import Any, Literal, NamedTuple, get_args
+
+# The gate's parts, in modules next to this file: Python puts a script's
+# directory first on sys.path, so they import when the hook runs as a script
+from profile_gate_api import (
+    GH_API_BODY_OPTIONS,
+    GLAB_API_BODY_OPTIONS,
+    api_methods,
+    check_api_expanded,
+    cut_at_substitution,
+    gh_endpoints,
+)
+from profile_gate_common import (
+    BODY_RUNNERS,
+    GIT_BUILTINS,
+    GIT_VALUE_OPTIONS,
+    IDENTIFIER,
+    SHELLS,
+    GateError,
+    Kind,
+    command_name,
+    option_values,
+)
+from profile_gate_switch import branch_doubt, may_switch
+from profile_gate_syntax import (
+    OPERATOR_CHARS,
+    SEPARATORS,
+    Nesting,
+    Parens,
+    heredoc_readers,
+    split_operators,
+)
 
 CONFIG_ENV = "LLOPING_LLAMA_PROFILES"
 STATE_ENV = "LLOPING_LLAMA_STATE_DIR"
@@ -75,15 +108,12 @@ MAX_LISTED = 5
 # Wildcards of guarded path patterns (merge_asks) as regular expressions
 PATH_WILDCARDS = {"**/": "(?:.*/)?", "**": ".*", "*": "[^/]*", "?": "[^/]"}
 
-Kind = Literal["push", "merge"]
 ACTIONS: tuple[str, ...] = get_args(Kind)
 Verdict = Literal["deny", "ask"]
 # A simple command's words, whether it surely runs in the command line's own
 # shell and whether it is steady (see ``command_list``)
 Command = tuple[list[str], bool, bool]
 
-# Tokens that end a simple command
-SEPARATORS = frozenset({"&&", "||", ";", ";;", "|", "|&", "&", "\n", "(", ")"})
 # Operators after which the next command may not run, or runs in a subshell;
 # a newline after one of them continues the command
 CHAINS = frozenset({"&&", "||", "|", "|&"})
@@ -91,8 +121,6 @@ CHAINS = frozenset({"&&", "||", "|", "|&"})
 PIPES = frozenset({"|", "|&", "&"})
 # $(...), <(...), >(...) without nested parentheses, and `...`
 SUBSTITUTION = re.compile(r"[$<>]\(([^()]*)\)|`([^`]*)`")
-OPERATOR_CHARS = frozenset("();<>|&\n")
-OPERATOR = re.compile(r"&&|\|\||;;|\|&|[<>]+&?|&>|[;&|()\n]")
 # Shell keywords (and fish's and/or/not) that may precede a command
 KEYWORDS = frozenset(
     {"{", "}", "!", "if", "then", "do", "else", "elif", "while", "until"}
@@ -112,96 +140,71 @@ WRAPPERS: dict[str, frozenset[str]] = {
     "time": frozenset({"-f", "-o"}),
     "timeout": frozenset({"-s", "--signal", "-k", "--kill-after"}),
     "xargs": frozenset({"-a", "-d", "-E", "-I", "-L", "-n", "-P", "-s"}),
+    # zsh's precommand modifiers
+    "noglob": frozenset(),
+    "nocorrect": frozenset(),
+    "-": frozenset(),
 }
 # What xargs fills in: a word the gate treats as an unexpanded substitution
 XARGS_INPUT = "`xargs input`"
 # Wrappers whose first positional argument is not the command
 WRAPPER_POSITIONALS = {"timeout": 1}
-SHELLS = frozenset({"bash", "sh", "zsh", "dash", "ksh", "fish"})
-ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
-
-GIT_VALUE_OPTIONS = frozenset(
-    {
-        "-C",
-        "-c",
-        "--git-dir",
-        "--work-tree",
-        "--namespace",
-        "--config-env",
-        "--super-prefix",
-        "--attr-source",
-    }
+# An array subscript ([i], [i+1], [key])
+SUBSCRIPT = re.compile(r"\[[^\]]*\]")
+# NAME=, NAME+= and NAME[...]= (groups: the name, the subscript, the +)
+ASSIGNMENT = re.compile(rf"^({IDENTIFIER.pattern})({SUBSCRIPT.pattern})?(\+?)=")
+# The value of an assignment the gate can't tell (NAME+=, NAME[...]=): it holds
+# a $ that no variable expands, so the variable counts as unknown
+UNKNOWN_VALUE = "$"
+# Names of the gated commands, and words that a gated call needs, for the
+# quick filters (see ``mentions``)
+GATED_NAMES = re.compile(r"\b(git|gh|glab)\b")
+GATED_VERBS = re.compile(r"\b(push|merge|api|mr)\b")
+# The same verbs as whole words, after an unknown command word (see ``hidden_command``)
+GATED_VERB_WORDS = frozenset({"push", "merge", "api", "mr"})
+# Quotes and backslashes, which the shell drops from a word (g""it is git)
+UNQUOTE = re.compile(r"[\"'\\]")
+# Escapes in $'...' that bash and zsh decode alike: \xH and \xHH, octal \N to
+# \NNN (a byte, not NUL) and ANSI_C_LETTERS; any other escape (\x without a
+# digit, \x{..}, \c, \u, \U, \N{..}, unknown letters) they read differently.
+# Read strictly by _ansi_c_char; ANY_ESCAPE and _any_reading are the lenient
+# reading of the same strings, for the quick filter: keep both in step
+ANSI_C_ESCAPE = re.compile(r"\\(x[0-9A-Fa-f]{1,2}|[0-7]{1,3}|.)", re.DOTALL)
+# Every escape either shell may decode in $'...', for the quick filter (see
+# ``mentions`` and ANSI_C_ESCAPE)
+ANY_ESCAPE = re.compile(
+    r"\\(x\{[0-9A-Fa-f]+\}|x[0-9A-Fa-f]{1,2}|u[0-9A-Fa-f]{1,4}|U[0-9A-Fa-f]{1,8}|[0-7]{1,3}|.)",
+    re.DOTALL,
 )
+# Characters taken out of a comment's text, so that it can't open a quote or
+# continue on the next line (see ``split_heredocs``)
+COMMENT_QUOTES = str.maketrans("'\"\\`", "    ")
+ANSI_C_LETTERS = {
+    "a": "\a",
+    "b": "\b",
+    "e": "\x1b",
+    "E": "\x1b",
+    "f": "\f",
+    "n": "\n",
+    "r": "\r",
+    "t": "\t",
+    "v": "\v",
+    "\\": "\\",
+    "'": "'",
+    '"': '"',
+    "?": "?",
+}
+# Builtins that assign the variables named in their arguments, besides read
+# and unset
+ARRAY_READERS = frozenset({"mapfile", "readarray", "getopts"})
+# Command words that hold glob characters but name one command: test brackets
+TEST_BRACKETS = frozenset({"[", "[["})
+# A redirection target after >& or <& that writes no file: a descriptor or -
+HARMLESS_DUPLICATE = re.compile(r"[0-9]+|-")
+
 # Global options that change which repository and configuration git uses;
 # passed on to the git commands that resolve the target repository
 GIT_CONTEXT_OPTIONS = frozenset({"-C", "-c", "--git-dir", "--work-tree"})
-# Built-in git commands (git doesn't let aliases override them); anything else
-# may be an alias and is looked up. Only an optimisation: a missing name costs
-# one `git config` call
-GIT_BUILTINS = frozenset(
-    [
-        "add",
-        "am",
-        "apply",
-        "archive",
-        "bisect",
-        "blame",
-        "branch",
-        "bundle",
-        "cat-file",
-        "checkout",
-        "cherry-pick",
-        "clean",
-        "clone",
-        "commit",
-        "config",
-        "describe",
-        "diff",
-        "fetch",
-        "format-patch",
-        "fsck",
-        "gc",
-        "grep",
-        "help",
-        "init",
-        "log",
-        "ls-files",
-        "ls-remote",
-        "ls-tree",
-        "merge",
-        "merge-base",
-        "mv",
-        "notes",
-        "pull",
-        "push",
-        "range-diff",
-        "rebase",
-        "reflog",
-        "remote",
-        "repack",
-        "replace",
-        "reset",
-        "restore",
-        "rev-list",
-        "rev-parse",
-        "revert",
-        "rm",
-        "shortlog",
-        "show",
-        "show-ref",
-        "sparse-checkout",
-        "stash",
-        "status",
-        "submodule",
-        "switch",
-        "symbolic-ref",
-        "tag",
-        "update-index",
-        "update-ref",
-        "version",
-        "worktree",
-    ]
-)
 PUSH_VALUE_OPTIONS = frozenset({"--repo", "--receive-pack", "--exec", "-o", "--push-option"})
 # Long options of git push that overwrite remote history
 PUSH_FORCE_OPTIONS = ("--force", "--force-with-lease", "--force-if-includes", "--mirror")
@@ -223,18 +226,33 @@ HEREDOC_DELIMITER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 # Characters that may follow a here-document's delimiter word; anything else
 # continues the word (<<E"OF"), which the gate doesn't read
 HEREDOC_DELIMITER_END = frozenset(" \t\n;&|<>()")
-# Characters before a word: a # after one of them starts a comment
-WORD_BREAKS = frozenset(" \t\n;&|(<>")  # not ")": $(x)#y goes on as one word
 # A word that split_heredocs puts before each comment, so that command_list
 # can tell a comment from a quoted word that starts with # ('#1'); a NUL word
 # in the command itself also starts one, which only makes the gate stricter
 COMMENT = "\x00"
-# Commands that run a here-document's body as shell code; xargs, a wrapper, is
-# checked separately in body_is_code
-BODY_RUNNERS = frozenset({"source", ".", "eval"})
+# A redirection into a repository's .git directory
+GIT_DIR_REDIRECTION = re.compile(r">[>|]?\s*[\"']?(?:[^\s;&|<>()\"']*/)?\.git(?:/|[\s\"';&|)]|$)")
 # Shell keywords that open and close compound commands, whose parts may not run
 BLOCK_OPENERS = frozenset({"if", "while", "until", "for", "select", "case"})
 BLOCK_CLOSERS = frozenset({"fi", "done", "esac"})
+# Words that start or end a block or group: a pipeline or & next to one
+# joins all of its commands (see ``concurrent_commands``)
+GROUP_WORDS = BLOCK_OPENERS | BLOCK_CLOSERS | {"{", "}", "then", "do", "else", "elif"}
+# Words that start a compound command: after ``coproc NAME``, they make NAME
+# the coprocess's name (``coproc ship { ...; }``), not its command
+COMPOUND_STARTS = BLOCK_OPENERS | {"{", "[["}
+# Variables that decide which repository and settings git reads; the
+# GIT_CONFIG prefix covers GIT_CONFIG, GIT_CONFIG_GLOBAL, GIT_CONFIG_COUNT, ...
+# A deliberate, best-effort subset: others that change what git reads
+# (GIT_OBJECT_DIRECTORY, GIT_CEILING_DIRECTORIES, PATH, GIT_EXEC_PATH, ...)
+# aren't checked; the docs' Limits say so
+GIT_ENV_NAMES = frozenset(
+    {"GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_NAMESPACE", "HOME"}
+    | {"XDG_CONFIG_HOME"}
+)
+GIT_ENV_PREFIXES = ("GIT_CONFIG",)
+# Openers of blocks that may run their commands more than once
+LOOP_OPENERS = frozenset({"while", "until", "for", "select"})
 # Reserved words of bash that may stand before a block's opener or closer
 # (``do if ...``, ``then while ...``); fish's and/or/not are commands in bash,
 # so a ``done`` after them is an argument
@@ -251,7 +269,15 @@ GIT_PATH_OPTIONS = frozenset({"-C", "--git-dir", "--work-tree"})
 MAX_LOOP_COMMANDS = 256
 # Commands that change the working directory
 DIR_CHANGERS = frozenset({"cd", "pushd", "popd"})
-IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+# Words that may stand before ``function`` (``time``, ``!``, ``then``, ...)
+FUNCTION_PREFIXES = LEADING_KEYWORDS | KEYWORDS
+# Signals whose traps run between a line's commands, in its shell (zsh's
+# ZERR is bash's ERR), and zsh's functions that run as such traps
+MID_LINE_SIGNALS = frozenset({"DEBUG", "ERR", "ZERR", "RETURN"})
+MID_LINE_TRAP_FUNCTIONS = frozenset({"TRAPDEBUG", "TRAPZERR", "TRAPERR", "TRAPRETURN"})
+# Commands that a mid-line trap may run without changing the directory or
+# variables (printf only without -v)
+HARMLESS_TRAP_COMMANDS = frozenset({":", "true", "false", "echo", "printf", "rm", "test", "["})
 # Values that turn a boolean git setting off
 FALSE_VALUES = frozenset({"false", "no", "off", "0"})
 # Line ends that continue a command on the next line
@@ -465,6 +491,12 @@ GITLAB_API_RULES: tuple[tuple[re.Pattern[str], frozenset[str], Kind], ...] = (
     # Creates the release's tag if it doesn't exist
     (re.compile(r"^releases$"), frozenset({"POST"}), "push"),
 )
+# A PATCH of a PR, gated where it may set the base (see gh_api)
+PULL_BASE_RULE: tuple[re.Pattern[str], frozenset[str], Kind] = (
+    re.compile(r"^pulls/\d+$", re.I),
+    frozenset({"PATCH"}),
+    "push",
+)
 # Options whose values only carry text (titles, bodies): an unexpanded value
 # there can't change what the gate checks
 GLAB_TEXT_OPTIONS = frozenset(
@@ -495,10 +527,6 @@ GLAB_TEXT_OPTIONS = frozenset(
         "--output",
     }
 )
-
-
-class GateError(Exception):
-    """A gated action whose target or profile cannot be determined."""
 
 
 @dataclass(frozen=True)
@@ -550,23 +578,171 @@ class Shell:
             or ``url.*`` keys, so that git's answers may be outdated.
         alias_config: Whether an earlier ``git config`` wrote ``alias.*``
             keys, which can't be looked up before the command runs.
+        env_change: Whether a command changed git's environment so far
+            (``GIT_ENV_NAMES``): assigned, exported, un-exported or unset
+            such a variable, ran ``env -u`` or ``env -i``, or turned on
+            ``set -a``, so that the gate's git calls may read another
+            repository or other settings than git does.
         exported: Variables exported earlier in the command line, which the
             commands after it see in their environment.
         unrolled: How many commands unrolling ``for`` loops has added so far,
             limited to ``MAX_LOOP_COMMANDS`` for the whole command line.
-        compound: Whether the command line runs more than one simple command
-            (a list, a pipeline, a substitution, a shell string with several),
-            so that another command may change a file or the current branch
-            before a gated command reads it.
+        compound: Whether another command runs before the current one or
+            alongside it (an earlier command of a list or a shell string, a
+            pipeline or ``&`` in the line, a substitution, a loop or a
+            here-document body read as commands, with other commands), so
+            that it may change a file, the current branch or other local
+            state before a gated command reads it. Commands after it don't
+            count; comments aren't commands. A push of the current branch
+            or a ``{branch}`` API write asks only where, in addition, a
+            command may switch the branch (``branch_doubt``; docs: "Pushes
+            after other commands").
+        ran: Whether a command of the line was checked already, so that
+            the commands after it count as compound.
+        opaque: Whether the commands checked now stand in a function body,
+            which expands its variables only where the function is called:
+            variables count as unknown there, and its assignments as not
+            set.
+        volatile: Variables that a function body assigns: the function may
+            run anywhere later in the line, so they count as unknown for
+            the rest of it, also after a later assignment.
+        all_volatile: Whether a mid-line trap (``DEBUG``, ``ERR``,
+            ``RETURN``) may assign any variable before any later command,
+            so that every variable counts as unknown for the rest of the
+            line (see ``trap_effects``).
+        lost_dir: Whether such a trap may change the directory, so that it
+            counts as unknown for the rest of the line.
+        sourced: Whether a file was sourced (``source``, ``.``), which may
+            have set any variable: those not assigned since count as
+            unknown, also where the environment has a value (see
+            ``sourced``).
+        switched: Whether a command checked so far may switch the current
+            branch, move a branch or change push settings (``may_switch``).
+        line_switches: Whether a command of the line that may run
+            alongside the others may do so (``concurrent_commands``: a
+            pipeline, ``&``, ``coproc``; any command of a line with a loop
+            or a here-document body read as commands).
+        any_switches: Whether any command of the line may do so, wherever
+            it stands.
+        gh_default: Whether an earlier ``gh repo set-default`` changed the
+            repository that gh targets (see ``gh_default_repos``).
+        later: Whether a command may run after or alongside a command that
+            follows it in the line (a pipeline, ``&``, ``coproc``, a loop, a
+            here-document body read as commands, a function body or a
+            trap), so that ``line_switches`` counts for it too.
+        anywhere: Whether a command stands in a function body or a trap,
+            which may run after any command of the line, so that
+            ``any_switches`` counts for it too.
     """
 
     variables: dict[str, str] = field(default_factory=dict)
     remotes: dict[str, list[str]] = field(default_factory=dict)
     remote_config: bool = False
     alias_config: bool = False
+    env_change: bool = False
     exported: set[str] = field(default_factory=set)
     unrolled: int = 0
     compound: bool = False
+    ran: bool = False
+    opaque: bool = False
+    volatile: set[str] = field(default_factory=set)
+    all_volatile: bool = False
+    lost_dir: bool = False
+    sourced: bool = False
+    switched: bool = False
+    line_switches: bool = False
+    any_switches: bool = False
+    gh_default: bool = False
+    later: bool = False
+    anywhere: bool = False
+
+
+class Block(NamedTuple):
+    """An open block or ``{ }`` group (see ``enter_blocks``).
+
+    Attributes:
+        conditional: Whether its commands may not run.
+        cwd: The directory before it, or None if unknown.
+        function: Whether it is a function's body, which runs only where
+            the function is called.
+    """
+
+    conditional: bool
+    cwd: Path | None
+    function: bool = False
+
+
+class PendingTrap(NamedTuple):
+    """A ``trap`` string, checked again where the line ends (see ``recheck_traps``).
+
+    Attributes:
+        raw: The string as given; in single quotes, its variables expand
+            only when it runs.
+        checked: The string as checked where it was set.
+        cwd: The directory where it was set.
+    """
+
+    raw: str
+    checked: str
+    cwd: Path | None
+
+
+class FunctionTracker:
+    """Follow function headers and bodies through a line's commands (see ``actions_in``).
+
+    A header without its body on the same simple command (``f()``,
+    ``function f``, ``function f()``) leaves the body to the next command.
+
+    Attributes:
+        pending: A header was the last command: its body comes next.
+        loose: The rest of the line counts as a function body. Set when a
+            header's body isn't a ``{ }`` group (fish's ``function f; ...;
+            end``, ``f() ( ... )``): the gate can't tell where such a body
+            ends (fish's ``end`` closes nothing, see ``enter_blocks``), so
+            it is never reset, which only makes the gate stricter.
+        opens: Whether the current command opens a header's ``{ }`` body.
+        previous: The words of the last command, to tell ``f ( )``.
+    """
+
+    def __init__(self) -> None:
+        """Start before the line's first command."""
+        self.pending = self.loose = self.opens = False
+        self.previous: list[str] = []
+
+    def step(self, words: Sequence[str]) -> None:
+        """Follow one command, ``(`` and ``)`` included, before it is checked.
+
+        Args:
+            words: The words of the command.
+        """
+        header = words == [")"] and self.previous == ["("]
+        self.opens = False
+        if self.pending and words != ["("] and not header:
+            self.opens, self.pending = words[:1] == ["{"], False
+            self.loose = self.loose or not self.opens
+        self.pending = self.pending or header
+        self.previous = list(words)
+
+    def define(self, body: Sequence[str]) -> None:
+        """Note a definition with the keyword (``function f ...``).
+
+        Args:
+            body: Its body on the same command (see ``function_body``); if
+                empty, the body follows.
+        """
+        self.pending = self.pending or not body
+
+    def inside(self, header: bool, blocks: Sequence[Block]) -> bool:
+        """Tell whether the current command stands in a function body.
+
+        Args:
+            header: Whether the command defines a function with the keyword.
+            blocks: The open blocks (see ``enter_blocks``).
+
+        Returns:
+            Whether it opens, defines or stands in a body.
+        """
+        return self.loose or self.opens or header or any(b.function for b in blocks)
 
 
 @dataclass
@@ -578,11 +754,15 @@ class Context:
             (e.g. after ``cd -``).
         env: Variables set for the command (``VAR=value`` prefixes).
         shell: State from earlier commands of the command line.
+        env_unset: Whether the command runs under ``env -u``, ``env -i`` or
+            ``env -``, which unset variables or start from an empty
+            environment (set by ``strip_wrappers``).
     """
 
     cwd: Path | None
     env: dict[str, str] = field(default_factory=dict)
     shell: Shell = field(default_factory=Shell)
+    env_unset: bool = False
 
 
 @dataclass(frozen=True)
@@ -773,9 +953,12 @@ def repo_from_url(url: str) -> str | None:
         url: A git remote URL (https, ssh or scp-like).
 
     Returns:
-        The normalised repository, or None for local paths and URLs that
-        don't name ``owner/repo``.
+        The normalised repository, or None for local paths, ``file://``
+        URLs (also with a host, which git reads as a local path) and URLs
+        that don't name ``owner/repo``.
     """
+    if url[:7].lower() == "file://":
+        return None
     for pattern in URL_PATTERNS:
         m = pattern.match(url)
         if m:
@@ -815,8 +998,9 @@ def tokenize(command: str) -> list[str]:
     Raises:
         ValueError: If the command has unbalanced quotes.
     """
+    text = decode_quotes(join_continuations(command))
     lexer = shlex.shlex(
-        command.replace("\\\n", " ").replace("`", " ; "),
+        split_backquotes(text),
         posix=True,
         punctuation_chars="();<>|&\n",
     )
@@ -826,22 +1010,319 @@ def tokenize(command: str) -> list[str]:
     return list(lexer)
 
 
-def split_operators(tokens: Sequence[str]) -> list[str]:
-    """Split operator tokens that shlex joined (``&&`` and a newline, ``);``).
+def split_backquotes(text: str) -> str:
+    """Make backquotes separators, for ``shlex``, as ``tokenize`` reads them.
+
+    Each backquote becomes `` ; ``, so that the backquoted command is a
+    command of its own; an opening one outside single quotes becomes
+    ``$ ; ``, as shlex reads an unquoted ``$(``: the word it stands in
+    (``pulls/`cat n`/merge``) or the word it is (``git push origin `echo
+    main```) ends in ``$``, so the gate knows that it isn't expanded (see
+    ``cut_at_substitution``).
 
     Args:
-        tokens: Output of ``tokenize``.
+        text: The command line, with ``$'...'`` decoded.
 
     Returns:
-        The tokens, with each operator on its own.
+        The text for ``shlex``.
     """
     out: list[str] = []
-    for token in tokens:
-        if token and set(token) <= OPERATOR_CHARS:
-            out += OPERATOR.findall(token)
-        else:
-            out.append(token)
-    return out
+    quote = ""
+    opening = True
+    i, n = 0, len(text)
+    while i < n:
+        c = text[i]
+        if quote == "'":
+            quote = "" if c == "'" else quote
+            c = " ; " if c == "`" else c
+        elif c == "\\":
+            out.append(text[i : i + 2].replace("`", " ; "))
+            i += 2
+            continue
+        elif c == "`":
+            out.append("$ ; " if opening else " ; ")
+            opening = not opening
+            i += 1
+            continue
+        elif c == '"':
+            quote = "" if quote == '"' else '"'
+        elif c == "'" and not quote:
+            quote = "'"
+        out.append(c)
+        i += 1
+    return "".join(out)
+
+
+def may_gate(command: str) -> bool:
+    """Tell whether a command may run a gated action: the hook's quick filter.
+
+    Args:
+        command: The command line.
+
+    Returns:
+        Whether it may name ``git``, ``gh`` or ``glab`` (see ``mentions``),
+        or names a gated verb (``push``, ``merge``, ``api``, ``mr``) and holds
+        a glob character or ``${``, which may hide the name
+        (``/usr/bin/gi[t] push``, ``${:-git} push``).
+    """
+    if mentions(GATED_NAMES, command):
+        return True
+    hides = not GLOB_CHARS.isdisjoint(command) or "${" in command
+    return hides and mentions(GATED_VERBS, command)
+
+
+def join_continuations(command: str) -> str:
+    r"""Join the lines that a backslash at their end continues, as the shell does.
+
+    A line continuation (backslash and newline) joins the words around it
+    (``gi\<newline>t`` is ``git``), outside single quotes, ANSI-C strings
+    (``$'...'``) and comments, where it is text or ends with the line. A
+    ``$(...)`` or backquoted substitution in double quotes has quotes of
+    its own (see ``Nesting``).
+
+    One of the scanners that track quotes and comments, with
+    ``split_heredocs`` and ``decode_quotes``: a change to how one reads
+    quotes, comments or parentheses belongs in the others too.
+
+    Args:
+        command: The command line.
+
+    Returns:
+        The command line with those continuations taken out.
+
+    Raises:
+        ValueError: If the gate can't tell whether a ``#`` starts a comment
+            (see ``Parens``).
+    """
+    out: list[str] = []
+    quote = ""  # "'", "$'" or '"'
+    comment = backquoted = False
+    braces = 0  # open ${...}
+    parens = Parens()
+    nest = Nesting()
+    i, n = 0, len(command)
+    while i < n:
+        c = command[i]
+        step = 1
+        if comment:
+            comment = c != "\n"
+        elif quote in ("'", "$'"):
+            step = 2 if quote == "$'" and c == "\\" else 1
+            quote = "" if c == "'" else quote
+        elif command.startswith("\\\n", i):
+            i += 2
+            continue
+        elif c == "\\":
+            step = 2
+        elif quote:
+            if nest.enters(command, i, parens):
+                quote, backquoted = "", c == "`"
+            else:
+                quote = "" if c == '"' else quote
+        elif command.startswith("$'", i) or c in "'\"":
+            quote = command[i : i + 2] if c == "$" else c
+            step = len(quote)
+        elif command.startswith("${", i):
+            braces, step = braces + 1, 2
+        elif c == "}" and braces:
+            braces -= 1
+        elif c == "`":
+            backquoted = not backquoted
+            quote = nest.leaves_backquotes(backquoted)
+        elif c == "(" and not braces:
+            parens.opening(out)
+        elif c == ")" and not braces:
+            parens.closing(out)
+            quote = nest.leaves(parens)
+        elif c == "#" and not braces and not backquoted:
+            comment = parens.comment_at(out)
+        out.append(command[i : i + step])
+        i += step
+    return "".join(out)
+
+
+def mentions(pattern: re.Pattern[str], command: str) -> bool:
+    r"""Tell whether a command may hold one of a pattern's words, as the shell reads it.
+
+    The quick filter before the full check. The command counts as it is,
+    with its lines joined (see ``join_continuations``, and also at every
+    backslash and newline), and with the escapes in its ``$'...'`` strings
+    decoded the way either shell may read them (``decode_quotes`` with
+    ``strict=False``); quotes and backslashes go from each reading, since
+    the shell joins ``g""it`` and ``g\it`` into ``git``. Outside
+    ``$'...'``, a backslash only quotes the next character (``\t`` is
+    ``t``).
+
+    Args:
+        pattern: The words, e.g. ``GATED_NAMES``.
+        command: The command line.
+
+    Returns:
+        Whether one of the readings holds one of them.
+    """
+    joined = [command.replace("\\\n", "")]
+    with contextlib.suppress(ValueError):
+        joined.append(join_continuations(command))
+    decoded = [decode_quotes(text, strict=False) for text in joined]
+    return any(pattern.search(UNQUOTE.sub("", text)) for text in (command, *joined, *decoded))
+
+
+def _any_reading(m: re.Match[str]) -> str:
+    """Decode an escape as bash or zsh may read it in ``$'...'`` (see ``ANY_ESCAPE``).
+
+    The lenient sibling of ``_ansi_c_char``, for the quick filter.
+
+    Args:
+        m: The escape's match.
+
+    Returns:
+        The character it stands for; for an escape that stands for none,
+        the escaped character, as zsh reads it (bash keeps the backslash,
+        which ``mentions`` drops anyway).
+    """
+    code = m[1]
+    if code[0] in "01234567":
+        value = int(code, 8)
+    elif code[0] in "xuU" and len(code) > 1:
+        value = int(code[1:].strip("{}"), 16)
+    else:
+        return ANSI_C_LETTERS.get(code, code)
+    return chr(value) if value <= sys.maxunicode else ""
+
+
+def decode_quotes(command: str, strict: bool = True) -> str:
+    r"""Turn ``$'...'`` into a single-quoted string with its escapes decoded, and ``$"`` into ``"``.
+
+    Bash and zsh read ``$'...'`` (ANSI-C quoting) as one quoted string with
+    backslash escapes (``$'\x67it'`` is ``git``), and bash reads ``$"..."``
+    (locale translation) as a double-quoted string. Both count only outside
+    other quotes and where the ``$`` isn't escaped. Strictly, only escapes
+    that both shells decode alike are read (see ``ANSI_C_ESCAPE``).
+
+    A ``$(...)`` or backquoted substitution in double quotes has quotes of
+    its own (see ``Nesting``), so ``"$(echo 'a"b')" $'\x67it'`` decodes the
+    second string.
+
+    One of the scanners that track quotes, with ``join_continuations`` and
+    ``split_heredocs``: a change to how one reads quotes or escapes belongs
+    in the others too.
+
+    Args:
+        command: The command line.
+        strict: If False, read every escape as either shell may (see
+            ``ANY_ESCAPE``), and an unclosed ``$'`` up to the end, for the
+            quick filter.
+
+    Returns:
+        The command line for ``shlex``.
+
+    Raises:
+        ValueError: If ``strict`` and an ``$'`` has no closing quote, or
+            holds an escape that bash and zsh read differently.
+    """
+    out: list[str] = []
+    quote = ""
+    backquoted = False
+    braces = 0  # open ${...}
+    parens = Parens()
+    nest = Nesting()
+    i, n = 0, len(command)
+    while i < n:
+        c = command[i]
+        if quote == "'":
+            quote = "" if c == "'" else quote
+        elif c == "\\":
+            out.append(command[i : i + 2])
+            i += 2
+            continue
+        elif quote == '"':
+            if nest.enters(command, i, parens):
+                quote, backquoted = "", c == "`"
+            else:
+                quote = "" if c == '"' else quote
+        elif command.startswith("${", i):
+            braces += 1
+        elif c == "}" and braces:
+            braces -= 1
+        elif c == "`":
+            backquoted = not backquoted
+            quote = nest.leaves_backquotes(backquoted)
+        elif c == "(" and not braces:
+            parens.opening(out)
+        elif c == ")" and not braces:
+            parens.closing(out)
+            quote = nest.leaves(parens)
+        elif command.startswith("$'", i):
+            body, i = _ansi_c_body(command, i + 2, strict)
+            out.append("'" + body.replace("'", "'\"'\"'") + "'")
+            continue
+        elif command.startswith('$"', i):
+            quote = '"'
+            out.append('"')
+            i += 2
+            continue
+        elif c in "'\"":
+            quote = c
+        out.append(c)
+        i += 1
+    return "".join(out)
+
+
+def _ansi_c_body(command: str, start: int, strict: bool) -> tuple[str, int]:
+    """Read and decode the text of an ``$'...'`` string.
+
+    Args:
+        command: The command line.
+        start: The index after ``$'``.
+        strict: Whether to read only escapes that bash and zsh decode alike
+            (see ``decode_quotes``).
+
+    Returns:
+        The decoded text and the index after the closing quote.
+
+    Raises:
+        ValueError: If ``strict`` and there is no closing quote, or an
+            escape that bash and zsh read differently.
+    """
+    i, n = start, len(command)
+    while i < n and command[i] != "'":
+        i += 2 if command[i] == "\\" else 1
+    if not strict:
+        return ANY_ESCAPE.sub(_any_reading, command[start:i]), i + 1
+    if i >= n:
+        raise ValueError("No closing quotation")
+    return ANSI_C_ESCAPE.sub(_ansi_c_char, command[start:i]), i + 1
+
+
+def _ansi_c_char(m: re.Match[str]) -> str:
+    r"""Decode one escape of an ``$'...'`` string (see ``ANSI_C_ESCAPE``).
+
+    The strict sibling of ``_any_reading``.
+
+    Args:
+        m: The escape's match.
+
+    Returns:
+        The character.
+
+    Raises:
+        ValueError: If bash and zsh read the escape differently: zsh drops
+            the backslash of an unknown escape and reads ``\x`` without a
+            digit as NUL, where an argument ends; bash keeps the backslash,
+            reads ``\x{HH}`` (5.3) and drops the rest of the string after a
+            NUL.
+    """
+    code = m[1]
+    if code in ANSI_C_LETTERS:
+        return ANSI_C_LETTERS[code]
+    value = 0
+    if code[0] == "x" and len(code) > 1:
+        value = int(code[1:], 16)
+    elif code[0] in "01234567":
+        value = int(code, 8)
+    if not 0 < value <= 0xFF:
+        raise ValueError(f"cannot read the escape {m[0]!r}: bash and zsh decode it differently")
+    return chr(value)
 
 
 def simple_commands(tokens: Sequence[str]) -> list[list[str]]:
@@ -868,9 +1349,10 @@ def command_list(tokens: Sequence[str]) -> list[Command]:
     A command is steady when it runs whenever the command before it in its
     sequence ran, in the same shell as the commands after it: it doesn't
     follow ``&&``, ``||`` or ``|``, and isn't followed by ``|`` or ``&``;
-    fish's ``and``/``or`` commands, ``function`` headers and the command
-    after a header (the body, which only defines the function) aren't
-    steady either. It may still stand in a block or a subshell;
+    fish's ``and``/``or`` commands, ``function`` headers, the command
+    after a header (the body, which only defines the function) and
+    coprocesses (``coproc``, which run in the background) aren't steady
+    either. It may still stand in a block or a subshell;
     ``actions_in`` tracks those.
     Only a steady ``cd`` sets the directory of later commands.
 
@@ -930,9 +1412,18 @@ def command_list(tokens: Sequence[str]) -> list[Command]:
         head = block_word(item)
         if head in BLOCK_OPENERS:
             block += 1
-        sure = depth <= 0 and block == 0 and before in (";", "\n") and after in (";", "\n")
+        # A coprocess runs alongside the line, in a subshell, like ``&``
+        coproc = is_coproc(item)
+        sure = (
+            depth <= 0
+            and block == 0
+            and before in (";", "\n")
+            and after in (";", "\n")
+            and not coproc
+        )
         steady = (
-            before not in CHAINS
+            not coproc
+            and before not in CHAINS
             and after not in PIPES
             and not header
             and item[0] not in FISH_CONDITIONS
@@ -1115,9 +1606,112 @@ def block_word(words: Sequence[str]) -> str | None:
 
     Returns:
         The first word after keywords such as ``do`` or ``then`` (``if`` in
-        ``do if x``), or None if there is none.
+        ``do if x``) and a ``coproc`` with its name (``while`` in ``coproc
+        while x``), or None if there is none.
     """
-    return next(iter(words[leading(words, LEADING_KEYWORDS) :]), None)
+    start = coproc_command(words)
+    if start is None:
+        start = leading(words, LEADING_KEYWORDS)
+    return next(iter(words[start:]), None)
+
+
+def coproc_command(words: Sequence[str], start: int = 0) -> int | None:
+    """Find the command of a coprocess (``coproc [NAME] command``).
+
+    Bash takes the word after ``coproc`` for the name only if a compound
+    command follows it (``coproc ship { ...; }``); otherwise it is the
+    command (``coproc git push``). Keywords before ``coproc`` (``then``,
+    ``do``, ...) are skipped.
+
+    Args:
+        words: The words of a simple command.
+        start: Where to look for ``coproc`` (after assignments and
+            wrappers, see ``strip_wrappers``).
+
+    Returns:
+        The index of the coprocess's command (after ``coproc`` and its
+        name), or None if no coprocess starts there.
+    """
+    index = start + leading(words[start:], LEADING_KEYWORDS)
+    if words[index : index + 1] != ["coproc"]:
+        return None
+    index += 1
+    name, following = words[index : index + 1], words[index + 1 : index + 2]
+    if name and name[0] not in COMPOUND_STARTS and following and following[0] in COMPOUND_STARTS:
+        index += 1
+    return index
+
+
+def is_coproc(words: Sequence[str]) -> bool:
+    """Tell whether a simple command starts a coprocess.
+
+    Args:
+        words: The words of a simple command.
+
+    Returns:
+        Whether ``coproc`` stands first, after keywords.
+    """
+    return coproc_command(words) is not None
+
+
+def function_header(words: Sequence[str]) -> bool:
+    """Tell whether a simple command defines a function with the keyword.
+
+    Args:
+        words: The words of a simple command.
+
+    Returns:
+        Whether ``function`` stands first, after keywords and ``time``
+        (``time function f { ...``).
+    """
+    start = leading(words, FUNCTION_PREFIXES)
+    return words[start : start + 1] == ["function"]
+
+
+def function_body(words: Sequence[str]) -> list[str]:
+    """Get the body of a function defined with the keyword (``function f { ...``).
+
+    The tokenizer keeps ``function f { git push`` in one simple command
+    (``function f() {`` splits at the parentheses). zsh takes every word
+    up to the body for a name (``function f g { ...``), and runs an
+    anonymous ``function { ...`` at once. Nested definitions (``function f
+    { function g { ...``) give the innermost body.
+
+    Args:
+        words: The words of a simple command that ``function_header``
+            accepts.
+
+    Returns:
+        The words of the body's first command, from the word that starts
+        it (``{``, ``if``, ...); empty for a header without body
+        (``function f``, ``function f()``, fish's ``function f -d x``),
+        whose body follows.
+    """
+    while True:
+        rest = words[leading(words, FUNCTION_PREFIXES) + 1 :]
+        end = next((i for i, w in enumerate(rest) if w in COMPOUND_STARTS), None)
+        if end is None:
+            return []
+        words = list(rest[end:])
+        if not function_header(words):
+            return list(words)
+
+
+def trap_function(words: Sequence[str]) -> bool:
+    """Tell whether a simple command defines a zsh function that runs as a mid-line trap.
+
+    Args:
+        words: The words of a simple command.
+
+    Returns:
+        Whether it names ``TRAPDEBUG``, ``TRAPZERR`` or the like: as the
+        command (``TRAPDEBUG() {``) or as a name after ``function``.
+    """
+    start = leading(words, FUNCTION_PREFIXES)
+    names = list(words[start : start + 1])
+    if function_header(words):
+        names = list(itertools.takewhile(lambda w: w not in COMPOUND_STARTS, words[start + 1 :]))
+    return not MID_LINE_TRAP_FUNCTIONS.isdisjoint(names)
 
 
 def leading(words: Sequence[str], keywords: frozenset[str]) -> int:
@@ -1140,7 +1734,7 @@ def leading(words: Sequence[str], keywords: frozenset[str]) -> int:
 
 
 def strip_wrappers(words: list[str], ctx: Context) -> list[str]:
-    """Drop variable assignments and wrappers such as ``env`` or ``sudo``.
+    """Drop variable assignments and wrappers such as ``env``, ``sudo`` or ``coproc``.
 
     Assignments are recorded in the context's environment.
 
@@ -1154,15 +1748,20 @@ def strip_wrappers(words: list[str], ctx: Context) -> list[str]:
     i = 0
     while i < len(words):
         word = words[i]
-        if ASSIGNMENT.match(word):
-            name, _, value = word.partition("=")
+        assigned = assignment(word)
+        if assigned:
+            name, value = assigned
             ctx.env[name] = expand_tilde(value, ctx.cwd)
             i += 1
             continue
         if word in KEYWORDS:
             i += 1
             continue
-        name = os.path.basename(word)
+        command = coproc_command(words, i)
+        if command is not None:
+            i = command
+            continue
+        name = command_name(word)
         if name not in WRAPPERS:
             break
         value_options = WRAPPERS[name]
@@ -1174,6 +1773,12 @@ def strip_wrappers(words: list[str], ctx: Context) -> list[str]:
             if arg == "--":
                 i += 1
                 break
+            if name == "env" and env_option_unsets(arg):
+                ctx.env_unset = True
+            if name == "env" and arg == "-":
+                # env - is env -i
+                i += 1
+                continue
             if arg.startswith("-") and arg != "-":
                 if name == "xargs":
                     replace = xargs_replace(arg, words[i + 1 : i + 2]) or replace
@@ -1186,7 +1791,77 @@ def strip_wrappers(words: list[str], ctx: Context) -> list[str]:
         if replace:
             # xargs fills its input in for the replace string: the gate can't read it
             words = words[:i] + [w.replace(replace, XARGS_INPUT) for w in words[i:]]
+        elif name == "xargs" and i < len(words):
+            # Without one, it appends its input as more arguments
+            words = [*words, XARGS_INPUT]
     return words[i:]
+
+
+def assignment(word: str) -> tuple[str, str] | None:
+    """Read a variable assignment word.
+
+    Args:
+        word: A word of a command.
+
+    Returns:
+        The variable's name and its value, or None if the word assigns
+        nothing. An append (``NAME+=...``) or an array element
+        (``NAME[i]=...``, ``NAME[i]+=...``) gets ``UNKNOWN_VALUE``: the
+        gate doesn't follow what it makes of ``$NAME``.
+    """
+    m = ASSIGNMENT.match(word)
+    if not m:
+        return None
+    return m[1], UNKNOWN_VALUE if m[2] or m[3] else word[m.end() :]
+
+
+def variable_name(word: str) -> str:
+    """Get the variable that an argument of ``export``, ``unset`` and the like names.
+
+    Args:
+        word: The argument (``NAME``, ``NAME=value``, ``NAME+=value``,
+            ``NAME[i]``).
+
+    Returns:
+        The name, or the word as it is if it starts with none.
+    """
+    m = IDENTIFIER.match(word)
+    return m[0] if m else word
+
+
+def env_option_unsets(arg: str) -> bool:
+    """Tell whether an option of ``env`` unsets variables.
+
+    Args:
+        arg: One word after ``env``.
+
+    Returns:
+        True for ``-u``, ``--unset``, ``-i``, ``--ignore-environment`` and
+        ``-``, also in a cluster of short options (``-vi``) before an
+        option that takes the rest as its value (``-C``, ``-S``).
+    """
+    if arg == "-" or arg.partition("=")[0] in ("--unset", "--ignore-environment"):
+        return True
+    if not arg.startswith("-") or arg.startswith("--"):
+        return False
+    for char in arg[1:]:
+        if char in "iu":
+            return True
+        if char in "CS":
+            return False
+    return False
+
+
+def is_comment(words: Sequence[str]) -> bool:
+    """Tell whether a command stands in a comment (see ``command_items``).
+
+    Args:
+        words: The words of a simple command.
+
+    Returns:
+        Whether they start with ``COMMENT``.
+    """
+    return words[:1] == [COMMENT]
 
 
 def xargs_replace(arg: str, rest: Sequence[str]) -> str:
@@ -1221,7 +1896,14 @@ def run_git(args: Sequence[str], ctx: Context) -> str | None:
     """
     if ctx.cwd is None:
         return None
-    env = {**os.environ, **ctx.env, "GIT_TERMINAL_PROMPT": "0"}
+    # Variables exported earlier in the line reach git like prefixes do; a
+    # value the gate can't tell ($NAME) is left out
+    exported = {
+        name: value
+        for name, value in ctx.shell.variables.items()
+        if name in ctx.shell.exported and "$" not in value
+    }
+    env = {**os.environ, **exported, **ctx.env, "GIT_TERMINAL_PROMPT": "0"}
     try:
         result = subprocess.run(
             ["git", *args],
@@ -1298,6 +1980,7 @@ def push_action(args: Sequence[str], git_opts: Sequence[str], ctx: Context) -> l
     Raises:
         GateError: If the target repository can't be determined.
     """
+    check_env(ctx, "`git push`")
     remote: str | None = None
     positionals: list[str] = []
     force = False
@@ -1339,8 +2022,8 @@ def push_action(args: Sequence[str], git_opts: Sequence[str], ctx: Context) -> l
         remote = default_push_remote(git_opts, ctx)
     force = force or stored_forces(remote, len(positionals) > 1, git_opts, ctx)
     repos = remote_repos(remote, git_opts, ctx)
-    if repos and any(may_expand(a, SUBSTITUTION_CHARS) for a in args):
-        # A substitution or expansion may turn into -f or +refspec
+    if repos and any(may_expand(a, SUBSTITUTION_CHARS | GLOB_CHARS) for a in args):
+        # A substitution, expansion or glob may turn into -f, +refspec or another branch
         raise GateError("cannot tell what `git push` pushes: an argument isn't expanded")
     if not repos:
         return []
@@ -1361,8 +2044,74 @@ def push_action(args: Sequence[str], git_opts: Sequence[str], ctx: Context) -> l
             force,
             branches=None if branches is None else tuple(dict.fromkeys(branches)),
             remote_head=remote_head(remote, git_opts, ctx),
+            doubt=push_doubt(positionals, every_branch, tags, ctx),
+            remedy="run it in a command of its own, or name the remote and the destination "
+            "literally (`git push origin HEAD:<branch>`)",
         )
     ]
+
+
+def check_env(ctx: Context, what: str) -> None:
+    """Refuse to read git's state after an earlier change of its environment.
+
+    Args:
+        ctx: The command's context.
+        what: The gated command, for the message.
+
+    Raises:
+        GateError: If another command runs before the gated one or alongside
+            it and the line changed git's environment so far.
+    """
+    if ctx.shell.compound and ctx.shell.env_change:
+        raise GateError(
+            f"cannot tell what {what} updates: an earlier command in the same line changes "
+            "git's environment (GIT_DIR, GIT_CONFIG*, HOME, ...); run it in a command of its own"
+        )
+
+
+def push_doubt(positionals: Sequence[str], every_branch: bool, tags: bool, ctx: Context) -> str:
+    """Tell whether an earlier command may change what a push updates.
+
+    The gate reads the current branch, the local branches and the push
+    settings when the hook runs, but the commands before ``git push`` in the
+    same line run first and may change them (``git checkout -B main && git
+    push origin HEAD``). Only commands that may switch the branch or change
+    push settings count (``may_switch``, ``branch_doubt``); a pipe to
+    ``tail``, ``sleep`` or ``git commit`` doesn't. A destination named
+    literally (``HEAD:feat``, ``feat:feat``) doesn't depend on them: git
+    may push a refspec without one elsewhere, through its upstream,
+    ``push.default``, the remote's stored refspecs or a symbolic ref.
+
+    Args:
+        positionals: The remote and the refspecs, as given.
+        every_branch: Whether the push names ``--all`` or ``--branches``.
+        tags: Whether the push names ``--tags``.
+        ctx: The command's context.
+
+    Returns:
+        Why the branches may differ, or an empty string.
+    """
+    if not branch_doubt(ctx.shell):
+        return ""
+    changed = "an earlier command in the same line may change {}".format
+    if not positionals:
+        # The remote comes from the current branch's settings
+        return changed("the current branch")
+    if every_branch:
+        return changed("the local branches")
+    refspecs = positionals[1:]
+    if not refspecs and not tags:
+        return changed("the current branch or the push settings")
+    for spec in refspecs:
+        src, colon, dst = spec.removeprefix("+").partition(":")
+        if dst:
+            continue
+        if colon and not src:
+            return changed("the local branches")
+        if src in ("HEAD", "@"):
+            return changed("the current branch")
+        return changed(f"where git pushes {src!r}")
+    return ""
 
 
 @dataclass(frozen=True)
@@ -1375,10 +2124,17 @@ class BranchUpdate(Action):
             (e.g. only tags), None if the gate can't tell.
         remote_head: The remote's default branch as the local clone knows it
             (``refs/remotes/<remote>/HEAD``), or None.
+        doubt: Why the branches the gate read may not be the ones the action
+            updates (a word the shell expands, a file, the current branch or
+            other local state that an earlier command may change), or an
+            empty string.
+        remedy: What to do instead, for the ``ask`` that a doubt brings.
     """
 
     branches: tuple[str, ...] | None = ()
     remote_head: str | None = None
+    doubt: str = ""
+    remedy: str = "name the branch literally, in a command of its own"
 
 
 @dataclass(frozen=True)
@@ -1397,15 +2153,11 @@ class ApiBranchWrite(BranchUpdate):
         default: Whether the call writes the repository's default branch,
             whatever its name (a contents write without ``branch``).
         unclear: Why the gate can't tell the branch, if ``branches`` is None.
-        doubt: Why the branches the gate read may not be the ones gh sends
-            (a word the shell expands, a file or the current branch that an
-            earlier command may change), or an empty string.
         hint: How to name the branch for the route, for an ``ask``.
     """
 
     default: bool = False
     unclear: str = ""
-    doubt: str = ""
     hint: str = ""
 
 
@@ -1455,6 +2207,8 @@ def refspec_targets(
                 if current is None:
                     return None
                 dst = current
+            else:
+                found += symref_target(dst, git_opts, ctx)
         if renamed and remote is not None:
             if renames is None:
                 renames = push_renames(remote, git_opts, ctx)
@@ -1479,6 +2233,34 @@ def refspec_targets(
             dst = dst.removeprefix("heads/")
         found.append(dst)
     return found
+
+
+def symref_target(src: str, git_opts: Sequence[str], ctx: Context) -> list[str]:
+    """Find the branch that a local branch points to as a symbolic ref.
+
+    git pushes a symbolic branch ref (``refs/heads/feat`` pointing to
+    ``refs/heads/main``) like ``HEAD``: to the branch it points to. The
+    lookup runs for every refspec without destination, also in a push of
+    its own, because the symbolic ref may exist before the line runs (no
+    earlier command needed), and a push of ``feat`` would then update a
+    protected ``main`` unseen.
+
+    Args:
+        src: The source of a refspec without destination.
+        git_opts: Global git options of the command.
+        ctx: The command's context.
+
+    Returns:
+        The target branch's name, or nothing if ``src`` is no symbolic ref
+        to a branch.
+    """
+    if src.startswith("refs/") and not src.startswith("refs/heads/"):
+        return []
+    local = src.removeprefix("refs/heads/").removeprefix("heads/")
+    target = run_git([*git_opts, "symbolic-ref", "-q", f"refs/heads/{local}"], ctx)
+    if not target or not target.startswith("refs/heads/"):
+        return []
+    return [target.removeprefix("refs/heads/")]
 
 
 def is_remote_name(remote: str, git_opts: Sequence[str], ctx: Context) -> bool:
@@ -1763,8 +2545,11 @@ def git_actions(words: Sequence[str], ctx: Context, depth: int) -> list[Action]:
     if i >= len(words):
         return []
     sub, args = words[i], list(words[i + 1 :])
+    if may_expand(sub, GLOB_CHARS):
+        # git {push,origin} main, git pu?h: the shell may make a push of it
+        raise GateError(f"cannot tell which git command {sub!r} runs")
     if sub == "push":
-        return push_action(args, git_opts, ctx)
+        return [] if asks_help(args) else push_action(args, git_opts, ctx)
     if sub == "remote":
         record_remote(args, ctx)
     if sub == "config":
@@ -1778,7 +2563,16 @@ def git_actions(words: Sequence[str], ctx: Context, depth: int) -> list[Action]:
         return []
     if alias.startswith("!"):
         # The alias runs in a shell of its own, after the commands before it
-        shell = Shell(compound=ctx.shell.compound)
+        shell = Shell(
+            compound=ctx.shell.compound,
+            env_change=ctx.shell.env_change,
+            switched=ctx.shell.switched,
+            line_switches=ctx.shell.line_switches,
+            any_switches=ctx.shell.any_switches,
+            gh_default=ctx.shell.gh_default,
+            later=ctx.shell.later,
+            anywhere=ctx.shell.anywhere,
+        )
         return actions_in(alias[1:] + " " + shlex.join(args), ctx.cwd, depth + 1, shell)
     return git_actions(["git", *git_opts, *shlex.split(alias), *args], ctx, depth + 1)
 
@@ -1834,6 +2628,8 @@ def gh_default_repos(ctx: Context) -> tuple[str, ...]:
 
     ``GH_REPO`` wins; then a remote marked by ``gh repo set-default``;
     otherwise every remote counts, so that the strictest profile applies.
+    After ``gh repo set-default`` or a ``git config`` of ``remote.*`` keys
+    (``gh-resolved``) earlier in the line, the gate can't read the default.
 
     Args:
         ctx: The command's context.
@@ -1849,6 +2645,11 @@ def gh_default_repos(ctx: Context) -> tuple[str, ...]:
         repo = repo_from_gh_arg(gh_repo)
         if repo:
             return (repo,)
+    if ctx.shell.gh_default or ctx.shell.remote_config:
+        raise GateError(
+            "cannot tell which repository gh targets: an earlier command in the same line"
+            " changes gh's default repository or the remotes; name it with --repo"
+        )
     names = (run_git(["remote"], ctx) or "").split()
     names.sort(key=lambda n: GH_REMOTE_ORDER.index(n) if n in GH_REMOTE_ORDER else 3)
     repos: list[str] = []
@@ -1865,6 +2666,30 @@ def gh_default_repos(ctx: Context) -> tuple[str, ...]:
     return tuple(dict.fromkeys(repos))
 
 
+def asks_help(args: Sequence[str]) -> bool:
+    """Tell whether a git, gh or glab command only prints its help.
+
+    ``git push --help`` and ``-h``, and cobra's ``--help`` and ``-h`` in gh
+    and glab, print help instead of running the command, wherever they
+    stand before ``--``; not as the value of an option
+    (``--body -h``, see ``HELP_VALUE_OPTIONS``).
+
+    Args:
+        args: The command's arguments.
+
+    Returns:
+        Whether one of them asks for help.
+    """
+    value = False
+    for arg in args:
+        if arg == "--":
+            return False
+        if not value and (arg in ("-h", "--help") or arg.startswith("--help=")):
+            return True
+        value = not value and arg in HELP_VALUE_OPTIONS
+    return False
+
+
 def command_head(words: Sequence[str]) -> tuple[list[str], list[str]]:
     """Split a gh or glab command into its command words and its arguments.
 
@@ -1877,6 +2702,10 @@ def command_head(words: Sequence[str]) -> tuple[list[str], list[str]]:
 
     Returns:
         The command words (e.g. ``["pr", "merge"]``) and the other arguments.
+
+    Raises:
+        GateError: If a word up to the command words may expand into others
+            (``gh {pr,merge}``, ``gh p? merge``).
     """
     head: list[str] = []
     moved: list[str] = []
@@ -1892,6 +2721,10 @@ def command_head(words: Sequence[str]) -> tuple[list[str], list[str]]:
         else:
             head.append(arg)
             i += 1
+    for word in words[1:i]:
+        if may_expand(word, GLOB_CHARS):
+            tool = command_name(words[0])
+            raise GateError(f"cannot tell which {tool} command {word!r} runs")
     return head, list(words[i:]) + moved
 
 
@@ -1909,7 +2742,22 @@ def gh_actions(words: Sequence[str], ctx: Context) -> list[Action]:
         GateError: If a gated action's target can't be determined.
     """
     head, rest = command_head(words)
+    if asks_help(rest):
+        return []
+    if head == ["repo", "set-default"] and not {"-v", "--view"} & set(rest):
+        # Changes the repository that later gh commands of the line target
+        ctx.shell.gh_default = True
     if head == ["pr", "merge"]:
+        cut = next((i for i, w in enumerate(rest) if cut_at_substitution([w])), None)
+        if cut is not None and not any(
+            a in ("-R", "--repo") or a.startswith(("--repo=", "-R")) for a in rest[:cut]
+        ):
+            # The words after the substitution (--repo, ...) are lost; with
+            # --repo before it, they would have to name another one
+            raise GateError(
+                "cannot tell what gh pr merge does: an argument isn't expanded and may hide"
+                " the ones after it; quote it or put it in a variable first"
+            )
         return gh_pr_merge(rest, ctx)
     if head == ["pr", "edit"]:
         return gh_pr_edit(rest, ctx)
@@ -1967,6 +2815,18 @@ GH_PR_EDIT_VALUE_OPTIONS = frozenset(
         "--add-reviewer",
         "--remove-reviewer",
     }
+)
+# Options of the gated commands that take a value: a -h or --help after one
+# is its value, not a request for help (see ``asks_help``)
+HELP_VALUE_OPTIONS = (
+    PUSH_VALUE_OPTIONS
+    | GH_PR_MERGE_VALUE_OPTIONS
+    | GH_PR_EDIT_VALUE_OPTIONS
+    | GH_API_VALUE_OPTIONS
+    | GLAB_MR_MERGE_VALUE_OPTIONS
+    | GLAB_MR_CREATE_VALUE_OPTIONS
+    | GLAB_API_VALUE_OPTIONS
+    | frozenset().union(*GLAB_PUSH_COMMANDS.values())
 )
 
 
@@ -2035,55 +2895,6 @@ def gh_pr_merge(args: Sequence[str], ctx: Context) -> list[Action]:
     return [PullMerge("merge", repos, "gh pr merge", pr=pr, auto="--auto" in options)]
 
 
-def gh_endpoint(value: str, resolve: bool = True, decode: bool = False) -> str:
-    """Normalise a ``gh api`` endpoint as GitHub routes it.
-
-    Drops the scheme and host of a full URL, a query and a fragment, empty
-    and ``.`` path parts and the ``api/v3/`` prefix of GitHub Enterprise
-    Server.
-
-    Args:
-        value: The endpoint as given.
-        resolve: Whether to resolve ``..`` parts.
-        decode: Whether to decode percent escapes (``%65``, ``%2e``,
-            ``%2F``) first.
-
-    Returns:
-        The path without leading or trailing slashes, e.g.
-        ``repos/o/r/pulls/1/merge``, ``graphql`` or ``api/graphql``.
-    """
-    endpoint = re.sub(r"^https?://[^/]*", "", value, flags=re.IGNORECASE)
-    endpoint = re.split(r"[?#]", endpoint, maxsplit=1)[0]
-    if decode:
-        endpoint = urllib.parse.unquote(endpoint)
-    parts: list[str] = []
-    for part in endpoint.split("/"):
-        if part == ".." and resolve:
-            if parts:
-                parts.pop()
-        elif part not in ("", "."):
-            parts.append(part)
-    return re.sub(r"^api/v3/", "", "/".join(parts), flags=re.IGNORECASE)
-
-
-def gh_endpoints(value: str) -> list[str]:
-    """List the ways a server may read a ``gh api`` endpoint.
-
-    Whether GitHub resolves ``..`` parts and decodes percent escapes before
-    it routes a request isn't something the gate can know, so it checks every
-    reading and the strictest one counts: no spelling can make a gated call
-    look ungated.
-
-    Args:
-        value: The endpoint as given.
-
-    Returns:
-        The distinct normalised endpoints, the plain resolved one first.
-    """
-    readings = (gh_endpoint(value, r, d) for d in (False, True) for r in (True, False))
-    return list(dict.fromkeys(readings))
-
-
 def gh_api(args: Sequence[str], ctx: Context) -> list[Action]:
     """Turn ``gh api`` arguments into actions.
 
@@ -2101,18 +2912,23 @@ def gh_api(args: Sequence[str], ctx: Context) -> list[Action]:
             be read.
     """
     options, positionals = split_cobra(args, GH_API_VALUE_OPTIONS)
-    check_expanded(options, positionals, GH_API_TEXT_OPTIONS, "gh")
-    methods = option_values(options, "-X", "--method")
-    check_shell_expanded(options, positionals, methods)
     if not positionals:
         return []
+    if not cut_at_substitution(args) and api_methods(options, GH_API_BODY_OPTIONS) == frozenset(
+        {"GET"}
+    ):
+        # A read: no gated route takes GET
+        return []
+    keys = [f.partition("=")[0] for f in option_values(options, *GH_API_FIELD_OPTIONS)]
+    rules = API_RULES
+    if any(k == "base" or "$" in k or "`" in k for k in keys) or "--input" in options:
+        rules += (PULL_BASE_RULE,)
+    check_api_expanded(options, positionals, GH_API_TEXT_OPTIONS, "gh", rules)
+    methods = option_values(options, "-X", "--method")
+    check_shell_expanded(options, positionals, methods)
     fields = option_values(options, "-f", "--raw-field", "-F", "--field")
-    if methods:
-        method = methods[-1].upper()
-    elif fields or "--input" in options:
-        method = "POST"
-    else:
-        method = "GET"
+    # Reads returned above: without -X, fields or --input make it a POST
+    method = methods[-1].upper() if methods else "POST"
     endpoints = gh_endpoints(positionals[0])
     inputs = options.get("--input", [])
     # GitHub.com serves GraphQL at graphql, GitHub Enterprise Server at
@@ -2391,6 +3207,7 @@ def api_branch_write(
     route, m = next(((r, m) for r, m in matched if m), (None, None))
     if route is None or m is None:
         return None
+    check_env(ctx, write.what)
     path = m[1] if route.pattern.groups else None
     hint = (
         "git/refs/heads/<branch> in the endpoint, or -f ref=refs/heads/<branch> for a POST"
@@ -2506,7 +3323,7 @@ def late_doubt(key: str | None, path: str | None, body: ApiBody, ctx: Context) -
             return changed(repr(value[1:]))
         if typed and name == key:
             texts.append(value)
-    if any(BRANCH_PLACEHOLDER.search(t) for t in texts):
+    if branch_doubt(ctx.shell) and any(BRANCH_PLACEHOLDER.search(t) for t in texts):
         return changed("the current branch")
     return ""
 
@@ -2753,9 +3570,10 @@ def graphql_queries(fields: Sequence[str], ctx: Context) -> list[str]:
             continue
         if text == "@-":
             raise GateError("cannot read a GraphQL query from stdin")
-        # An empty value is what the tokenizer leaves of query=`...`
+        # A value cut at a substitution (query=`...`, query=$(...)) ends in $
         if (
             not text.strip()
+            or cut_at_substitution([text])
             or "$(" in text
             or "`" in text
             or re.fullmatch(r"\s*\$\{?\w+\}?\s*", text)
@@ -2833,19 +3651,6 @@ def flag_value(values: Sequence[str]) -> bool | None:
     if not values:
         return None
     return values[-1].lower() not in ("false", "0", "f")
-
-
-def option_values(options: Mapping[str, list[str]], *names: str) -> list[str]:
-    """Collect the values of an option given under several names.
-
-    Args:
-        options: Output of ``split_cobra``.
-        *names: The option's names, e.g. ``-R`` and ``--repo``.
-
-    Returns:
-        The values, by name in the given order.
-    """
-    return [value for name in names for value in options.get(name, [])]
 
 
 def gitlab_hosts(ctx: Context, default: bool = True) -> tuple[str, ...]:
@@ -3027,6 +3832,8 @@ def glab_actions(words: Sequence[str], ctx: Context) -> list[Action]:
         GateError: If a gated action's target can't be determined.
     """
     head, rest = command_head(words)
+    if asks_help(rest):
+        return []
     if head in (["mr", "merge"], ["mr", "accept"]):
         options, positionals = split_cobra(rest, GLAB_MR_MERGE_VALUE_OPTIONS)
         check_expanded(options, positionals)
@@ -3114,17 +3921,18 @@ def glab_api(args: Sequence[str], ctx: Context) -> list[Action]:
             is a GraphQL mutation (whose target the gate can't tell).
     """
     options, positionals = split_cobra(args, GLAB_API_VALUE_OPTIONS)
-    check_expanded(options, positionals)
     if not positionals:
         return []
+    if not cut_at_substitution(args) and api_methods(options, GLAB_API_BODY_OPTIONS) == frozenset(
+        {"GET"}
+    ):
+        # A read: no gated route takes GET
+        return []
+    check_api_expanded(options, positionals, GLAB_TEXT_OPTIONS, "glab", GITLAB_API_RULES)
     fields = option_values(options, "-f", "--raw-field", "-F", "--field")
     methods = option_values(options, "-X", "--method")
-    if methods:
-        method = methods[-1].upper()
-    elif fields or "--form" in options or "--input" in options:
-        method = "POST"
-    else:
-        method = "GET"
+    # Reads returned above: without -X, fields, --form or --input make it a POST
+    method = methods[-1].upper() if methods else "POST"
     endpoint = positionals[0]
     hostnames = options.get("--hostname", [])
     url = re.match(r"^https?://([^/]+)/(.*)$", endpoint, re.IGNORECASE)
@@ -3213,12 +4021,20 @@ def split_heredocs(command: str) -> tuple[str, str, list[Heredoc]]:
     starts with ``#``.
 
     A comment starts with a ``#`` at the start of a word, outside quotes,
-    ``${...}`` and backquotes, and runs to the end of the line.
+    ``${...}`` and backquotes, and runs to the end of the line; after a
+    ``)``, that depends on its ``(`` (see ``Parens``). A ``$(...)`` or
+    backquoted substitution in double quotes has quotes of its own (see
+    ``Nesting``).
+
+    One of the scanners that track quotes and comments, with
+    ``join_continuations`` and ``decode_quotes``: a change to how one reads
+    quotes, comments or parentheses belongs in the others too.
 
     A ``<<`` in a comment or in arithmetic (``$((1<<2))``, ``((x<<1))``), or
     whose delimiter isn't a plain word, is not a here-document. If a
     delimiter word goes on past what the gate reads (``<<E"OF"``) or a
-    delimiter line is missing, nothing is taken out.
+    delimiter line is missing, nothing is taken out; nor if the gate can't
+    tell whether a ``#`` starts a comment (``tokenize`` then fails on it).
 
     Args:
         command: The command line.
@@ -3234,6 +4050,8 @@ def split_heredocs(command: str) -> tuple[str, str, list[Heredoc]]:
     quote = ""  # "'" in single quotes, "$'" in ANSI-C quotes, '"' in double quotes
     braces = 0  # open ${...} outside quotes
     backquoted = False  # in `...` outside quotes
+    parens = Parens()
+    nest = Nesting()
     line = 0
     i, n = 0, len(command)
 
@@ -3253,8 +4071,15 @@ def split_heredocs(command: str) -> tuple[str, str, list[Heredoc]]:
             i += 1
             continue
         if c == "\\" and i + 1 < n:
-            keep(command[i : i + 2])
+            # An escaped backquote or $ starts no substitution: masked
+            escaped = command[i : i + 2]
+            keep(escaped, "  " if escaped[1] in SUBSTITUTION_CHARS else None)
             i += 2
+            continue
+        if quote and nest.enters(command, i, parens):
+            quote, backquoted = "", c == "`"
+            keep(c)
+            i += 1
             continue
         if c == '"':
             quote = "" if quote else '"'
@@ -3284,16 +4109,30 @@ def split_heredocs(command: str) -> tuple[str, str, list[Heredoc]]:
             braces -= 1
         if c == "`":
             backquoted = not backquoted
+            if nest.leaves_backquotes(backquoted):
+                quote = '"'
+                keep(c)
+                i += 1
+                continue
         # Not a comment: a # in ${...} (${x:- #}) or in backquotes (where a
         # comment would end at the closing backquote)
-        if c == "#" and not braces and not backquoted and _starts_word(out):
+        try:
+            comment = c == "#" and not braces and not backquoted and parens.comment_at(out)
+        except ValueError:
+            return command, command, []
+        if comment:
             stop = command.find("\n", i)
             stop = n if stop < 0 else stop
-            keep(f" {COMMENT} {command[i:stop]}", " " * (stop - i))
+            # Quotes, backquotes and backslashes in a comment are text: they
+            # go, so that they can't open a quote or join the next line
+            piece = f" {COMMENT} {command[i:stop].translate(COMMENT_QUOTES)}"
+            keep(piece, " " * len(piece))
             i = stop
             continue
         if command.startswith("((", i):
             stop = _arithmetic_end(command, i)
+            parens.opening(out)
+            parens.closing(out)
             keep(command[i:stop])
             i = stop
             continue
@@ -3309,6 +4148,11 @@ def split_heredocs(command: str) -> tuple[str, str, list[Heredoc]]:
             keep(heredoc[0])
             i = heredoc.end()
             continue
+        if c == "(" and not braces:
+            parens.opening(out)
+        elif c == ")" and not braces:
+            parens.closing(out)
+            quote = nest.leaves(parens)
         keep(c)
         i += 1
         if c == "\n":
@@ -3323,28 +4167,6 @@ def split_heredocs(command: str) -> tuple[str, str, list[Heredoc]]:
                 pending = []
             line = len(out)
     return "".join(out), "".join(masked), docs
-
-
-def _starts_word(pieces: Sequence[str]) -> bool:
-    r"""Tell whether a character after these pieces of a command starts a word.
-
-    Args:
-        pieces: The pieces of the command before it, as ``split_heredocs``
-            keeps them: an escape (``\ ``, ``\;``) is one piece.
-
-    Returns:
-        True at the start of the command and after a word break (see
-        ``WORD_BREAKS``); an escaped character continues the word, and a
-        line continuation (backslash and newline) counts as nothing
-        (``x \<newline>#y``: a comment; ``x\<newline>#y``: the word ``x#y``).
-    """
-    for piece in reversed(pieces):
-        if piece == "\\\n":
-            continue
-        if len(piece) == 2 and piece.startswith("\\"):
-            return False
-        return piece[-1:] in WORD_BREAKS
-    return True
 
 
 def _arithmetic_end(command: str, start: int) -> int:
@@ -3399,28 +4221,33 @@ def body_is_code(line: str) -> bool:
     Args:
         line: The command text of the operator's line (see ``Heredoc``).
 
+    Only the commands that read the body count: the one with the ``<<``
+    and those it pipes into (``heredoc_readers``), so that ``. env.sh;
+    python3 - <<'EOF'`` reads a Python script, not shell code.
+
     Returns:
         True when a shell without ``-c`` (``bash``, ``sh -s``, ``cat | sh``),
-        ``source``, ``.``, ``eval`` or ``xargs`` is in the line, when the line
+        ``source``, ``.``, ``eval`` or ``xargs`` reads the body, when the line
         goes on after the body (it ends in ``|``, ``&&``, ``||`` or a backslash),
         and when the line can't be read; False otherwise.
     """
     if line.rstrip().endswith(CONTINUATIONS):
         return True
     try:
-        commands = simple_commands(tokenize(line))
+        tokens = tokenize(line)
     except ValueError:
         return True
+    commands = heredoc_readers(tokens) or simple_commands(tokens)
     for words in commands:
         # A comment counts too, in case the gate misread it
-        words = words[1:] if words[:1] == [COMMENT] else words
+        words = words[1:] if is_comment(words) else words
         # xargs is also a wrapper: look at the words before and after unwrapping
-        if any(os.path.basename(w) == "xargs" for w in words):
+        if any(command_name(w) == "xargs" for w in words):
             return True
         words = strip_wrappers(words, Context(None))
         if not words:
             continue
-        name = os.path.basename(words[0]).removesuffix(".exe")
+        name = command_name(words[0])
         if name in BODY_RUNNERS:
             return True
         if name in SHELLS and shell_script(words[1:]) is None:
@@ -3554,12 +4381,18 @@ def expand(word: str, shell: Shell) -> str:
         shell: The shell state.
 
     Returns:
-        The word with known variables replaced; unknown ones stay as they are.
+        The word with known variables replaced; unknown ones stay as they
+        are, and so do all in a function body (``Shell.opaque``) and after
+        a mid-line trap (``Shell.all_volatile``). After ``source``
+        (``Shell.sourced``), the environment's values don't count.
     """
+    if shell.opaque or shell.all_volatile:
+        return word
+    environ: Mapping[str, str] = {} if shell.sourced else os.environ
 
     def value(m: re.Match[str]) -> str:
         name = m[1] or m[2]
-        return shell.variables.get(name, os.environ.get(name, m[0]))
+        return shell.variables.get(name, environ.get(name, m[0]))
 
     return VARIABLE.sub(value, word)
 
@@ -3569,7 +4402,10 @@ def remember(assignments: Mapping[str, str], shell: Shell) -> None:
 
     A value that still holds ``$`` or a backquote after expansion (e.g. one
     set by a command substitution) can't be told: the variable is forgotten,
-    so that a later ``$NAME`` stays unresolved.
+    so that a later ``$NAME`` stays unresolved. So are variables that a
+    function body assigns (``Shell.volatile``), all assignments in a
+    function body (``Shell.opaque``, where they also become volatile) and
+    all after a mid-line trap (``Shell.all_volatile``).
 
     Args:
         assignments: Names and raw values.
@@ -3578,19 +4414,40 @@ def remember(assignments: Mapping[str, str], shell: Shell) -> None:
     for name, raw in assignments.items():
         value = expand(raw, shell)
         # "$NAME" marks the variable as unknown, also over the environment
-        shell.variables[name] = "$" + name if "$" in value or "`" in value else value
+        if shell.opaque:
+            shell.volatile.add(name)
+        unknown = "$" in value or "`" in value or shell.all_volatile or name in shell.volatile
+        shell.variables[name] = "$" + name if unknown else value
 
 
 def forget(names: Iterable[str], shell: Shell) -> None:
-    """Mark variables as unknown (set by ``for``, ``read`` or ``unset``).
+    """Mark variables as unknown (set by ``for``, ``read``, ``unset``, ``printf -v``, ...).
+
+    In a function body (``Shell.opaque``), they stay unknown for the rest of
+    the line (``Shell.volatile``).
 
     Args:
-        names: The variable names; options (``-r``) are skipped.
+        names: The variable names, or array elements (``NAME[i]``), whose
+            variable counts; options (``-r``) are skipped.
         shell: The shell state, updated in place.
     """
-    for name in names:
-        if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
+    for name in (SUBSCRIPT.sub("", n) for n in names):
+        if IDENTIFIER.fullmatch(name):
             shell.variables[name] = "$" + name
+            if shell.opaque:
+                shell.volatile.add(name)
+
+
+class Line(NamedTuple):
+    """What checking a command line found (see ``scan_line``).
+
+    Attributes:
+        actions: The gated actions.
+        cwd: The directory the line ends in, or None if unknown.
+    """
+
+    actions: list[Action]
+    cwd: Path | None
 
 
 def actions_in(
@@ -3612,6 +4469,26 @@ def actions_in(
         GateError: If the command can't be read, or a gated action's target
             can't be determined.
     """
+    return scan_line(command, cwd, depth, shell).actions
+
+
+def scan_line(command: str, cwd: Path | None, depth: int = 0, shell: Shell | None = None) -> Line:
+    """Find the gated actions in a shell command and the directory it ends in.
+
+    Args:
+        command: The command line.
+        cwd: The working directory the command starts in.
+        depth: The nesting depth (shell strings, aliases).
+        shell: State from earlier commands of the command line (variables,
+            remotes); a new one if None.
+
+    Returns:
+        The gated actions and the directory the line ends in.
+
+    Raises:
+        GateError: If the command can't be read, or a gated action's target
+            can't be determined.
+    """
     if depth > MAX_DEPTH:
         raise GateError("the command nests too deeply to check")
     shell = Shell() if shell is None else shell
@@ -3619,18 +4496,16 @@ def actions_in(
     try:
         tokens = tokenize(text)
     except ValueError:
-        if re.search(r"\b(git|gh|glab)\b", text) and re.search(r"\b(push|merge|api|mr)\b", text):
+        if mentions(GATED_NAMES, text) and mentions(GATED_VERBS, text):
             raise GateError("cannot parse the command") from None
-        return []
+        return Line([], None)
     actions: list[Action] = []
     commands = command_list(tokens)
-    simple = [c for c in commands if c[0] not in (["("], [")"])]
-    if len(simple) > 1 or SUBSTITUTION.search(masked):
-        shell.compound = True
+    whole_line(commands, tokens, masked, heredocs, shell)
     # Command and process substitutions, also inside double quotes, where the
     # tokenizer keeps them in one word; not inside single quotes
     for m in SUBSTITUTION.finditer(masked):
-        actions += actions_in(m[1] or m[2] or "", cwd, depth + 1, shell)
+        actions += actions_in(substitution_text(m, text), cwd, depth + 1, shell)
     for doc in heredocs:
         if doc.expands:
             for m in SUBSTITUTION.finditer(doc.body):
@@ -3642,17 +4517,22 @@ def actions_in(
     shell.unrolled += len(unrolled) - len(commands)
     if shell.unrolled > MAX_LOOP_COMMANDS:
         raise GateError("the command's loops unroll into too many commands to check")
-    # Per open block or { } group: whether its commands may not run, and the
-    # directory before it
-    blocks: list[tuple[bool, Path | None]] = []
+    blocks: list[Block] = []
+    traps: list[PendingTrap] = []
+    functions = FunctionTracker()
+    opaque = shell.opaque
     for words, sure, steady in unrolled:
+        functions.step(words)
         if words == ["("]:
             stack.append(cwd)
             continue
         if words == [")"]:
             cwd = stack.pop() if stack else cwd
             continue
-        if words[:1] == [COMMENT]:
+        commented = is_comment(words)
+        # A command in a comment may not run (see below)
+        uncertain = True
+        if commented:
             # A command in a comment doesn't run; but if the gate misread
             # the comment, it may: its gated commands are still checked, and
             # its cd or unbalanced parentheses make the directory unknown
@@ -3665,9 +4545,32 @@ def actions_in(
                 stack[:] = [None] * len(stack)
                 cwd = None
                 continue
-            uncertain = True
-        else:
-            uncertain, cwd = enter_blocks(words, steady, blocks, cwd)
+        if shell.lost_dir:
+            cwd = None
+        header = function_header(words)
+        body = function_body(words) if header else []
+        inside = functions.inside(header, blocks)
+        if not commented:
+            uncertain, cwd = enter_blocks(words, steady, blocks, cwd, functions.opens or bool(body))
+        # A comment isn't a command; the commands checked before this one
+        # run before it (a shell string's own commands run inside it)
+        counts = not commented
+        shell.compound = shell.compound or (counts and shell.ran)
+        if counts and trap_function(words):
+            shell.lost_dir = shell.all_volatile = True
+        if header:
+            words = body
+            functions.define(body)
+        if inside:
+            # A function's body runs wherever the function is called: after
+            # or alongside other commands, never at its definition, with the
+            # variables and the directory there
+            sure, uncertain = False, True
+            shell.compound = shell.compound or counts
+            shell.later = shell.later or counts
+            shell.anywhere = shell.anywhere or counts
+        shell.opaque = opaque or inside
+        shell.env_change = shell.env_change or changes_env(words)
         ctx = Context(cwd, shell=shell)
         words = strip_wrappers(words, ctx)
         if not words:
@@ -3677,17 +4580,19 @@ def actions_in(
                 remember(ctx.env, shell)
             else:
                 forget(ctx.env, shell)
+            shell.ran = shell.ran or counts
             continue
-        words = [expand(word, shell) for word in words]
-        name = os.path.basename(words[0]).removesuffix(".exe")
+        raw, words = words, [expand(word, shell) for word in words]
+        if hidden_command(words):
+            raise GateError(f"cannot tell which command {words[0]!r} runs")
+        name = command_name(words[0])
         if name in ("export", "declare", "typeset", "local", "readonly"):
             assigned = {
-                n: expand_tilde(v, cwd)
-                for n, _, v in (w.partition("=") for w in words[1:] if "=" in w)
+                n: expand_tilde(v, cwd) for n, v in filter(None, map(assignment, words[1:]))
             }
             flags = "".join(w[1:] for w in words[1:] if w.startswith("-"))
             if name == "export" or "x" in flags:
-                names = (w.partition("=")[0] for w in words[1:] if not w.startswith("-"))
+                names = (variable_name(w) for w in words[1:] if not w.startswith("-"))
                 shell.exported.update(names)
             if sure:
                 remember(assigned, shell)
@@ -3695,71 +4600,530 @@ def actions_in(
                 forget(assigned, shell)
         elif name in ("for", "select"):
             forget(words[1:2], shell)
-        elif name in ("read", "unset"):
+        elif name in ("read", "unset") or name in ARRAY_READERS:
             forget(words[1:], shell)
-        elif name == "function" and any(os.path.basename(w) in DIR_CHANGERS for w in words):
-            # A one-line ``function f { cd x; }``: calling f changes the directory
-            cwd = None
+        elif name in ("printf", "print"):
+            forget(printf_names(words[1:]), shell)
         elif name in ("cd", "pushd"):
             # A change that may not run leaves the directory unknown
             cwd = None if uncertain else change_dir(cwd, words[1:])
         elif name == "popd":
             cwd = None
+        elif name in ("source", "."):
+            cwd = None
+            after_source(shell)
         elif name == "eval":
-            actions += actions_in(" ".join(words[1:]), cwd, depth + 1, shell)
+            found, cwd = eval_string(words[1:], cwd, uncertain, sure, depth, shell)
+            actions += found
         elif name in SHELLS:
             script = shell_script(words[1:])
             if script is not None:
-                actions += actions_in(script, cwd, depth + 1, shell)
+                actions += shell_string(script, cwd, depth, shell)
+        elif name == "trap":
+            parts = trap_parts(raw[1:])
+            if parts is not None:
+                # It runs later: on a signal, or where the line ends
+                shell.compound = shell.compound or counts
+                shell.later = shell.later or counts
+                shell.anywhere = shell.anywhere or counts
+                trap = PendingTrap(parts[0], expand(parts[0], shell), cwd)
+                traps.append(trap)
+                actions += actions_in(trap.checked, cwd, depth + 1, copy.deepcopy(shell))
+                trap_effects(trap, parts[1], shell)
         elif name == "git":
             actions += git_actions(words, ctx, depth)
         elif name == "gh":
             actions += gh_actions(words, ctx)
         elif name == "glab":
             actions += glab_actions(words, ctx)
+        shell.ran = shell.ran or counts
+        shell.switched = shell.switched or (counts and may_switch(words))
+    shell.opaque = opaque
+    cwd = None if shell.lost_dir else cwd
+    return Line(actions + recheck_traps(traps, cwd, depth, shell), cwd)
+
+
+def substitution_text(m: re.Match[str], text: str) -> str:
+    """Get a substitution's command from the command line itself.
+
+    The substitution is found in the masked line (see ``split_heredocs``),
+    where single-quoted text is blanked; its command is read from the
+    line, where it stands at the same place, so that its quotes count.
+
+    Args:
+        m: A match of ``SUBSTITUTION`` in the masked line.
+        text: The command line, as ``split_heredocs`` returns it.
+
+    Returns:
+        The substitution's command.
+    """
+    group = m.lastindex or 1
+    return text[m.start(group) : m.end(group)]
+
+
+def unknown_command(word: str) -> bool:
+    """Tell whether the gate can't tell which command a command word runs.
+
+    Args:
+        word: The command word, expanded as far as the gate can.
+
+    Returns:
+        Whether it holds a glob character (``/usr/bin/gi[t]``), a parameter
+        expansion the gate doesn't read (``${:-git}``) or a brace expansion
+        (``{git,push}``); the test brackets ``[`` and ``[[`` are commands of
+        their own.
+    """
+    if word in TEST_BRACKETS:
+        return False
+    return may_expand(word, GLOB_CHARS) or "${" in word
+
+
+def hidden_command(words: Sequence[str]) -> bool:
+    """Tell whether a command may run a gated action the gate can't see.
+
+    A brace expansion in the command word may make any command of its
+    words (``{git,push} origin main``). A glob or ``${`` in it hides the
+    command when an argument may be a gated verb (``push``, ``merge``,
+    ``api``, ``mr``, or ``edit`` after ``pr``; see ``_may_be_verb``): ``gh``
+    and ``glab`` gate nothing else. A lone glob word may be a ``case``
+    pattern (``*)``).
+
+    Args:
+        words: The command's words, expanded as far as the gate can.
+
+    Returns:
+        Whether the gate can't tell what it runs.
+    """
+    if BRACE_EXPANSION.search(words[0]):
+        return True
+    if len(words) < 2 or not unknown_command(words[0]):
+        return False
+    return any(_may_be_verb(word, before) for before, word in itertools.pairwise(words))
+
+
+def _may_be_verb(word: str, before: str) -> bool:
+    """Tell whether an argument may be a gated verb (see ``hidden_command``).
+
+    Args:
+        word: The argument, expanded as far as the gate can.
+        before: The word before it.
+
+    Returns:
+        Whether it is a gated verb (``edit`` after ``pr``), a glob that
+        matches one (``m?rge``), a brace expansion, or a parameter
+        expansion that names one (``${V:-merge}``); not a word that only
+        holds one (``scripts/merge.py``).
+    """
+    if word in GATED_VERB_WORDS or (before == "pr" and word == "edit"):
+        return True
+    if BRACE_EXPANSION.search(word):
+        return True
+    if not GLOB_CHARS.isdisjoint(word):
+        return any(fnmatch.fnmatchcase(verb, word) for verb in GATED_VERB_WORDS)
+    return "$" in word and bool(GATED_VERBS.search(word))
+
+
+def eval_string(
+    args: Sequence[str],
+    cwd: Path | None,
+    uncertain: bool,
+    sure: bool,
+    depth: int,
+    shell: Shell,
+) -> Line:
+    """Check the string of ``eval``, which runs in the line's own shell.
+
+    Unlike ``bash -c``, its ``cd`` and assignments last for the commands
+    after it.
+
+    Args:
+        args: The arguments of ``eval``, expanded; it joins them with spaces.
+        cwd: The directory before it.
+        uncertain: Whether it may not run (see ``enter_blocks``).
+        sure: Whether it surely runs in this shell (see ``command_list``).
+        depth: The nesting depth of its line.
+        shell: The shell state, updated in place.
+
+    Returns:
+        The gated actions in the string and the directory after it: where
+        the string ends, or None if it may not run and ends elsewhere.
+        Variables it assigns count as unknown unless it surely runs.
+    """
+    before = dict(shell.variables)
+    line = scan_line(" ".join(args), cwd, depth + 1, shell)
+    if not sure:
+        forget([n for n, v in shell.variables.items() if before.get(n) != v], shell)
+    moved = line.cwd != cwd
+    return Line(line.actions, None if uncertain and moved else line.cwd)
+
+
+def shell_string(script: str, cwd: Path | None, depth: int, shell: Shell) -> list[Action]:
+    """Check the script of ``bash -c`` and the like, which runs in a process of its own.
+
+    Its assignments don't reach the line's later commands, so the
+    variables are as before it; its ``cd`` doesn't either.
+
+    Args:
+        script: The script.
+        cwd: The directory it starts in.
+        depth: The nesting depth of its line.
+        shell: The shell state; its variables stay as they are.
+
+    Returns:
+        The gated actions in the script.
+    """
+    variables = dict(shell.variables)
+    actions = actions_in(script, cwd, depth + 1, shell)
+    shell.variables = variables
     return actions
 
 
+def after_source(shell: Shell) -> None:
+    """Note that ``source`` or ``.`` ran a file in the line's shell.
+
+    The file may set any variable (and change the directory, which the
+    caller makes unknown): every variable counts as unknown until it is
+    assigned again, also one the environment has (``Shell.sourced``). In a
+    function body, which may run anywhere later, they stay unknown for the
+    rest of the line, and so does the directory, as after a mid-line trap.
+    That it may change git's environment counts in ``changes_env``.
+
+    Args:
+        shell: The shell state, updated in place.
+    """
+    if shell.opaque:
+        shell.all_volatile = shell.lost_dir = True
+        return
+    forget(list(shell.variables), shell)
+    shell.sourced = True
+
+
+def printf_names(args: Sequence[str]) -> list[str]:
+    """Get the variables that ``printf -v NAME`` (zsh: ``print -v NAME``) assigns.
+
+    Args:
+        args: The arguments of ``printf`` or ``print``.
+
+    Returns:
+        The names after each option that holds ``v`` (``-v B``, ``-vB``,
+        zsh's ``-rv B``); a word too many only makes the gate stricter.
+    """
+    names: list[str] = []
+    for i, arg in enumerate(args):
+        if arg.startswith("-") and "v" in arg:
+            rest = arg[arg.index("v") + 1 :]
+            names += [rest] if rest else args[i + 1 : i + 2]
+    return names
+
+
+def recheck_traps(
+    traps: Sequence[PendingTrap], cwd: Path | None, depth: int, shell: Shell
+) -> list[Action]:
+    """Check trap strings again where the line ends, where an ``EXIT`` trap runs.
+
+    A string is checked again if the directory or the string with the
+    line's final variables differs from where it was set.
+
+    Args:
+        traps: The line's trap strings.
+        cwd: The directory the line ends in.
+        depth: The nesting depth of the line.
+        shell: The shell state where the line ends.
+
+    Returns:
+        The gated actions of the strings checked again.
+    """
+    actions: list[Action] = []
+    for trap in traps:
+        if (expand(trap.raw, shell), cwd) != (trap.checked, trap.cwd):
+            actions += actions_in(trap.raw, cwd, depth + 1, copy.deepcopy(shell))
+    return actions
+
+
+def trap_effects(trap: PendingTrap, signals: Sequence[str], shell: Shell) -> None:
+    """Note what a mid-line trap may change for the rest of the line.
+
+    ``DEBUG``, ``ERR`` (zsh: ``ZERR``) and ``RETURN`` traps run between the
+    line's commands, in its shell. Unless the trap's string, as checked,
+    only runs harmless commands (see ``harmless_trap``), the directory
+    (``Shell.lost_dir``) and every variable (``Shell.all_volatile``) count
+    as unknown for the rest of the line. Traps on ``EXIT`` and on signals
+    change nothing here: ``recheck_traps`` checks them again where the line
+    ends. Signal names count in any case, with or without ``SIG``.
+
+    Args:
+        trap: The trap.
+        signals: The signals it is set for.
+        shell: The shell state, updated in place.
+    """
+    names = {signal.upper().removeprefix("SIG") for signal in signals}
+    if not MID_LINE_SIGNALS.isdisjoint(names) and not harmless_trap(trap.checked):
+        shell.lost_dir = shell.all_volatile = True
+
+
+def harmless_trap(script: str) -> bool:
+    """Tell whether a trap string surely changes neither the directory nor variables.
+
+    Args:
+        script: The trap string, with the variables the gate knows expanded.
+
+    Returns:
+        Whether it can be read, holds no ``$`` or backquote, and each of
+        its commands starts with one of ``HARMLESS_TRAP_COMMANDS``
+        (``printf`` without ``-v``). An assignment (``NAME=``, ``NAME+=``,
+        ``NAME[i]=``) or a prefix before the command isn't one. Its
+        redirections must write no file (see ``writes_nowhere``): ``echo
+        ... >> ~/.gitconfig`` changes git's settings.
+    """
+    if not SUBSTITUTION_CHARS.isdisjoint(script):
+        return False
+    try:
+        # Comments are read as in a command line (see ``split_heredocs``);
+        # a command in one isn't harmless
+        tokens = tokenize(split_heredocs(script)[0])
+    except ValueError:
+        return False
+    if not writes_nowhere(split_operators(tokens)):
+        return False
+    for words in simple_commands(tokens):
+        if words[0] not in HARMLESS_TRAP_COMMANDS:
+            return False
+        if words[0] == "printf" and any(w.startswith("-v") for w in words[1:]):
+            return False
+    return True
+
+
+def writes_nowhere(tokens: Sequence[str]) -> bool:
+    """Tell whether the redirections among a command's tokens write no file.
+
+    Args:
+        tokens: Output of ``split_operators``.
+
+    Returns:
+        Whether each redirection goes to ``/dev/null`` or duplicates or
+        closes a file descriptor (``>&2``, ``2>&1``, ``2>&-``). Any other
+        target counts, input redirections and process substitutions too.
+    """
+    for i, token in enumerate(tokens):
+        if not (token and set(token) <= OPERATOR_CHARS and not set(token).isdisjoint("<>")):
+            continue
+        target = tokens[i + 1] if i + 1 < len(tokens) else ""
+        duplicate = token.endswith("&") and HARMLESS_DUPLICATE.fullmatch(target)
+        if target != "/dev/null" and not duplicate:
+            return False
+    return True
+
+
+def whole_line(
+    commands: Sequence[Command],
+    tokens: Sequence[str],
+    masked: str,
+    heredocs: Sequence[Heredoc],
+    shell: Shell,
+) -> None:
+    """Mark the commands that every other command of the line may run before.
+
+    A gated command reads local state (files, the current branch, git's
+    settings and environment) when the hook runs, so the gate asks where
+    another command runs before it or alongside it (``Shell.compound``).
+    ``actions_in`` marks the commands after another one as it goes; this
+    marks the cases where any command of the line counts, if it has more
+    than one: a pipeline, ``&`` or ``coproc`` (their commands run alongside
+    each other), a loop (its commands run before its next round) and a
+    here-document body read as commands (checked before the line's
+    commands). A command substitution counts on its own (it runs before
+    the command that holds it). Comments aren't commands.
+
+    For here-document bodies, the line's changes of git's environment
+    (``changes_env``) count too, since the commands that make them are
+    checked only after the bodies.
+
+    Args:
+        commands: Output of ``command_list``.
+        tokens: Output of ``tokenize``.
+        masked: The command line with quoted text masked (``split_heredocs``).
+        heredocs: The line's here-documents.
+        shell: The shell state, updated in place.
+    """
+    simple = [c for c, _, _ in commands if c not in (["("], [")"]) and not is_comment(c)]
+    together = any(isinstance(i, str) and i in PIPES for i in command_items(tokens)) or any(
+        is_coproc(c) for c in simple
+    )
+    loops = any(block_word(c) in LOOP_OPENERS for c, _, _ in commands)
+    docs = any(
+        body_is_code(d.line) or (d.expands and SUBSTITUTION.search(d.body)) for d in heredocs
+    )
+    if (len(simple) > 1 and (together or loops or docs)) or SUBSTITUTION.search(masked):
+        shell.compound = True
+    if len(simple) > 1 and (together or loops or docs):
+        shell.later = True
+    concurrent = None if loops or docs else concurrent_commands(tokens)
+    any_switch = switchers(simple)
+    shell.any_switches = shell.any_switches or any_switch
+    shell.line_switches = shell.line_switches or (
+        any_switch if concurrent is None else switchers(concurrent)
+    )
+    # A redirection into .git (which may write HEAD, a ref or the config)
+    # counts from the start of the line: its place isn't tracked
+    shell.switched = shell.switched or bool(GIT_DIR_REDIRECTION.search(masked))
+    if docs and shell.compound:
+        shell.env_change = shell.env_change or any(changes_env(c) for c in simple)
+
+
+def switchers(commands: Sequence[Sequence[str]]) -> bool:
+    """Tell whether one of a line's commands may switch the branch (``may_switch``).
+
+    Args:
+        commands: The commands' words, wrappers included.
+
+    Returns:
+        Whether one of them, unwrapped, may do so.
+    """
+    return any(may_switch(strip_wrappers(list(c), Context(None))) for c in commands)
+
+
+def concurrent_commands(tokens: Sequence[str]) -> list[list[str]] | None:
+    """Find the commands that may run alongside the others of a line.
+
+    Those of a pipeline (``|``, ``|&``), a background job (``&``),
+    coprocesses, and every command after a ``&`` or a coprocess. A command later in a list
+    (``&&``, ``||``, ``;``) runs only after the ones before it, so it can't
+    change what they read.
+
+    Args:
+        tokens: Output of ``tokenize``.
+
+    Returns:
+        Those commands, or None where a pipeline or ``&`` joins a group, a
+        subshell or a block (``(...) | x``, ``{ ...; } &``, ``done | x``),
+        whose commands then all count.
+    """
+    items = [i for i in command_items(tokens) if i != []]
+    out: list[list[str]] = []
+    after_job = False
+    for k, item in enumerate(items):
+        if isinstance(item, str):
+            after_job = after_job or item == "&"
+            continue
+        if is_comment(item):
+            continue
+        before = items[k - 1] if k else ""
+        after = items[k + 1] if k + 1 < len(items) else ""
+        joined = any(isinstance(x, str) and x in PIPES for x in (before, after))
+        if joined and (item[0] in GROUP_WORDS or item in (["("], [")"])):
+            return None
+        if joined or after_job or is_coproc(item):
+            out.append(item)
+        # A coprocess runs alongside the commands after it, like a job
+        after_job = after_job or is_coproc(item)
+    return out
+
+
+def changes_env(words: Sequence[str]) -> bool:
+    """Tell whether a command changes git's environment for later commands.
+
+    Counted: an assignment on its own, ``export``, ``declare``, ``typeset``,
+    ``local``, ``readonly`` or ``unset`` of a name in ``GIT_ENV_NAMES`` (or
+    starting with ``GIT_ENV_PREFIXES``), in any form (``export -n``,
+    ``declare +x``, ``NAME+=``, ``NAME[i]=``); ``source`` and ``.``, whose
+    file may export anything; ``env -u``, ``env -i`` and ``env -`` among the
+    command's wrappers, also on the gated command itself; ``set -a`` and
+    ``set -o allexport``, after which plain assignments are exported.
+    ``VAR=value`` prefixes of a command don't count: they last only for
+    that command, and the gate reads them for the command they belong to.
+    The names are a deliberate, best-effort subset (see ``GIT_ENV_NAMES``).
+
+    Args:
+        words: The words of a simple command, assignments and wrappers
+            included.
+
+    Returns:
+        Whether the command makes such a change.
+    """
+    ctx = Context(None)
+    rest = strip_wrappers(list(words), ctx)
+    if ctx.env_unset:
+        return True
+    if not rest:
+        return any(git_env_name(n) for n in ctx.env)
+    name = command_name(rest[0])
+    if name in ("source", "."):
+        return True
+    if name in ("export", "declare", "typeset", "local", "readonly", "unset"):
+        return any(git_env_name(variable_name(w)) for w in rest[1:] if not w.startswith(("-", "+")))
+    if name == "set":
+        return any(re.fullmatch(r"-[a-zA-Z]*a[a-zA-Z]*", w) for w in rest[1:]) or (
+            "allexport" in rest
+        )
+    return False
+
+
+def git_env_name(name: str) -> bool:
+    """Tell whether a variable decides which repository or settings git reads.
+
+    Args:
+        name: The variable's name.
+
+    Returns:
+        Whether it is in ``GIT_ENV_NAMES`` or starts with ``GIT_ENV_PREFIXES``.
+    """
+    return name in GIT_ENV_NAMES or name.startswith(GIT_ENV_PREFIXES)
+
+
 def enter_blocks(
-    words: Sequence[str], steady: bool, blocks: list[tuple[bool, Path | None]], cwd: Path | None
+    words: Sequence[str],
+    steady: bool,
+    blocks: list[Block],
+    cwd: Path | None,
+    function: bool = False,
 ) -> tuple[bool, Path | None]:
     """Tell whether a command may not run, and track the blocks it opens or closes.
 
-    A block (``if``, loops, ``case``, a function body) may skip its
-    commands, so they count as conditional. A ``{ }`` group (fish:
-    ``begin``) runs its commands whenever it runs, so it is conditional only
-    if its opening command isn't steady. The command's own words count
-    inside the blocks it opens (``if cd x``) and inside those it closes
-    (``done | cat``); unrolled ``for`` loops leave no block. A block or group
-    that ends in a pipeline or in the background (``} | cat``, ``fi &``)
-    ran in a subshell, so the directory goes back to the one before it.
-    Fish's ``end`` closes nothing, so fish blocks stay conditional.
+    A block (``if``, loops, ``case``, a function body, a coprocess's
+    group) may skip its commands, so they count as conditional. A ``{ }``
+    group (fish: ``begin``) runs its commands whenever it runs, so it is
+    conditional only if its opening command isn't steady. The command's
+    own words count inside the blocks it opens (``if cd x``) and inside
+    those it closes (``done | cat``); unrolled ``for`` loops leave no
+    block. A block or group that ends in a pipeline or in the background
+    (``} | cat``, ``fi &``) ran in a subshell, so the directory goes back
+    to the one before it. Fish's ``end`` closes nothing, so fish blocks
+    stay conditional.
 
     Args:
         words: The words of a simple command.
         steady: Whether the command is steady (see ``command_list``).
-        blocks: For each open block or group, whether its commands may not
-            run and the directory before it; updated in place.
+        blocks: The open blocks and groups; updated in place.
         cwd: The directory before the command.
+        function: Whether the command opens a function's body: the blocks
+            it opens count as conditional and as the body.
 
     Returns:
         Whether the command may not run whenever the commands before it at
         the top level ran (or may run in a subshell), and the directory
         after the blocks it closes.
     """
+    opened = len(blocks)
     groups = words[: leading(words, LEADING_KEYWORDS)].count("{")
-    blocks += [(not steady, cwd)] * groups
+    blocks += [Block(not steady, cwd)] * groups
     # Fish's begin and a { after and/or/not are commands in bash, so a later
     # } may close them instead of a real group: they count as conditional
     # and forget the directory, so that such a } can't restore a wrong one
     lead = words[: leading(words, GROUP_PREFIXES)]
-    blocks += [(True, None)] * (lead.count("{") + lead.count("begin") - groups)
-    if words[:1] == ["function"]:
-        blocks += [(True, cwd)] * words.count("{")
+    blocks += [Block(True, None)] * (lead.count("{") + lead.count("begin") - groups)
+    if function_header(words) and function_body(words):
+        # The groups of the definition and of nested ones
+        blocks += [Block(True, cwd)] * words.count("{")
+    start = coproc_command(words)
+    if start is not None and words[start : start + 1] == ["{"]:
+        # A coprocess's group runs in a subshell
+        blocks.append(Block(True, None))
     head = block_word(words)
     if head in BLOCK_OPENERS:
-        blocks.append((True, cwd))
-    uncertain = not steady or any(cond for cond, _ in blocks)
+        blocks.append(Block(True, cwd))
+    if function:
+        blocks[opened:] = [Block(True, b.cwd, True) for b in blocks[opened:]]
+    uncertain = not steady or any(b.conditional for b in blocks)
     closers = len(list(itertools.takewhile(lambda w: w == "}", words)))
     closers = min(closers + (head in BLOCK_CLOSERS), len(blocks))
     if closers:
@@ -3768,8 +5132,28 @@ def enter_blocks(
         if not steady:
             # In a subshell: back to the directory before the outermost
             # block it closes
-            cwd = closed[0][1]
+            cwd = closed[0].cwd
     return uncertain, cwd
+
+
+def trap_parts(args: Sequence[str]) -> tuple[str, list[str]] | None:
+    """Get the command string and the signals of ``trap <string> <signal>...``.
+
+    Args:
+        args: The arguments of ``trap``.
+
+    Returns:
+        The command string and the signals, or None if the trap runs
+        nothing: it prints (``-p``, ``-l``), resets (``-``, a signal alone)
+        or ignores signals (an empty string).
+    """
+    if args[:1] == ["--"]:
+        args = args[1:]
+    elif args[:1] and args[0].startswith("-") and args[0] != "-":
+        return None
+    if len(args) < 2 or args[0] in ("-", ""):
+        return None
+    return args[0], list(args[1:])
 
 
 def change_dir(cwd: Path | None, args: Sequence[str]) -> Path | None:
@@ -4237,7 +5621,8 @@ def branch_decision(action: Action, repo: str, session: str) -> Decision | None:
 
     Returns:
         A ``deny`` for a protected target, an ``ask`` if the gate can't tell
-        which branches the action updates, else None.
+        which branches the action updates or an earlier command may change
+        them, else None.
     """
     if not isinstance(action, BranchUpdate):
         return None
@@ -4257,11 +5642,11 @@ def branch_decision(action: Action, repo: str, session: str) -> Decision | None:
     hits = protected_branches(action, repo, session)
     if isinstance(action, ApiBranchWrite) and action.default:
         hits.insert(0, "the default branch (no branch given)")
-    if not hits and isinstance(action, ApiBranchWrite) and action.doubt:
+    if not hits and action.doubt:
         return Decision(
             "ask",
-            f"cannot be sure which branch {action.what} in {repo} writes ({action.doubt}); "
-            "name the branch literally, in a command of its own",
+            f"cannot be sure which branches {action.what} to {repo} updates "
+            f"({action.doubt}); {action.remedy}",
         )
     if not hits:
         return None
@@ -4573,7 +5958,7 @@ def main(stdin: str, environ: Mapping[str, str]) -> str:
         if payload.get("tool_name") != "Bash":
             return ""
         command = payload.get("tool_input", {}).get("command", "")
-        if not isinstance(command, str) or not re.search(r"\b(git|gh|glab)\b", command):
+        if not isinstance(command, str) or not may_gate(command):
             return ""
         cwd = Path(payload.get("cwd") or os.getcwd())
         session = str(payload.get("session_id") or "")

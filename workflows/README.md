@@ -5,8 +5,8 @@ discovers them when the plugin is enabled and runs them as `/lloping-llama:<name
 
 ```text
 pre-release-review.js   pre-release review of a repository (security, functional, best practice,
-                        integration), with an adversarial check of high and medium findings;
-                        args {repo, since?, context?}
+                        integration, docs elsewhere that pin the product), with an adversarial
+                        check of high and medium findings; args {repo, since?, context?}
 ```
 
 If the Workflow tool doesn't find a workflow by name, read its file and pass the text inline as

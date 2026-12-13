@@ -44,6 +44,13 @@ them. Each line says what goes wrong and what works. Copy the ones that apply in
 - **Labels**: `gh issue create --label "a,b"` takes one comma-separated string. `--blocked-by` and
   `--parent` work at creation; existing issues need the REST sub-issue calls or GraphQL
   (`addSubIssue`, `removeBlockedBy`).
+- **Issue dependencies** of existing issues:
+  `POST /repos/<owner>/<repo>/issues/<n>/dependencies/blocked_by` with the blocking issue's `id`
+  (not its number); list them with `gh api repos/<owner>/<repo>/issues/<n>/dependencies/blocked_by`.
+- **After `gh issue transfer`**, board items and "blocked by" links follow with a delay: re-check for
+  up to a minute before calling them lost.
+- **`gh api` prints the error body on stdout** (e.g. "No parent issue found"): decide by the exit
+  status, not by whether there's output.
 - **A 401** from `gh` can pass on its own: retry before reporting a lost login. "Run gh auth
   login" means the profile's `GH_CONFIG_DIR` has no login: ask the user to log in.
 - **`gh pr checks --watch | tail`** hides the exit status and the failures: read the whole output.
@@ -93,3 +100,8 @@ them. Each line says what goes wrong and what works. Copy the ones that apply in
   work", which stops it mid-task.
 - **A saved workflow script** isn't always registered by name, and `scriptPath` may refuse it:
   read the file and pass its text inline as `script`.
+- **`/compact` or `/clear`**: `/compact` to continue the same work with a fresh context (the
+  summary carries the state; the kit's PreCompact hook says what it must keep); `/clear` for a new
+  topic, where the state comes from the to-do and project boards and the project's context files,
+  not from the conversation. Nothing can run either command on its own: Claude Code offers no
+  command or hook that starts them.
