@@ -20,11 +20,18 @@ SKILLS = sorted(p.parent for p in (ROOT / "skills").glob("*/SKILL.md"))
 #: Files that list every skill by name.
 LISTINGS = ["skills/README.md", "docs/reference.md", "README.md"]
 
-#: Personal paths a generic skill must not name: home folders other than tool configs
-#: (``~/.claude``, ``~/.config``), absolute home paths and claude.ai artifact links.
+#: Personal paths a generic skill must not name: anything in a home folder except Claude
+#: Code's own folder (``~/.claude/``) and the kit's notify config, absolute home paths
+#: (Linux, macOS, Windows, root), session temp folders and claude.ai artifact links.
 _PERSONAL = re.compile(
-    r"~/(?!\.claude\b|\.config\b)[A-Za-z]|/home/[a-z]|/Users/[A-Za-z]|claude\.ai/artifact/"
+    r"(?:~|\$HOME|\$\{HOME\})/(?!\.claude/|\.config/claude-notify/)\S"
+    r"|~[a-z][\w-]*/|/home/[a-z]|/Users/[A-Za-z]|/root/|[A-Za-z]:\\Users\\"
+    r"|/tmp/claude-\d|claude\.ai/(?:public/)?artifacts?/"
 )
+#: A kit command named in a skill as ``bin/<name>``.
+_BIN = re.compile(r"\bbin/(?P<name>[a-z][\w-]*)")
+#: Folders and suffixes that hold no text to scan.
+_SKIP = ("__pycache__",)
 
 
 def front_matter(path: Path) -> dict[str, str]:
@@ -70,9 +77,7 @@ def test_front_matter(skill: Path) -> None:
     """The front matter names the folder and describes when to use the skill."""
     data = front_matter(skill / "SKILL.md")
     assert data.get("name") == skill.name
-    description = data.get("description")
-    assert isinstance(description, str)
-    assert description.strip()
+    assert data.get("description", "").strip(" >|\"'")
 
 
 @pytest.mark.parametrize("listing", LISTINGS)
@@ -90,10 +95,19 @@ def test_no_personal_paths(skill: Path) -> None:
     """A skill's files name no personal paths."""
     found = [
         f"{path.relative_to(ROOT)}: {line}"
-        for path in sorted(skill.rglob("*.md"))
+        for path in sorted(skill.rglob("*"))
+        if path.is_file() and not any(part in _SKIP for part in path.parts)
         for line in personal_paths(path.read_text(encoding="utf-8"))
     ]
     assert found == []
+
+
+@pytest.mark.parametrize("skill", SKILLS, ids=lambda p: p.name)
+def test_named_commands_exist(skill: Path) -> None:
+    """Every ``bin/<name>`` a skill names is a file of the kit."""
+    text = (skill / "SKILL.md").read_text(encoding="utf-8")
+    missing = [m["name"] for m in _BIN.finditer(text) if not (ROOT / "bin" / m["name"]).is_file()]
+    assert missing == []
 
 
 @pytest.mark.parametrize(
@@ -102,8 +116,19 @@ def test_no_personal_paths(skill: Path) -> None:
         ("see ~/Work/shared/todo-store", 1),
         ("/home/alex/x and /Users/alex/y", 1),
         ("https://claude.ai/artifact/abc", 1),
+        ("https://claude.ai/public/artifacts/abc", 1),
+        ("~/.claude-personal/projects", 1),
+        ("~/.config/gh-personal/hosts.yml", 1),
+        ("~/.local/state/todo-results", 1),
+        ("$HOME/Work/shared", 1),
+        ("${HOME}/x", 1),
+        ("~alex/notes", 1),
+        ("/root/.kube", 1),
+        ("/tmp/claude-1000/tasks", 1),  # noqa: S108 (a test string, not a file)
+        ("C:\\Users\\alex", 1),
         ("~/.claude/CLAUDE.md and ~/.config/claude-notify/config", 0),
         ("the overlay's to-do board", 0),
+        ("a ~ b, $HOME alone", 0),
     ],
 )
 def test_personal_path_pattern(text: str, hits: int) -> None:
