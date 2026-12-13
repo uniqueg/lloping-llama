@@ -25,7 +25,7 @@ Procedure                                   Where it lives
 Formats and naming schemes (GitHub Actions  the conventions library (conventions/, see Conventions):
 names and gate job, release notes, commits,   K-GHA, K-RELNOTES, K-COMMIT, K-PRBODY, K-PY, K-TS, ...
 PR bodies, Python and TypeScript style)
-Body files, thread replies, resolving,      skills/implement-issue/SKILL.md, "GitHub and GitLab
+Body files, review threads (bin/pr-reply),  skills/implement-issue/SKILL.md, "GitHub and GitLab
 CI iterations, Sourcery, glab commands      recipes"
 Missing test levels or docs                 skills/software-engineer/SKILL.md, step 2
 Release steps                               Releases (docs/releases.md)

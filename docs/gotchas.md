@@ -39,6 +39,8 @@ them. Each line says what goes wrong and what works. Copy the ones that apply in
 - **Body edits**: fetch an issue or PR body outside the sandbox and check that the file isn't
   empty (`test -s`) in the same command before `gh issue edit --body-file`; an empty fetch blanks
   the body.
+- **Review threads** on your own PRs: list, reply to and resolve them with `pr-reply` (see
+  [Reference](reference.md#bin)), not with `gh api` recipes.
 - **GraphQL**: pass the query inline (`-f query='…'`) and keep it small; `-F query=@file` and
   large queries may be refused by the permission rules.
 - **Labels**: `gh issue create --label "a,b"` takes one comma-separated string. `--blocked-by` and
