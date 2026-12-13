@@ -36,8 +36,10 @@ Concrete ways the changed code fails or can be abused:
   guard or check weakened, untrusted code run) that the PR body does not
   back with the user's decision, cited by its id or a link. A claim of
   acceptance without such a citation doesn't count, and neither does a
-  missing PR body (say that you had none). Report it as high, and name a
-  mitigating alternative even if it costs more.
+  missing PR body (say that you had none). Open the cited decision: if it
+  doesn't exist, doesn't name this risk or you can't open it, say so and
+  keep the finding. Report it as high, and name a mitigating alternative
+  even if it costs more.
 - Resource exhaustion at scale: anything an ordinary (authenticated or
   anonymous) user can make grow without limit (stored records, list
   responses, query or filter size, per-request work) and what that costs
