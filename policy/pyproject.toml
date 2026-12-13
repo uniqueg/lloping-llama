@@ -2,7 +2,7 @@
 # against a machine-readable policy spec, read-only. Dev tools:
 # `pip install -e '.[test]'` (CI job `policy`).
 [build-system]
-requires = ["setuptools>=77"]
+requires = ["setuptools>=84.2.1"]
 build-backend = "setuptools.build_meta"
 
 [project]
