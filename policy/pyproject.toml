@@ -2,7 +2,7 @@
 # against a machine-readable policy spec, read-only. Dev tools:
 # `pip install -e '.[test]'` (CI job `policy`).
 [build-system]
-requires = ["setuptools>=77"]
+requires = ["setuptools>=84.2.1"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -19,10 +19,10 @@ dependencies = [
 [project.optional-dependencies]
 test = [
   "mypy>=1.13,<3",
-  "pytest>=8.3,<10",
-  "pytest-cov>=6.0,<8",
-  "ruff>=0.8,<1",
-  "types-jsonschema>=4.23,<5",
+  "pytest>=9.2.0,<10",
+  "pytest-cov>=7.1.0,<8",
+  "ruff>=0.17.6,<1",
+  "types-jsonschema>=4.26.0.20261006,<5",
   "types-pyyaml>=6.0.12,<7",
 ]
 
