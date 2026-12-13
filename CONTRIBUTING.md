@@ -25,10 +25,12 @@ included. So:
 - **Every PR that changes shipped content bumps the version** in `.claude-plugin/plugin.json`
   (`MAJOR.MINOR.PATCH`, no pre-release suffix): patch for fixes, minor for new or changed
   components, major for breaking changes (e.g. a removed or renamed skill, agent or hook).
-- Shipped content is everything except docs, tests, CI, rules and repository metadata; the
-  `not_shipped` list in `tests/check-plugin-version.sh` names the exact paths. Rules are imported
-  from your own clone, not from the plugin cache; templates ship, because skills read them from
-  the installed plugin.
+- Shipped content is everything except docs, tests, CI, rules, the repo-policy engine
+  (`policy/`), the sweeper's `pyproject.toml` and repository metadata; the `not_shipped` list in
+  `tests/check-plugin-version.sh` names the exact paths. Rules are imported and the policy engine
+  is installed from your own clone, not from the plugin cache, and the plugin never reads the
+  sweeper's `pyproject.toml` (package metadata and dev tools); templates ship, because skills read
+  them from the installed plugin.
 - The version never goes down. When two open PRs both bump it, the second to merge bumps again
   after merging `main`. If both merged with the same version anyway, the job fails on `main`:
   open a follow-up PR that bumps the version at once.
@@ -45,9 +47,13 @@ skills/<name>/SKILL.md    skills, with reference files and scripts in the same f
 hooks/hooks.json          event hooks; scripts next to it, via ${CLAUDE_PLUGIN_ROOT}
 workflows/<name>.js       Workflow tool scripts
 bin/<name>                executables, on the Bash tool's PATH while the plugin is enabled
+lib/                      Python modules behind bin/ executables (standard library only), tested
+                          in tests/
 sweeper/                  Python package behind bin/agent-sweep and bin/agent-ledger, with tests
 policy/                   the repo-policy engine (Python package), its JSON Schema, sample spec and tests
 rules/                    global rules users import (not loaded by the plugin)
+conventions/              the conventions library's kit layer: one entry per topic, read by
+                          bin/conventions-for (README.md has the format)
 templates/                files users copy (not loaded by the plugin)
 tests/                    smoke tests, the shell lint script, and the tests of the Python hooks
                           and skill scripts (not loaded)
@@ -80,7 +86,9 @@ cd policy && python3 -m venv .venv && .venv/bin/pip install -e '.[test]' && .ven
   && .venv/bin/ruff format --check . && .venv/bin/mypy && .venv/bin/pytest; cd ..
 # Docs
 python3 -m venv .venv && .venv/bin/pip install '.[docs]' && .venv/bin/mkdocs build --strict
-# Python hooks and skill scripts: lint, format, types, tests with 100% coverage
+# Python hooks and skill scripts: lint, format, types, tests with 100% coverage; the tests also
+# keep rules/global.md within its character budget (tests/test_rules_budget.py) and its
+# pointers resolvable (tests/test_rules_pointers.py)
 .venv/bin/pip install '.[test]'
 .venv/bin/ruff check . && .venv/bin/ruff format --check . && .venv/bin/mypy && .venv/bin/pytest
 ```

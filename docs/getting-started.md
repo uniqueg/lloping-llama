@@ -35,6 +35,14 @@ claude plugin uninstall --keep-data lloping-llama@lloping-llama
 claude plugin install lloping-llama@lloping-llama
 ```
 
+## Add the base permissions
+
+Merge the `permissions` of `templates/settings.example.json` (in the installed plugin under
+`<config dir>/plugins/marketplaces/lloping-llama/`, or on GitHub) into `~/.claude/settings.json`
+before you allow broad commands or switch to the mode `auto`: it denies force-pushes, risky `gh`
+and `gh api` calls and reading secret files, and asks before edits to your agent config. See
+[Rules](rules.md#base-settings) for what it covers, its trade-offs and what to adjust.
+
 ## Add the status line
 
 Plugins can't set the status line, so add this to `~/.claude/settings.json` (merge it into the
@@ -76,12 +84,13 @@ Before you mark the PR ready, ask Claude (work-in-progress pushes to a draft PR 
 review):
 
 ```text
-Review this branch against origin/main: run the adversarial-reviewer, and in parallel the
-quality-reviewer followed by the contract-reviewer. Then fix confirmed high and medium findings.
+Review this branch against origin/main: run the adversarial-reviewer, the quality-reviewer and
+the contract-reviewer in parallel. Then fix confirmed high and medium findings.
 ```
 
-The reviewers only read: they never edit, commit or push. See [Reviewers](reviewers.md) for what
-each one checks and why they run in this order.
+The reviewers only read, apart from scratch clones of docs repositories: they never edit,
+commit or push. See [Reviewers](reviewers.md) for what
+each one checks and how they run together.
 
 ## Set up your overlay
 
@@ -93,10 +102,13 @@ Then tell the plugin's hooks where the overlay is, in `~/.claude/settings.json`:
 ```json
 {
   "env": {
-    "LLOPING_LLAMA_OVERLAY": "/home/you/path/to/agent-overlay"
+    "LLOPING_LLAMA_OVERLAY": "/home/you/path/to/agent-overlay",
+    "AGENT_CLONES": "/home/you/agent-clones"
   }
 }
 ```
 
 Without it, the Slack send guard blocks every Slack send (drafts still work); see
-[Messages](messages.md).
+[Messages](messages.md). The reviewers read your org's docs repositories from there too, and
+clone them into a `pinned-<hex>` scratch directory below `AGENT_CLONES`, which they remove
+afterwards (see [Reviewers](reviewers.md#docs-elsewhere-that-pin-a-release)).

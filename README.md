@@ -49,24 +49,29 @@ hooks/            slack_send_guard.py (blocks Slack sends the people file doesn'
                   exit_plan_guard.py (holds ExitPlanMode while a question or offer is open),
                   profile-gate (applies the repository profiles to gh, glab and git commands),
                   pre-push-checks.sh (semgrep and ast-grep before git push), deny-env-files.sh
-                  (no file tools on .env files); a Notification hook runs bin/claude-notify
+                  (no file tools on .env files), precompact_instructions.py (summary
+                  instructions on /compact and auto-compaction); a Notification hook runs
+                  bin/claude-notify
 workflows/        Workflow tool scripts: pre-release-review
 output-styles/    Terse: short replies, context only for decisions, minimal to-dos
-bin/              claude-statusline, agent-sweep, agent-ledger, claude-notify (on the Bash tool's PATH
-                  while the plugin is enabled)
+bin/              claude-statusline, agent-sweep, agent-ledger, claude-notify, pinned-docs, pr-reply
+                  (on the Bash tool's PATH while the plugin is enabled)
+lib/              pinned_docs.py, pr_reply.py: the modules behind bin/pinned-docs and bin/pr-reply
 sweeper/          Python package of agent-sweep and agent-ledger, with its tests
 policy/           repo-policy: checks repositories against an org's repository policy (read-only)
 rules/            global.md: generic global rules to import
+conventions/      the kit's conventions library (formats and naming schemes), read by
+                  conventions-for and the contract reviewer
 templates/        overlay/: the structure of your private overlay, with fill-in instructions;
-                  systemd/: the sweeper's user units
+                  systemd/: the sweeper's user units; settings.example.json: base permissions
 docs/             the documentation (MkDocs Material)
 ```
 
 ## Use
 
 - **Before you mark a PR ready** (and before every push after that), ask Claude to run the reviewers
-  on your branch, e.g. "review this branch against origin/main: the adversarial reviewer, and in
-  parallel the quality reviewer followed by the contract reviewer". They read the diff, verify each
+  on your branch, e.g. "review this branch against origin/main: the adversarial, quality and contract reviewers
+  in parallel". The contract reviewer checks the conventions library (`conventions/`). They read the diff, verify each
   finding and report; they never edit, commit or push.
 - **Align a repository** with your org's policy: `/lloping-llama:align-repo example-org/example-repo`
   (the policy lives in your overlay, see below).

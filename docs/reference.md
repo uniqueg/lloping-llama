@@ -9,18 +9,17 @@ adversarial-reviewer  inherit  Read, Grep, Glob, Bash   correctness, failure mod
                                                         security, resource exhaustion, contracts
 quality-reviewer      sonnet   Read, Grep, Glob, Bash   duplication, dead code, tests, consistency,
                                                         docs, simplicity, commit hygiene
-contract-reviewer     inherit  Read, Grep, Glob, Bash   API and spec style, breaking changes,
-                                                        ecosystem conventions, docs coverage,
-                                                        PR-body claims vs diff
+contract-reviewer     inherit  Read, Grep, Glob, Bash   conventions library (via
+                                                        conventions-for), breaking changes,
+                                                        docs coverage, PR-body claims vs diff
 ```
 
 All three take a repository path and a base ref (e.g. `origin/main`); the contract reviewer also
 takes a PR number or a draft PR body. They review only `git diff <base>...HEAD`, verify each finding
 before reporting it, report at most 10 findings, and never edit, commit, push or post. Their prompts
 make them read-only; their `Bash` tool is needed for `git diff` and for running checks. Run them
-before a PR is marked ready, and before every push of code changes after that: the adversarial
-reviewer in parallel with the quality reviewer followed by the contract reviewer. See
-[Reviewers](reviewers.md).
+before a PR is marked ready, and before every push of code changes after that: all three in
+parallel (in the light lane, the contract reviewer alone). See [Reviewers](reviewers.md).
 
 ## Skills
 
@@ -34,8 +33,8 @@ architect          /lloping-llama:architect <topic>              none
 code-reviewer      /lloping-llama:code-reviewer <PR or branch>   none
 implement-issue    /lloping-llama:implement-issue <issue>        profiles.yaml (via the profile
                                                                  gate)
-message-drafts     /lloping-llama:message-drafts <to> <about>    me/people.md; writes
-                                                                 todos/drafts.md
+message-drafts     /lloping-llama:message-drafts <to> <about>    me/people.md; writes the
+                                                                 to-do store's drafts
 software-engineer  /lloping-llama:software-engineer <change>     none
 ```
 
@@ -70,6 +69,33 @@ agent-sweep         Linux,     autonomous cleanup of the agent clone root: build
 agent-ledger        POSIX,     records which agent owns which clone and resources
                     python3
                     >= 3.12
+pinned-docs         python3    pinned-docs repos <org> --for <repo> --release <v>: per docs
+                    >= 3.10,   repository from the overlay, the clone (below AGENT_CLONES,
+                    $AGENT_    without checkout) and gh api search commands to run; pinned-docs
+                    CLONES     scan --release <v> --name <name>... [--tracked
+                               <owner>/<repo>=<url>] <owner>/<repo>=<clone>...: places in
+                               the clones' git objects (or plain folders) that pin the
+                               product, BLOCKING, TRACKED, CURRENT or AHEAD with path:line
+                               (exit 1, advisory, if blocking); pinned-docs
+                               procedure: the reviewers' procedure; see Reviewers; module in
+                               lib/pinned_docs.py
+conventions-for     python3    conventions-for [<repo> [<base>]] [--path <path>]...
+                    >= 3.10,   [--artefact <kind>]... [--org <org>] [--overlay <dir>]: the
+                    git        conventions library entries that apply to the paths changed
+                               since <base> (uncommitted and untracked included), to named
+                               paths or to named artefacts, across the kit, the overlay's person
+                               and org layers and the repository's own guides, most
+                               specific first (exit 1 if an entry is invalid); see
+                               Conventions; module in lib/conventions_for.py
+pr-reply            python3    pr-reply --repo <owner>/<repo> --pr <n> --list: open review
+                    >= 3.10,   threads (first comment ID, author, bot or user, path:line);
+                    gh         pr-reply ... --comment <id> --body-file <file> [--no-resolve]:
+                               replies to that comment's thread and resolves it if a bot
+                               started it; only on PRs of the current gh user; reads the file
+                               itself (regular UTF-8 file of at most 64 KiB, no symlinks or
+                               secret-like paths) and sends it on stdin, so no gh call
+                               uploads a file; permissions: see below the table; module in
+                               lib/pr_reply.py
 claude-notify       bash, jq,  claude-notify "<message>": push notification via ntfy; the URL
                     curl       (and an optional token) come from ~/.config/claude-notify/config
                                (NTFY_URL=..., NTFY_TOKEN=...; override: CLAUDE_NOTIFY_CONFIG),
@@ -87,6 +113,33 @@ dependencies (PyYAML, jsonschema): install it with `pip install ./policy`. See
 Files in `bin/` are on the Bash tool's PATH while the plugin is enabled. Plugins can't set the
 status line; see [Getting started](getting-started.md#add-the-status-line). The activity time uses
 GNU `find -printf` and is left out where that is missing (e.g. macOS).
+
+`pr-reply` writes to GitHub, so `templates/settings.example.json`, which allows only reads, leaves
+it out. To let agents reply without a prompt, add `"Bash(pr-reply *)"` to `permissions.allow` in
+your own settings. It runs `gh` with `gh`'s login: if your Bash tool runs in a sandbox that hides
+`gh`'s config folder and lists `gh *` in `sandbox.excludedCommands`, list `pr-reply *` there too.
+The settings example's `gh api` deny rules on file uploads (`*=@<path>`, `--input`) match only the
+commands Claude types, not the `gh` calls `pr-reply` makes, and `pr-reply` accepts more paths than
+they do (any path except the ones below), so its own checks are what protects your files:
+
+- It refuses symlinks, hard-linked files, anything but regular files, files over 64 KiB, text that
+  isn't UTF-8 or holds NUL bytes, and empty bodies.
+- It refuses hidden names and hidden folders anywhere in the path (`.env`, `.netrc`, `.ssh/`,
+  `.config/`, `.claude/`, `.docker/`, ...), except `.git/` and `.github/`; names matching `*.pem`,
+  `*.key`, `id_*`, `*.p12`, `*.pfx`, `*credential*`, `*kubeconfig*`, `*.tfstate*`, `secret*` or
+  `*token*`; Git's `config`, `config.worktree` and `FETCH_HEAD` inside `.git/`; and `/proc`,
+  `/sys` and `/dev`. It checks the path as given, with symlinks resolved, and the file it
+  actually opened (from `/proc/self/fd` on Linux, `F_GETPATH` on macOS); where the system can't
+  tell which file was opened, it refuses.
+- More folders: set `PR_REPLY_DENY_DIRS` (colon-separated absolute paths; `~` and `~/` expand to
+  both `$HOME` and your account's home folder; symlinks are resolved), e.g. in the `env` block of
+  your settings: `"PR_REPLY_DENY_DIRS": "~/private"`. A relative or `~user` entry is a usage
+  error (exit status 2).
+- `--list` prints a header line (`COMMENT AUTHOR KIND PATH`, tab-separated), then one line per open
+  thread; without open threads, one line `no open review threads on <owner>/<repo>#<n>`.
+- It replies to any thread of your own PR, but resolves only bot threads. Replying to a person's
+  thread posts in your name: the global rules allow agents that only where the repository's profile
+  or you allow posting. The [profile gate](profile-gate.md) doesn't see `pr-reply`'s `gh` calls.
 
 ## Output styles
 
@@ -178,10 +231,15 @@ Hook          Event               Needs                      Does
 ------------  ------------------  -------------------------  ----------------------------------------
 profile-gate  PreToolUse (Bash)   bash; python3 with PyYAML  denies or asks before pushes and merges
                                   or uv; gh (logged in)      (git, gh, glab; GitHub and GitLab) that
-                                  for merge_asks; ssh for    the repository's profile doesn't allow,
-                                  SSH host aliases           and before merges that touch guarded
-                                                             paths (merge_asks); opt-in via
-                                                             LLOPING_LLAMA_PROFILES
+                                  for merge_asks and         the repository's profile doesn't allow,
+                                  protected-branch lookups   before merges that touch guarded paths
+                                  (else fallback names);     (merge_asks), and denies git pushes and
+                                  ssh for SSH host aliases   gh api branch writes (refs, contents,
+                                                             merges, syncs, renames) to default or
+                                                             protected branches; asks for those
+                                                             where other commands share the line
+                                                             (any profile); opt-in
+                                                             via LLOPING_LLAMA_PROFILES
 ```
 
 See [Profile gate](profile-gate.md).
@@ -233,6 +291,36 @@ settings (`sandbox.filesystem.denyRead`, e.g. `~/**/.env` and `~/**/.env.*` with
 newline are tolerated), sends the message on stdin, so a message is never read as a file name,
 and passes the headers in a curl config on a file descriptor, so the token isn't in its argv.
 
+### PreCompact summary instructions
+
+```text
+Hook                        Event           Needs            Does
+--------------------------  --------------  ---------------  ---------------------------------
+precompact_instructions.py  PreCompact      python3 (3.10+)  prints standing instructions for
+                            (manual, auto)                   the compaction summary
+```
+
+Added in 0.9.0. Before `/compact` and before automatic compaction, Claude Code has the model
+summarise the conversation, and the summary replaces it. The hook's output becomes instructions for
+that summary, in addition to Claude Code's default ones: keep the user's requests and limits
+verbatim where short (agent limits, suspend or freeze notices; an instruction is dropped only when
+a later one replaces it), the work in progress (uncommitted or unpushed changes, the error or test
+at hand, the last step), agents with their ids and tasks, open pull requests with head, review
+round and merge gate, pending decisions, questions and commitments, and the next step of each line
+of work, each under its own heading; shorten tool output, file dumps and finished threads to a line
+with a link. The text is in `hooks/compact-instructions.md` (one file, so it can be extended
+later). Text you pass with `/compact <instructions>` also reaches the summary: Claude Code passes
+it to the hook as `custom_instructions`, and the hook then adds a note that your text wins where
+the two conflict.
+
+The hook never blocks compaction and never asks: it always exits 0 and prints plain text only, and
+its command in `hooks/hooks.json` ends in `|| true`, so even a missing script (which makes
+`python3` exit 2, the code that blocks) lets compaction go ahead. A missing or unreadable
+instructions file prints nothing, so compaction uses Claude Code's default instructions; output is
+cut at 10,000 characters, Claude Code's cap for PreCompact output. The plugin registers the hook;
+nothing to configure. When to use `/compact` and when `/clear`: see
+[Gotchas](gotchas.md#agents-and-workflows).
+
 ## Workflows
 
 ```text
@@ -243,25 +331,37 @@ pre-release-review  /lloping-llama:pre-release-review     {repo, since?, context
 
 `pre-release-review` reviews a release candidate before the tag: a scout maps the repository (or
 the changes since `since`), four reviewers check security, function, best practice and how the
-parts work together, an adversarial verifier tries to refute each high and medium finding, and a
-last agent writes a ranked Markdown report with a release recommendation. `repo` is the absolute
+parts work together, a fifth looks for docs in the org's docs repositories that pin the product at
+an older version (release-blocking until a docs issue or PR exists; see
+[Reviewers](reviewers.md#docs-elsewhere-that-pin-a-release)), an adversarial verifier tries to
+refute each high and medium finding, and a last agent writes a ranked Markdown report with a
+release recommendation. `repo` is the absolute
 path of a clean checkout of the candidate; `context` is free text such as the version and the API
-standard it implements. The agents don't change the repository and post nothing; the functional
-reviewer runs the checks and the app locally. Scratch data goes into `<repo>-review-scratch` next to
+standard it implements, and must name the release version for the check of docs elsewhere
+(without one, that check reports one low "not checked" finding). The agents don't change the
+repository and post nothing; the functional reviewer runs the checks and the app locally, and
+the docs reviewer clones docs repositories into a `pinned-<hex>` scratch directory below
+`AGENT_CLONES` and removes it. Its findings skip the verifier: it confirms each place at its
+file and line, and its clones are gone by then. Scratch data goes into `<repo>-review-scratch` next to
 the checkout (returned as `scratch`); remove it after the review. Findings the verifier downgrades
 to low are listed with the low ones. If the Workflow tool doesn't
 find it by name, read `workflows/pre-release-review.js` and pass its text inline as `script` (see
 [Gotchas](gotchas.md)).
 
-## Rules
+## Rules and conventions
 
 ```text
 Path                                    What
 --------------------------------------  ---------------------------------------------------
 rules/global.md                         generic global rules, imported from your user memory
+conventions/                            the kit's conventions library: one entry per topic
+                                        (K-GHA, K-RELNOTES, K-COMMIT, ...), README with the
+                                        format; read by conventions-for (see Conventions)
 ```
 
-Not loaded by the plugin; see [Rules](rules.md).
+Not loaded by the plugin; see [Rules](rules.md). Every session loads it, so it has a budget of
+27,000 characters (`tests/test_rules_budget.py`); its procedures live in the skills, agents and
+pages that run them ([Releases](releases.md) among them).
 
 ## Templates
 
@@ -275,9 +375,14 @@ templates/overlay/me/people.md               people schema with send: draft | au
                                              auto-send note
 templates/overlay/me/collect-machine/        linux.sh (bash), macos.sh (sh/zsh/bash),
                                              windows.ps1 (PowerShell 5.1 and 7)
-templates/overlay/orgs/example-org/          conventions.md, repo-policy.md
+templates/overlay/me/conventions/            your layer of the conventions library
+templates/overlay/orgs/example-org/          conventions/ (org layer of the conventions
+                                             library, with an example entry),
+                                             repo-policy.md
 templates/overlay/projects/example-project/  state.md, decisions.md, runbooks/, drafts/,
                                              reports/
 templates/systemd/                           agent-sweep.service (with placeholders) and
                                              agent-sweep.timer
+templates/settings.example.json              base permissions for your user settings (see
+                                             Rules, "Base settings")
 ```

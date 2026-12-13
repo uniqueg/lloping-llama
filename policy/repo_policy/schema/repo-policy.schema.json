@@ -51,7 +51,11 @@
           "additionalProperties": {"type": "string"}
         },
         "exceptions": {"type": "array", "items": {"$ref": "#/$defs/exception"}},
-        "confirmations": {"type": "array", "items": {"$ref": "#/$defs/confirmation"}}
+        "confirmations": {"type": "array", "items": {"$ref": "#/$defs/confirmation"}},
+        "since": {
+          "$ref": "#/$defs/date",
+          "description": "When the repository got its status. For a dormant repository, a commit or pull request by a person after this day is a revive? finding (default: within the last 90 days)."
+        }
       }
     },
     "exception": {
