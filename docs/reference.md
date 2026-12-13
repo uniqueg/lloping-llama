@@ -6,7 +6,9 @@
 Agent                 Model    Tools                    Checks
 --------------------  -------  -----------------------  -----------------------------------------------
 adversarial-reviewer  inherit  Read, Grep, Glob, Bash   correctness, failure modes, concurrency,
-                                                        security, resource exhaustion, contracts
+                                                        security, accepted security risks
+                                                        without a cited decision, resource
+                                                        exhaustion, contracts
 quality-reviewer      sonnet   Read, Grep, Glob, Bash   duplication, dead code, tests, consistency,
                                                         docs, simplicity, commit hygiene
 contract-reviewer     inherit  Read, Grep, Glob, Bash   conventions library (via
@@ -14,12 +16,13 @@ contract-reviewer     inherit  Read, Grep, Glob, Bash   conventions library (via
                                                         docs coverage, PR-body claims vs diff
 ```
 
-All three take a repository path and a base ref (e.g. `origin/main`); the contract reviewer also
-takes a PR number or a draft PR body. They review only `git diff <base>...HEAD`, verify each finding
-before reporting it, report at most 10 findings, and never edit, commit, push or post. Their prompts
-make them read-only; their `Bash` tool is needed for `git diff` and for running checks. Run them
-before a PR is marked ready, and before every push of code changes after that: all three in
-parallel (in the light lane, the contract reviewer alone). See [Reviewers](reviewers.md).
+All three take a repository path and a base ref (e.g. `origin/main`); the adversarial and contract
+reviewers also take a PR number or a draft PR body. They review only `git diff <base>...HEAD`,
+verify each finding before reporting it, report at most 10 findings, and never edit, commit, push
+or post. Their prompts make them read-only; their `Bash` tool is needed for `git diff` and for
+running checks. Run them before a PR is marked ready, and before every push of code changes after
+that: all three in parallel (in the light lane, the contract reviewer alone). See
+[Reviewers](reviewers.md).
 
 ## Skills
 
