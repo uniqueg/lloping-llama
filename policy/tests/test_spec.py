@@ -60,7 +60,7 @@ def test_minimal_spec_defaults() -> None:
     """Optional fields get defaults."""
     spec = make_spec(spec_data(repos={"alpha": {"status": "testbed"}}))
     entry = spec.repos["alpha"]
-    assert (entry.kinds, entry.vars, entry.exceptions) == ((), {}, {})
+    assert (entry.kinds, entry.vars, entry.exceptions, entry.since) == ((), {}, {}, None)
     item = spec.items[0]
     assert (item.why, item.kinds, item.dormant, item.paths) == (None, (), False, ())
 
@@ -177,6 +177,32 @@ def test_exception_terms_and_warnings() -> None:
     assert spec.repos["alpha"].confirmations["x.item"].by == "alice"
 
 
+def test_since() -> None:
+    """``since`` is a date of the past (or today); a future date is an error."""
+    repos = {"alpha": {"status": "dormant", "since": datetime.date(2026, 6, 1)}}
+    spec = make_spec(spec_data(repos=repos))
+    assert spec.repos["alpha"].since == datetime.date(2026, 6, 1)
+    repos = {"alpha": {"status": "dormant", "since": str(TODAY)}}
+    assert make_spec(spec_data(repos=repos)).repos["alpha"].since == TODAY
+    repos = {"alpha": {"status": "dormant", "since": "2026-12-02"}}
+    assert _problems(spec_data(repos=repos)) == ["repos.alpha.since: 2026-12-02 is in the future"]
+    assert _problems(spec_data(repos={"alpha": {"status": "dormant", "since": "soon"}}))
+
+
+def test_impossible_dates_are_spec_errors() -> None:
+    """Well-formed but impossible dates are spec errors, not a crash."""
+    repos = {
+        "alpha": {
+            "status": "dormant",
+            "since": "2026-02-30",
+            "exceptions": [{"item": "x.item", "reason": "r", "expires": "2027-02-30"}],
+        }
+    }
+    problems = _problems(spec_data(repos=repos))
+    assert any(p.startswith("repos.alpha.since: '2026-02-30' is not a 'date'") for p in problems)
+    assert any(p.startswith("repos.alpha.exceptions.0.expires") for p in problems)
+
+
 def test_credentials_are_refused() -> None:
     """A credential-like string anywhere in the spec is an error."""
     token = "ghp_" + "a" * 36
@@ -288,3 +314,10 @@ def test_load_from_github_fails(runner: FakeRunner, gh: Gh) -> None:
     runner.error(f"repos/{ORG}/.github/contents/p.yaml?ref=main", "gh: Forbidden (HTTP 403)")
     with pytest.raises(SpecError, match="Forbidden"):
         load(f"gh:{ORG}/.github/p.yaml@main", gh, TODAY)
+
+
+def test_impossible_unquoted_date_in_yaml() -> None:
+    """An impossible unquoted YAML date is a spec error, not a crash."""
+    text = SAMPLE_SPEC.read_text(encoding="utf-8").replace("since: 2026-06-01", "since: 2026-02-30")
+    with pytest.raises(SpecError, match="test: invalid value: day "):
+        parse_text(text, SpecSource("test", path=SAMPLE_SPEC), TODAY)

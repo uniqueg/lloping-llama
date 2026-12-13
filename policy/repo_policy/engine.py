@@ -12,12 +12,13 @@ from __future__ import annotations
 import contextlib
 import datetime
 import fnmatch
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from repo_policy.checks import CHECKS, FILE_CHECKS, Context, NotChecked
+from repo_policy.checks.activity import activity_cutoff, dormant_activity
 from repo_policy.files import ApiFiles, Files, LocalFiles
 from repo_policy.gh import Fetcher, Gh, GhError, http_get_json
 from repo_policy.spec import EXPIRING_DAYS, TIERS, Item, RepoEntry, Spec
@@ -41,6 +42,7 @@ PRIVATE_REPOS = "(private repositories)"
 #: Built-in item IDs.
 CLASSIFY = "lifecycle.classify"
 ARCHIVED = "lifecycle.archived"
+DORMANT = "lifecycle.dormant"
 
 
 @dataclass
@@ -282,6 +284,8 @@ class Engine:
         names: Sequence[str] = (),
         clone: Path | None = None,
         changed: Sequence[str] | None = None,
+        items: Collection[str] | None = None,
+        public_repos_only: bool = False,
     ) -> Run:
         """Check the repositories.
 
@@ -291,6 +295,11 @@ class Engine:
                 checks read it instead of the API.
             changed: Only check items whose ``paths`` match one of these
                 files (the soft gate on PRs); ``None`` for all items.
+            items: Only check the spec items with these IDs; ``None`` for
+                all. The built-in items (classify, archived, dormant) aren't
+                filtered.
+            public_repos_only: Check nothing of a repository that isn't
+                public (it is only listed in ``private_repos``).
 
         Returns:
             The run.
@@ -306,6 +315,8 @@ class Engine:
             ctx = self._context(entry, clone)
             if not self._is_public(ctx):
                 run.private_repos.add(entry.name)
+                if public_repos_only:
+                    continue
             if unknown:
                 run.results.append(
                     Result(
@@ -323,7 +334,11 @@ class Engine:
                 )
             if entry.status == "archived" and changed is None:
                 run.results.append(self._archived(ctx))
+            if entry.status == "dormant" and changed is None and self.gate != "release":
+                run.results.append(self._dormant(ctx))
             for item in self.spec.items:
+                if items is not None and item.id not in items:
+                    continue
                 result = self._result(ctx, item, clone, changed)
                 if result is not None:
                     run.results.append(result)
@@ -407,6 +422,53 @@ class Engine:
         if not archived:
             result.status = GAP
             result.details = ["the spec says archived, GitHub doesn't"]
+        return result
+
+    def _dormant(self, ctx: Context) -> Result:
+        """Check that a dormant repository has no new activity by people.
+
+        Args:
+            ctx: The repository context.
+
+        Returns:
+            The result of the built-in item: a gap ("revive?") with the new
+            commits and pull requests.
+        """
+        cutoff = activity_cutoff(ctx.entry, self.today)
+        result = Result(
+            repo=ctx.entry.name,
+            item=DORMANT,
+            title="Dormant repository has no new activity",
+            status=OK,
+            fix={
+                "class": "maintainer",
+                "note": (
+                    "revive? give the repository a lifecycle level in the spec, or keep it "
+                    f"dormant and set `since` to {self.today.isoformat()}"
+                ),
+            },
+        )
+        if self.tier == "files":
+            result.status = NOT_CHECKED
+            result.details = ["needs tier public"]
+            return result
+        try:
+            result.details = dormant_activity(ctx, cutoff)
+        except NotChecked as error:
+            result.status = NOT_CHECKED
+            result.details = [str(error)]
+            return result
+        except GhError as error:
+            result.status = NOT_CHECKED
+            result.details = [f"request failed: {error}"]
+            return result
+        except (AttributeError, KeyError, TypeError, ValueError) as error:
+            # Odd data of one repository must not abort the whole run
+            result.status = NOT_CHECKED
+            result.details = [f"unexpected data: {type(error).__name__}: {error}"]
+            return result
+        if result.details:
+            result.status = GAP
         return result
 
     def _result(

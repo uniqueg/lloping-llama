@@ -186,6 +186,31 @@ def test_status_diff(gh: Gh, capsys: pytest.CaptureFixture[str], tmp_path: Path)
     assert _run(gh, "status-diff", "--spec", str(path), "--base", "nope") == 2
 
 
+def test_status_diff_gaps(
+    gh: Gh, runner: FakeRunner, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    """--gaps adds the current gap counts; --tier needs --gaps."""
+    git(tmp_path, "init", "-q", "-b", "main")
+    items = [item_data(id="prod", applies={"status": "production"}, tier="admin")]
+    commit_spec(tmp_path, spec_data(items=items, repos={"a": {"status": "testbed"}}), "base")
+    git(tmp_path, "tag", "base")
+    path = commit_spec(
+        tmp_path, spec_data(items=items, repos={"a": {"status": "production"}}), "elevate"
+    )
+    runner.json("repos/example-org/a", {"private": False, "default_branch": "main"})
+    args = ["status-diff", "--spec", str(path), "--base", "base", "--format", "json"]
+    assert _run(gh, *args, "--gaps") == 0
+    [change] = json.loads(capsys.readouterr().out)
+    assert (change["gaps"], change["not_checked"], change["hidden"]) == (0, 1, 0)
+    assert _run(gh, *args[:-2], "--gaps") == 0
+    assert "  - gaps now: 0 (1 not checked)\n" in capsys.readouterr().out
+    assert _run(gh, *args, "--gaps", "--tier", "admin") == 0
+    [change] = json.loads(capsys.readouterr().out)
+    assert (change["gaps"], change["not_checked"], change["hidden"]) == (1, 0, 0)
+    assert _run(gh, *args, "--tier", "admin") == 2
+    assert "error: --tier needs --gaps" in capsys.readouterr().err
+
+
 def test_module_entry_point(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

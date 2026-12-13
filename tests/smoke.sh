@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Smoke tests of the plugin's shell scripts: the status line, the align-repo
 # scripts, the Linux machine-file collector, the hooks and the version check;
-# and a syntax check of the workflow scripts (with node, if installed). Needs
+# and a syntax check of the workflow scripts and a stub run of pre-release-review
+# (with node, if installed). Needs
 # bash, jq; touches no network and no GitHub (a stub `gh` is put first on the
 # PATH).
 #
@@ -124,6 +125,10 @@ out=$(env -u LLOPING_LLAMA_PROFILES bash "$gate" <<<"$merge")
 check "profile-gate is silent without profiles" test -z "$out"
 out=$(LLOPING_LLAMA_PROFILES=$profiles bash "$gate" <<<'{"tool_name":"Bash","tool_input":{"command":"ls"}}')
 check "profile-gate is silent for ungated commands" test -z "$out"
+# PYTHONSAFEPATH keeps the script's folder off sys.path, where the gate's
+# parts (profile_gate_*.py) live
+out=$(PYTHONSAFEPATH=1 LLOPING_LLAMA_PROFILES=$profiles bash "$gate" <<<'{"tool_name":"Bash","tool_input":{"command":"ls"}}')
+check "profile-gate imports its parts with PYTHONSAFEPATH" test -z "$out"
 out=$(LLOPING_LLAMA_PROFILES=$profiles LLOPING_LLAMA_STATE_DIR=$work/gate bash "$gate" <<<"$merge")
 if python3 -c 'import yaml' >/dev/null 2>&1 || command -v uv >/dev/null 2>&1; then
   check "profile-gate denies a contributor merge" grep -q '"permissionDecision": "deny"' <<<"$out"
@@ -325,6 +330,13 @@ check "version needs a base ref" test "$(vrc)" = 64
 check "version needs a fetched base" test "$(vrc no-such-ref)" = 1
 vcommit 0.1.0 docs/b.md README.md tests/x.sh rules/r.md .github/workflows/ci.yml
 check "version passes docs-only changes" test "$(vrc "$base")" = 0
+# The policy engine is installed from a clone, not run from the plugin; the
+# plugin never reads the sweeper's pyproject.toml
+vcommit 0.1.0 policy/pyproject.toml policy/repo_policy/cli.py sweeper/pyproject.toml
+check "version passes policy engine and sweeper dev-tool changes" test "$(vrc "$base")" = 0
+vcommit 0.1.0 sweeper/agent_sweeper/sweep.py
+check "version counts the sweeper's code as content" test "$(vrc "$base")" = 1
+vgit reset -q --hard HEAD^
 vcommit 0.1.0 templates/t.md
 check "version counts templates as content" test "$(vrc "$base")" = 1
 vgit reset -q --hard HEAD^
@@ -381,6 +393,8 @@ if command -v node >/dev/null; then
   # shellcheck disable=SC2016 # backticks for JavaScript, not this shell
   printf 'const x = `a`b`;\n' >"$work/broken.js"
   check "workflow syntax check catches a stray backtick" fails parses "$work/broken.js"
+  check "pre-release-review runs with stub agents (pinned-docs path)" \
+    node "$root/tests/workflow-stub.js" "$root/workflows/pre-release-review.js"
 else
   echo "skip  workflow syntax (no node)"
 fi

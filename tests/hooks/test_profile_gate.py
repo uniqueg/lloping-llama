@@ -16,6 +16,11 @@ import profile_gate as pg
 
 Result = tuple[str, str] | None
 
+# Remote and refspec of the pushes that must pass after other commands: a bare
+# push, HEAD or a branch without destination there asks, because an earlier
+# command may change where it goes (see test_profile_gate_branches.py)
+TARGET = "origin feature:feature"
+
 
 def run(
     command: str,
@@ -102,7 +107,7 @@ def test_push_by_profile(
 ) -> None:
     """Contributors can't push upstream; other profiles may push."""
     repo = make_repo(origin=url)
-    result = run("git push origin feature", repo, profiles_list)
+    result = run("git push " + TARGET, repo, profiles_list)
     assert (result[0] if result else None) == verdict
     if result:
         assert "fork" in result[1]
@@ -133,9 +138,9 @@ def test_push_branch_remote(make_repo: Callable[..., Path], profiles_list: Path)
         origin="git@github.com:you/tool.git",
         upstream="git@github.com:upstream-org/tool.git",
     )
-    git(repo, "config", "branch.main.remote", "upstream")
+    git(repo, "config", "branch.feature.remote", "upstream")
     assert run("git push", repo, profiles_list) is not None
-    git(repo, "config", "branch.main.pushRemote", "origin")
+    git(repo, "config", "branch.feature.pushRemote", "origin")
     assert run("git push", repo, profiles_list) is None
 
 
@@ -277,9 +282,224 @@ def test_cd_is_followed(make_repo: Callable[..., Path], profiles_list: Path) -> 
     mine = make_repo("mine", origin="git@github.com:you/tool.git")
     assert run("cd ../up && git push", mine, profiles_list) is not None
     assert run("pushd -P ../up && git push", mine, profiles_list) is not None
-    assert run("(cd ../up && git status); git push", mine, profiles_list) is None
-    assert run("cd ../mine; git push", up, profiles_list) is None
+    # Passing pushes after other commands name the branch (TARGET)
+    assert run("(cd ../up && git status); git push " + TARGET, mine, profiles_list) is None
+    assert run("cd ../mine; git push " + TARGET, up, profiles_list) is None
     assert run(") git push", mine, profiles_list) is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "false && cd ../mine; git push",
+        "true || cd ../mine; git push",
+        "false || pushd ../mine; git push",
+        "false &&\ncd ../mine; git push",
+        "false && cd ../mine && git status; git push",
+        "cd ../mine | cat; git push",
+        "cd ../mine & git push",
+        "if false; then cd ../mine; fi; git push",
+        "if cd ../mine; then :; fi; git push",
+        "if false; then :; else cd ../mine; fi; git push",
+        "while false; do cd ../mine; done; git push",
+        "until true; do cd ../mine; done; git push",
+        "for d in $L; do cd ../mine; done; git push",
+        "case x in x) cd ../mine;; esac; git push",
+        "false && { true; cd ../mine; }; git push",
+        "false && { { cd ../mine; }; }; git push",
+        "{ false && cd ../mine; }; git push",
+        "cd ../mine |& cat; git push",
+        "if false; then :; fi && cd ../mine; git push",
+        "false && # note\ncd ../mine; git push",
+        "false || #\ncd ../mine\ngit push",
+        "f() { cd ../mine; }; git push",
+        "f () { cd ../mine; }\ngit push",
+        "f()\n{\ncd ../mine\n}\ngit push",
+        "function f {\ncd ../mine\n}\ngit push",
+        "function f\n{\ncd ../mine\n}\ngit push",
+        "time if false; then cd ../mine; fi; git push",
+        "time -p if false; then cd ../mine; fi; git push",
+        "fish -c 'false; and cd ../mine; git push'",
+        "fish -c 'true; or cd ../mine; git push'",
+        "fish -c 'false; and begin; cd ../mine; end; git push'",
+        "cd ../up; { cd ../mine; begin; } | cat; git push",
+        "cd ../up; { cd ../mine; begin; } & git push",
+        "cd ../up; { cd ../mine; not {; } | cat; git push",
+        "cd ../up; { cd ../mine; and begin; } | cat; git push",
+        "function f { cd ../mine; }; f; git push",
+    ],
+)
+def test_conditional_cd_makes_the_directory_unknown(
+    make_repo: Callable[..., Path], profiles_list: Path, command: str
+) -> None:
+    """A cd that may not run (after && or ||, in a pipe or block) makes the directory unknown."""
+    make_repo("mine", origin="git@github.com:you/tool.git")
+    up = make_repo("up", origin="git@github.com:upstream-org/tool.git")
+    result = run(command, up, profiles_list)
+    assert result is not None, command
+    assert result[0] == "ask", command
+
+
+# The pushes name the branch (TARGET): after the cd, a bare push would ask
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cd ../mine && git push " + TARGET,
+        "cd ../mine; git push " + TARGET,
+        "cd ../mine\ngit push " + TARGET,
+        "{ cd ../mine; }; git push " + TARGET,
+        "{ cd ../mine; } && git push " + TARGET,
+        "! cd ../mine; git push " + TARGET,
+        "true && (cd ../up); cd ../mine; git push " + TARGET,
+        "sleep 1 & cd ../mine; git push " + TARGET,
+        "if true; then :; fi; cd ../mine; git push " + TARGET,
+        "cd ../mine || exit 1; git push " + TARGET,
+        "# note\ncd ../mine; git push " + TARGET,
+        "time cd ../mine; git push " + TARGET,
+    ],
+)
+def test_unconditional_cd_is_followed(
+    make_repo: Callable[..., Path], profiles_list: Path, command: str
+) -> None:
+    """A cd that runs whenever the commands after it run still sets their directory."""
+    make_repo("mine", origin="git@github.com:you/tool.git")
+    up = make_repo("up", origin="git@github.com:upstream-org/tool.git")
+    assert run(command, up, profiles_list) is None, command
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "{ cd ../mine; } | cat; git push",
+        "{ cd ../mine; } 2>&1 | cat; git push",
+        "{ cd ../mine\n} & git push",
+        "{ cd ../mine; } |& cat; git push",
+        "if true; then cd ../mine; fi | cat; git push",
+        "{ cd ../mine; echo $(date)#tag; } | cat; git push",
+        "{ cd ../mine; echo $((1+1))#x; } | cat; git push",
+        "{ cd ../mine; echo $(date)#tag; } &\ngit push",
+        '{ cd ../mine; "#" ; } | cat; git push',
+    ],
+)
+def test_cd_in_a_piped_group_stays_in_it(
+    make_repo: Callable[..., Path], profiles_list: Path, command: str
+) -> None:
+    """A cd in a { } group or block in a pipeline runs in a subshell and doesn't leak out."""
+    make_repo("mine", origin="git@github.com:you/tool.git")
+    up = make_repo("up", origin="git@github.com:upstream-org/tool.git")
+    result = run(command, up, profiles_list)
+    assert result is not None, command
+    assert result[0] == "deny", command
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cd ../up # ; cd ../mine\ngit push",
+        "cd ../up #; cd ../mine\ngit push",
+        "cd ../up; # x; cd ../mine\ngit push",
+        "cd ../up; true # x && cd ../mine\ngit push",
+        "cd ../up; (true) #; cd ../mine\ngit push",
+        "cd ../up; ( cd ../mine # )\ngit status )\ngit push",
+        "cd ../up; ( true # ( ; cd ../mine\n) ; git push",
+        "cd ../up; if false; then # x; fi\ncd ../mine; fi; git push",
+        "cd ../up; { true # ; }\ncd ../mine; } | cat; git push",
+        "cd ../up; while false; do # x; done\ncd ../mine; done; git push",
+        "cd ../up; \x00 x; cd ../mine\ngit push",
+    ],
+)
+def test_comments_set_no_directory(
+    make_repo: Callable[..., Path], profiles_list: Path, command: str
+) -> None:
+    """A cd and block words in a comment never resolve a later push to their directory."""
+    mine = make_repo("mine", origin="git@github.com:you/tool.git")
+    make_repo("up", origin="git@github.com:upstream-org/tool.git")
+    result = run(command, mine, profiles_list)
+    assert result is not None, command
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git commit -m '#1'; cd ../mine; git push " + TARGET,
+        'git commit -m "#1"; cd ../mine; git push ' + TARGET,
+        "echo x#y a#b; cd ../mine; git push " + TARGET,
+        "echo $'#' \\# \"a#b\"; cd ../mine; git push " + TARGET,
+        "echo ${x#y}; cd ../mine; git push " + TARGET,
+        "cd ../mine # note (see docs)\ngit push " + TARGET,
+        "# x; git status\ncd ../mine; git push " + TARGET,
+        "cd ../mine # ; git status\ngit push " + TARGET,
+        "cd ../mine # a \x00 b\ngit push " + TARGET,
+    ],
+)
+def test_quoted_hashes_and_closed_comments_keep_the_directory(
+    make_repo: Callable[..., Path], profiles_list: Path, command: str
+) -> None:
+    """Quoted or mid-word # isn't a comment; a comment ends at the end of its line."""
+    make_repo("mine", origin="git@github.com:you/tool.git")
+    up = make_repo("up", origin="git@github.com:upstream-org/tool.git")
+    assert run(command, up, profiles_list) is None, command
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git commit -m '#1'; git push",
+        "git status # ; git push",
+        "true # (\ngit push",
+        "true # )\ngit push",
+        "echo '#'; git push",
+        "fish -c 'switch x; case y; git push; end'",
+        "fish -c 'switch x; case y z; git push; end'",
+        "gh pr merge 5 # --repo you/tool",
+        "git push # -C ../mine",
+        "cd ../mine; gh pr merge 5 ${x:- #} --repo upstream-org/tool",
+        "cd ../mine; gh pr merge 5 x\\\n#y --repo upstream-org/tool",
+        "cd ../mine; gh pr merge 5 --subject Fix\\ #74 --repo upstream-org/tool",
+        "cd ../mine; gh pr merge 5 -b x\\;#y --repo upstream-org/tool",
+        "cd ../mine; gh pr merge 5 -b x\\|#y --repo upstream-org/tool",
+        "true \\\n# see <<EOF\ngit push --force origin main\nEOF",
+        "\\\n# see <<EOF\ngit push\nEOF",
+    ],
+)
+def test_comments_hide_no_gated_command(
+    make_repo: Callable[..., Path], profiles_list: Path, command: str
+) -> None:
+    """Gated commands after a quoted # or in a comment are still checked."""
+    make_repo("mine", origin="git@github.com:you/tool.git")
+    up = make_repo("up", origin="git@github.com:upstream-org/tool.git")
+    assert run(command, up, profiles_list) is not None, command
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "( case x in x) :;; esac; cd ../mine ); git push",
+        "( case x in (x) :;; esac; cd ../mine ); git push",
+        "( case x in x|y) :;; *) :;; esac; cd ../mine ); git push",
+        "( case x in x) :;& y) :;;& esac; cd ../mine ); git push",
+        "( case x in x) : ; esac; cd ../mine ); git push",
+        "( case x in\nx)\n:;;\nesac\ncd ../mine\n); git push",
+        "( case a in a) case b in b) :;; esac;; esac; cd ../mine ); git push",
+        "( case x in x) (cd ../up);; esac; cd ../mine ); git push",
+        "( if true; then case x in x) :;; esac; fi; cd ../mine ); git push",
+        "( do_it; case x in x) :;; esac; cd ../mine ); git push",
+        "( case x\nin x) :;; esac; cd ../mine ); git push",
+        "( case x\n\nin\nx) :;; esac; cd ../mine ); git push",
+        '{ "case" x in; }; ( cd ../mine ); git push',
+        "{ \\case x in; }; ( cd ../mine ); git push",
+        '{ "case" x in x; }; ( cd ../mine ); git push',
+    ],
+)
+def test_case_patterns_keep_the_subshell(
+    make_repo: Callable[..., Path], profiles_list: Path, command: str
+) -> None:
+    """A case pattern's ) doesn't close a subshell, so a cd in it doesn't leak out."""
+    make_repo("mine", origin="git@github.com:you/tool.git")
+    up = make_repo("up", origin="git@github.com:upstream-org/tool.git")
+    result = run(command, up, profiles_list)
+    assert result is not None, command
+    assert result[0] == "deny", command
 
 
 def test_cd_unknown_asks(
@@ -292,7 +512,7 @@ def test_cd_unknown_asks(
         assert result is not None, command
         assert result[0] == "ask", command
     monkeypatch.setenv("HOME", str(repo))
-    assert run("cd && git push", repo.parent, profiles_list) is None
+    assert run("cd && git push " + TARGET, repo.parent, profiles_list) is None
 
 
 def test_unparsable_command(tmp_path: Path, profiles_list: Path) -> None:
@@ -1013,7 +1233,6 @@ def test_set_url_of_an_existing_remote_counts(
     [
         "git push origin $(printf +x)",
         'git push origin "$(printf +x)"',
-        "git push origin $'+x'",
         "git push origin $(echo -f) x",
         "read r; git push origin $r",
         "git push origin {+x,y}",
@@ -1035,7 +1254,7 @@ def test_reading_git_config_changes_nothing(
 ) -> None:
     """Reading remote settings or aliases earlier in the command doesn't make a push ask."""
     repo = make_repo(origin="git@github.com:you/tool.git")
-    command = "git config --get remote.origin.url; git config --get alias.x; git push origin x"
+    command = "git config --get remote.origin.url; git config --get alias.x; git push origin x:x"
     assert run(command, repo, profiles_list) is None
 
 
@@ -1084,6 +1303,9 @@ def test_variables_resolve(make_repo: Callable[..., Path], profiles_list: Path) 
         "if false; then r=you/tool; fi; gh pr merge 1 --repo $r",
         "if false\nthen\nr=you/tool\nfi\ngh pr merge 1 --repo $r",
         "false && export r=you/tool; gh pr merge 1 --repo $r",
+        "false &&\nr=you/tool; gh pr merge 1 --repo $r",
+        "false ||\n\nr=you/tool; gh pr merge 1 --repo $r",
+        "false && # x\nr=you/tool; gh pr merge 1 --repo $r",
     ],
 )
 def test_unknown_variables_ask(
@@ -1141,9 +1363,9 @@ def test_tilde_in_assignments(
     make_repo("home/mine", origin="git@github.com:you/tool.git")
     make_repo("home/up", origin="git@github.com:upstream-org/tool.git")
     for command in [
-        "d=~/mine; git -C $d push",
-        "export d=~/mine; git -C $d push",
-        "d=~; git -C $d/mine push",
+        "d=~/mine; git -C $d push " + TARGET,
+        "export d=~/mine; git -C $d push " + TARGET,
+        "d=~; git -C $d/mine push " + TARGET,
         "GIT_DIR=~/mine/.git git push",
     ]:
         assert run(command, tmp_path, profiles_list) is None, command
@@ -1158,7 +1380,7 @@ def test_tilde_in_assignments(
         "for o in you example-org; do gh pr merge 1 --repo $o/tool; done",
         "for r in you/tool example-org/x\ndo\n  gh pr merge 1 --repo $r\ndone",
         "for o in you example-org; do for r in a b; do gh pr merge 1 --repo $o/$r; done; done",
-        "for d in ~/mine; do git -C $d push; done",
+        "for d in ~/mine; do git -C $d push " + TARGET + "; done",
         "for r in you/tool; do gh pr merge 1 --repo $r; done; git status",
     ],
 )
@@ -1357,3 +1579,27 @@ def test_tilde_after_another_c_option_stays_literal(
     result = run("git -C home -C ~/mine push", tmp_path, profiles_list)
     assert result is not None
     assert result[0] == "ask"
+
+
+C = pg.COMMENT
+
+
+@pytest.mark.parametrize(
+    ("command", "expected"),
+    [
+        ("case x in x) :;; esac", [["case", "x", "in", "x"], ";", [":"], ";;", ["esac"]]),
+        (
+            "case x in (x|y) :;; esac",
+            [["case", "x", "in", "x"], "|", ["y"], ";", [":"], ";;", ["esac"]],
+        ),
+        # Not a case of bash: the parentheses stay a subshell
+        ('"case" x in; ( : )', [["case", "x", "in"], ";", [], ["("], "(", [":"], [")"], ")", []]),
+        # An unbalanced parenthesis in a comment is kept, balanced ones are dropped
+        ("true # (", [["true"], C + ";", [C, "#"], [C, "("], C + "(", [C]]),
+        ("true # ( )", [["true"], C + ";", [C, "#"], [C], C + "(", [C], [C], C + ")", [C]]),
+    ],
+)
+def test_command_items(command: str, expected: list[list[str] | str]) -> None:
+    """Case patterns lose their parentheses; a comment starts commands of its own."""
+    text = pg.split_heredocs(command)[0]
+    assert pg.command_items(pg.tokenize(text)) == expected

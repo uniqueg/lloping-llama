@@ -12,6 +12,7 @@ Suggested item fields:
   minutes   your hands-on time; waiting time (CI, reviews) named separately
   unblocks  what it unblocks (for ordering by impact)
 
-drafts.md (written by the message-drafts skill) lists unsent Slack drafts, one `- [ ]` line each;
-the board shows their count as "N drafts waiting".
+If the board's source is a to-do store with a `todo-store` command, the message-drafts skill
+records unsent Slack drafts in its `drafts` collection (see the docs page "Messages"); the board
+shows their count as "N drafts waiting".
 -->
