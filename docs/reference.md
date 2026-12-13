@@ -36,6 +36,9 @@ implement-issue    /lloping-llama:implement-issue <issue>        profiles.yaml (
 message-drafts     /lloping-llama:message-drafts <to> <about>    me/people.md; writes the
                                                                  to-do store's drafts
 software-engineer  /lloping-llama:software-engineer <change>     none
+wind-down          /lloping-llama:wind-down [reason]             the project's state and
+                                                                 decision records, the to-do
+                                                                 board, memory, learnings list
 ```
 
 `architect` designs cloud, zero-trust and standards-based architectures and writes ADRs.
@@ -48,6 +51,13 @@ someone else's PR or branch read-only and reports to you; for your own branch be
 the [reviewer agents](reviewers.md).
 
 `message-drafts` turns messages into unsent Slack drafts; see [Messages](messages.md).
+
+`wind-down` ends a session before a quota reset, a break or a switch of profile so that nothing
+lives only in it: it stops or finishes agents, pushes all work (draft PRs for unfinished work),
+syncs the to-do board, updates the project's state and decision records, saves memory and
+learnings, checks that nothing is left, reports what waits on whom with the exact first prompt
+for the next session ("Catch me up"), and sends a push notification. It writes no handover notes:
+the next session reads the state record, the board and the open PRs.
 
 `align-repo` ships `scripts/export-settings.sh` (read-only export of repository settings, run by the
 repository owner) and `scripts/bulk-template.sh` (a resumable, dry-run-by-default skeleton for bulk
