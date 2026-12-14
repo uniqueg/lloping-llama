@@ -247,17 +247,16 @@ def test_file_list_failure_asks(
 def test_api_merges(
     tmp_path: Path, config: Path, gh_log: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """API merges of a PR check its files; branch merges always ask."""
-    files(monkeypatch, "hooks/gate.py")
-    result = run("gh api -X PUT repos/you/kit/pulls/3/merge", tmp_path, config)
-    assert result is not None
-    assert "#3" in result[1]
-    files(monkeypatch, "README.md")
-    assert run("gh api -X PUT repos/you/kit/pulls/3/merge", tmp_path, config) is None
-    # Into feat: a merge into main is denied as a protected-branch write first
+    """API merges of a PR are denied, whatever its files (#123); gh pr merge checks them."""
+    for changed in ("hooks/gate.py", "README.md"):
+        files(monkeypatch, changed)
+        result = run("gh api -X PUT repos/you/kit/pulls/3/merge", tmp_path, config)
+        assert result is not None
+        assert result[0] == "deny"
+    # Branch merges through gh api are denied as well
     result = run("gh api repos/you/kit/merges -f base=feat -f head=x", tmp_path, config)
     assert result is not None
-    assert "cannot tell which PR" in result[1]
+    assert result[0] == "deny"
 
 
 def test_unguarded_repositories_skip_the_lookup(tmp_path: Path, config: Path, gh_log: Path) -> None:
@@ -359,7 +358,6 @@ def test_path_match(pattern: str, path: str, matches: bool) -> None:
         ("gh pr merge --squash -R you/kit -- 7", "7"),
         ("gh pr merge https://github.com/you/kit/pull/7?x=1", "7"),
         ("gh pr merge https://github.com/you/kit/pull/7/ -R you/kit", "7"),
-        ("gh api -X PUT repos/you/kit/pulls/7/merge?x=1", "7"),
     ],
 )
 def test_pr_forms(
