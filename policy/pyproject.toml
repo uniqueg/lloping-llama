@@ -12,7 +12,7 @@ description = "Check GitHub repositories against an organization's repository po
 license = "Apache-2.0"
 requires-python = ">=3.12"
 dependencies = [
-  "jsonschema>=4.23,<5",
+  "jsonschema>=4.26.0,<5",
   "pyyaml>=6.0.4,<7",
 ]
 
