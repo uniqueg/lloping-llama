@@ -8,7 +8,8 @@ and project work. It ships:
   (API and spec style, the [conventions library](conventions.md), docs coverage, PR-body claims).
 - **Skills** for recurring jobs: `align-repo` audits a repository against its organization's
   policy and writes one instruction set; `message-drafts` turns messages for people into unsent
-  Slack drafts (see [Messages](messages.md)).
+  Slack drafts (see [Messages](messages.md)); `wind-down` ends a session so that the next one
+  needs only "Catch me up".
 - **An output style**, `Terse`: short terminal replies, full context only for decisions, minimal
   to-dos, fixed-width tables.
 - **Hooks** that block Slack messages to channels, groups and anyone you haven't allowed, apply

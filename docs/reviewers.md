@@ -9,8 +9,8 @@ of docs repositories (below): they never edit, commit, push or post.
 ```text
 Agent                 Model    Asks                                     Input
 --------------------  -------  ---------------------------------------  ---------------------------
-adversarial-reviewer  inherit  How does this change break or get        repository path, base ref
-                               abused?
+adversarial-reviewer  inherit  How does this change break or get        repository path, base ref,
+                               abused?                                  PR number or draft PR body
 quality-reviewer      sonnet   Is this change easy to maintain, tested  repository path, base ref
                                and documented?
 contract-reviewer     inherit  Does this change keep the promises the   repository path, base ref,
@@ -25,7 +25,9 @@ report at most 10 findings with a severity (high, medium, low).
 
 Tries to break the change: wrong results, failure modes, concurrency, security, resource
 exhaustion, secrets in build artefacts, behaviour that disagrees with specs or docs, breaking
-changes, tests that can't fail. Each finding comes with a concrete failure scenario and how it was
+changes, tests that can't fail. A deliberate choice with a clear, serious security cost is always
+high unless the PR body cites the user's decision on that risk (decision id or link); the finding
+names a mitigating alternative. Each finding comes with a concrete failure scenario and how it was
 verified (code path, test run, script). Ignores style.
 
 ### quality-reviewer
@@ -178,8 +180,9 @@ light-lane changes and exactly where conventions matter most.
 Ask Claude, for example:
 
 ```text
-Review this branch against origin/main: run the adversarial-reviewer, the quality-reviewer and
-the contract-reviewer (PR #12) in parallel. Then fix confirmed high and medium findings.
+Review this branch against origin/main: run the adversarial-reviewer (PR #12), the
+quality-reviewer and the contract-reviewer (PR #12) in parallel. Then fix confirmed high and
+medium findings.
 ```
 
 ## After the review
@@ -190,4 +193,6 @@ the contract-reviewer (PR #12) in parallel. Then fix confirmed high and medium f
   (the contract reviewer only then).
   Stop after two rounds.
 - List findings you decline, with reasons, in the PR body. The contract reviewer checks those
-  reasons against the diff on the next round.
+  reasons against the diff on the next round. A finding of an undecided security risk is declined
+  only with evidence that the risk isn't there; otherwise it becomes a security decision for the
+  user.

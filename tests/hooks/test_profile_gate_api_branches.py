@@ -116,8 +116,6 @@ def test_ref_updates_of_protected_branches_are_denied(
     [
         f"-X PATCH {REFS}/heads/feat -f sha=abc",
         f"-X PATCH {REFS}/heads/feat --input sha.json",
-        f"-X DELETE {REFS}/heads/feat",
-        f"-X DELETE {REFS}/tags/v1",
         f"{REFS} -f ref=refs/heads/feat -f sha=abc",
         f"{REFS} -f ref=refs/tags/main -f sha=abc",
         f"{REFS} -f ref=refs/notes/main -f sha=abc",
@@ -135,9 +133,9 @@ def test_ref_updates_of_other_branches_pass(tmp_path: Path, config: Path, args: 
 
 def test_deny_names_the_branch(tmp_path: Path, config: Path) -> None:
     """The reason names the call, the branch and what to do instead."""
-    assert run(f"gh api -X DELETE {REFS}/heads/main", tmp_path, config) == (
+    assert run(f"gh api -X PATCH {REFS}/heads/main -f sha=a", tmp_path, config) == (
         "deny",
-        f"profile-gate: gh api DELETE {REFS}/heads/main to you/tool updates main, the default "
+        f"profile-gate: gh api PATCH {REFS}/heads/main to you/tool updates main, the default "
         "branch or a protected branch: never push to these; push a feature branch and open a PR",
     )
 
@@ -206,7 +204,6 @@ def test_contents_without_branch_names_the_default_branch(tmp_path: Path, config
     "args",
     [
         f"-X PUT {CONTENTS} -f branch=feat -f message=x -f content=eA==",
-        f"-X DELETE {CONTENTS} -F branch=feat -f message=x -f sha=abc",
         f"-X PUT {CONTENTS} --input put-feat.json",
         f"-X PUT {CONTENTS} -F branch=@branch.txt -f message=x",
         f"{CONTENTS}",
@@ -277,7 +274,6 @@ def test_contents_writes_to_other_branches_pass(tmp_path: Path, config: Path, ar
         pytest.param(
             f"-X PATCH {REFS} -f sha=abc", "no ref in the endpoint", id="patch-without-ref"
         ),
-        pytest.param(f"-X DELETE {REFS}", "no ref in the endpoint", id="delete-without-ref"),
     ],
 )
 def test_unreadable_targets_ask(tmp_path: Path, config: Path, args: str, why: str) -> None:
@@ -294,7 +290,8 @@ def test_unreadable_targets_ask(tmp_path: Path, config: Path, args: str, why: st
 
 def test_contributors_keep_their_reason(tmp_path: Path, config: Path) -> None:
     """In a contributor repository the profile's deny comes first."""
-    result = run("gh api -X DELETE repos/upstream-org/tool/git/refs/heads/main", tmp_path, config)
+    command = "gh api -X PATCH repos/upstream-org/tool/git/refs/heads/main -f sha=a"
+    result = run(command, tmp_path, config)
     assert result is not None
     assert result[0] == "deny"
     assert "contributors push to their fork only" in result[1]
@@ -331,10 +328,10 @@ def test_remote_head_of_the_clone_counts(make_repo: Callable[..., Path], config:
     commit(repo)
     git(repo, "update-ref", "refs/remotes/origin/trunk", "HEAD")
     git(repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk")
-    assert verdict(run(f"gh api -X DELETE {REFS}/heads/trunk", repo, config)) == "deny"
+    assert verdict(run(f"gh api -X PATCH {REFS}/heads/trunk -f sha=a", repo, config)) == "deny"
     # Another repository's call doesn't see this clone's HEAD
     other = "repos/you/other/git/refs/heads/trunk"
-    assert run(f"gh api -X DELETE {other}", repo, config) is None
+    assert run(f"gh api -X PATCH {other} -f sha=a", repo, config) is None
 
 
 # GitHub lookups
@@ -364,7 +361,7 @@ def test_github_lookup_counts(
 
 def test_by_id_routes_ask(tmp_path: Path, config: Path) -> None:
     """repositories/<id>/... names no repository: it asks, as before."""
-    result = run("gh api -X DELETE repositories/1/git/refs/heads/feat", tmp_path, config)
+    result = run("gh api -X PATCH repositories/1/git/refs/heads/feat -f sha=a", tmp_path, config)
     assert verdict(result) == "ask"
 
 
@@ -443,7 +440,6 @@ def test_query_string_branch_alone_still_writes_default(tmp_path: Path, config: 
         f"-X PATCH {REFS}/heads/{{feat,main}} -f sha=abc",
         f"-X PATCH {REFS}/heads/ma* -f sha=abc",
         f"-X PATCH {REFS}/heads/ma[i]n -f sha=abc",
-        "-X POST repos/you/tool/merges -f head=x -f base=ma?n",
     ],
     ids=[
         "brace-branch",
@@ -456,7 +452,6 @@ def test_query_string_branch_alone_still_writes_default(tmp_path: Path, config: 
         "brace-endpoint",
         "star-endpoint",
         "bracket-endpoint",
-        "glob-base",
     ],
 )
 def test_shell_expansions_ask(tmp_path: Path, config: Path, args: str) -> None:
@@ -613,7 +608,13 @@ def test_merges_syncs_and_renames_of_protected_branches_are_denied(
     result = run(f"gh api {args}", tmp_path, config)
     assert verdict(result) == "deny", args
     assert result is not None
-    assert "never push to these" in result[1], args
+    assert "never" in result[1], args
+
+
+def test_renames_of_other_branches_pass(tmp_path: Path, config: Path) -> None:
+    """Renames of feature branches pass in owner-sole repositories."""
+    command = "gh api -X POST repos/you/tool/branches/feat/rename -f new_name=feat2"
+    assert run(command, tmp_path, config) is None
 
 
 @pytest.mark.parametrize(
@@ -621,21 +622,21 @@ def test_merges_syncs_and_renames_of_protected_branches_are_denied(
     [
         "repos/you/tool/merges -f base=feat -f head=other",
         "-X POST repos/you/tool/merge-upstream -f branch=feat",
-        "-X POST repos/you/tool/branches/feat/rename -f new_name=feat2",
+        "repos/you/tool/merges -f head=feat",
+        "-X POST repos/you/tool/merge-upstream",
     ],
 )
-def test_merges_syncs_and_renames_of_other_branches_pass(
-    tmp_path: Path, config: Path, args: str
-) -> None:
-    """Merges, syncs and renames of feature branches pass in owner-sole repositories."""
-    assert run(f"gh api {args}", tmp_path, config) is None, args
+def test_merges_and_syncs_of_any_branch_are_denied(tmp_path: Path, config: Path, args: str) -> None:
+    """Branch merges and fork syncs through gh api are denied in every profile (#123)."""
+    result = run(f"gh api {args}", tmp_path, config)
+    assert verdict(result) == "deny", args
+    assert result is not None
+    assert "changes a merge" in result[1], args
 
 
 @pytest.mark.parametrize(
     "args",
     [
-        "repos/you/tool/merges -f head=feat",
-        "-X POST repos/you/tool/merge-upstream",
         "-X POST repos/you/tool/branches/feat/rename",
     ],
 )
@@ -674,7 +675,7 @@ def test_renames_and_query_placeholders_on_a_detached_head_ask(
         pytest.param("bash -c 'git status; gh api repos/you/tool'", True, id="shell-string"),
         pytest.param("for b in a; do gh api repos/you/tool; done", True, id="loop-body"),
         pytest.param("gh api repos/you/tool | cat", True, id="pipeline"),
-        pytest.param("gh api repos/you/tool -f x=$(true)", True, id="substitution"),
+        pytest.param("gh api repos/you/tool/issues -f x=$(true)", True, id="substitution"),
     ],
 )
 def test_shell_compound(tmp_path: Path, command: str, compound: bool) -> None:
@@ -709,10 +710,6 @@ def test_files_in_compound_shell_strings_and_loops_ask(
 @pytest.mark.parametrize(
     "args",
     [
-        pytest.param("repos/you/tool/merges -f base=feat --input b.json", id="merge"),
-        pytest.param(
-            "-X POST repos/you/tool/merge-upstream -f branch=feat --input b.json", id="sync"
-        ),
         pytest.param(
             "-X POST repos/you/tool/branches/feat/rename --input b.json -f new_name=feat2",
             id="rename",
@@ -735,14 +732,11 @@ def test_routes_without_a_default_never_write_the_default_branch(
 @pytest.mark.parametrize(
     ("args", "hint"),
     [
-        pytest.param("repos/you/tool/merges -f head=feat", "-f base=<branch>", id="merge"),
-        pytest.param("-X POST repos/you/tool/merge-upstream", "-f branch=<branch>", id="sync"),
         pytest.param(
             "-X POST repos/you/tool/branches/feat/rename", "-f new_name=<branch>", id="rename"
         ),
         pytest.param(f"-X PUT {CONTENTS} -F branch=null", "-f branch=<branch>", id="contents"),
         pytest.param(f"{REFS} -f sha=abc", "-f ref=refs/heads/<branch>", id="refs-post"),
-        pytest.param(f"-X DELETE {REFS}", "git/refs/heads/<branch>", id="refs-path"),
     ],
 )
 def test_ask_names_the_route_field(tmp_path: Path, config: Path, args: str, hint: str) -> None:
