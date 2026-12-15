@@ -147,6 +147,57 @@ def test_scan_tree(tmp_path: Path) -> None:
     assert facts.scan_tree(sub, git=True).nested
 
 
+def test_scan_tree_venv_is_one_output(tmp_path: Path) -> None:
+    """A virtual environment under any name is one build output, never split.
+
+    Regression test (issue #144): an agent moved its venvs to
+    ``.envs/<name>``; the walk went into them and removed
+    ``site-packages/coverage`` and ``.envs/site``, breaking the envs.
+
+    Args:
+        tmp_path: Pytest fixture.
+    """
+    clone = tmp_path / "c"
+    env = clone / ".envs" / "board-guard"
+    (env / "lib" / "python3.13" / "site-packages" / "coverage").mkdir(parents=True)
+    (env / "pyvenv.cfg").write_text("home = /usr/bin\n")
+    site = clone / ".envs" / "site"
+    (site / "lib").mkdir(parents=True)
+    (site / "pyvenv.cfg").write_text("home = /usr/bin\n")
+    (clone / "src" / "pyvenv.cfg").mkdir(parents=True)  # a dir, not a venv marker
+    (clone / "src" / "pyvenv.cfg" / "build").mkdir()
+    (env / "node_modules").mkdir()  # an output name inside a venv
+    outputs = sorted(p for p, _ in facts.scan_tree(clone, git=True).outputs)
+    assert outputs == sorted([str(env), str(site), str(clone / "src" / "pyvenv.cfg" / "build")])
+    # Without git there is no ignore guard: such venvs are walked, not split
+    assert facts.scan_tree(clone, git=False).outputs == []
+    assert config.is_venv(str(env))
+    assert not config.is_venv(str(clone / "src"))
+    assert not config.is_venv(str(tmp_path / "missing"))
+
+
+def test_in_place_venv_with_source(make_clone: Callable[[str], Path]) -> None:
+    """An unignored venv made in place keeps its source and secrets.
+
+    Regression test (review of issue #144): ``python3 -m venv .`` in a new
+    subproject must not turn the untracked ``main.py`` and ``.env`` there
+    into a disposable build output.
+
+    Args:
+        make_clone: Clone factory.
+    """
+    clone = make_clone("c")
+    pkg = clone / "newpkg"
+    pkg.mkdir()
+    (pkg / "pyvenv.cfg").write_text("home = /usr/bin\n")
+    (pkg / "main.py").write_text("print(1)\n")
+    (pkg / ".env").write_text("TOKEN=x\n")
+    got = facts.clone_facts(clone, None, set(), [], FakeRunner(), None, time.time(), False, True)
+    keep = {Path(o.path).name: o.keep for o in got.build_outputs}
+    assert keep == {"newpkg": "build output not ignored by git (may hold source)"}
+    assert got.git is not None and got.git.secrets == ["newpkg/.env"]
+
+
 def test_scan_tree_vanishing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Entries that vanish during the walk are skipped.
 
@@ -544,6 +595,8 @@ def test_clone_facts(make_clone: Callable[[str], Path], root: Path) -> None:
     (clone / "build" / "new_module.py").write_text("x")
     (clone / "site").mkdir()
     (clone / ".git" / "info" / "exclude").write_text("site/\n")
+    (clone / "docs-env").mkdir()
+    (clone / "docs-env" / "pyvenv.cfg").write_text("home = /usr/bin\n")
     rescues = [
         RescueInfo("/x", "c", 7.0),
         RescueInfo("/y", "other", 9.0),
@@ -557,6 +610,7 @@ def test_clone_facts(make_clone: Callable[[str], Path], root: Path) -> None:
         "node_modules": "",
         "build": "build output not ignored by git (may hold source)",
         "site": "",
+        "docs-env": "build output not ignored by git (may hold source)",
     }
     assert got.git is not None and got.git.dirty and len(got.git.fingerprint) == 64
     nols = FakeRunner({("git", "--no-optional-locks", "-C", str(clone), "ls-files"): FAIL})

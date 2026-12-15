@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any, NamedTuple
 
 from agent_sweeper import config
-from agent_sweeper.config import Config, is_build_output, is_secret
+from agent_sweeper.config import Config, is_build_output, is_secret, is_venv
 from agent_sweeper.ledger import Entry, Ledger
 from agent_sweeper.rules import (
     Branch,
@@ -249,6 +249,12 @@ def scan_tree(path: Path, git: bool) -> Tree:
         path: Clone directory.
         git: Whether it is a git clone (selects the build output names).
 
+    A Python virtual environment (see :func:`is_venv`) under another name
+    than ``.venv*`` is a build output only in a git clone, where the guards
+    keep it unless git ignores it; without git it is walked like source.
+    Nothing inside such a venv is ever a build output of its own, so a
+    venv is never removed in parts (``site-packages/coverage``).
+
     Returns:
         The walk result. ``.git`` counts toward the size, but its files do
         not count as activity (see :func:`git_activity`).
@@ -261,13 +267,14 @@ def scan_tree(path: Path, git: bool) -> Tree:
     outputs: list[tuple[str, float]] = []
     secrets: list[str] = []
     root = str(path)
-    stack = [root]
+    # (dir, inside a virtual environment that is walked, not removed)
+    stack = [(root, False)]
     try:
         newest = os.lstat(path).st_mtime
     except OSError:
         return Tree(0.0, 0, 0, [])
     while stack:
-        current = stack.pop()
+        current, in_venv = stack.pop()
         try:
             it = os.scandir(current)
         except OSError:
@@ -285,14 +292,15 @@ def scan_tree(path: Path, git: bool) -> Tree:
                         git_size = du(item.path)
                         size += git_size
                         continue
-                    if is_build_output(item.name, git):
+                    venv = not in_venv and is_venv(item.path)
+                    if not in_venv and (is_build_output(item.name, git) or (git and venv)):
                         outputs.append((item.path, st.st_mtime))
                         if has_git_below(item.path):
                             nested_outputs.append(item.path)
                         continue
                     size += st.st_blocks * 512
                     newest = max(newest, st.st_mtime)
-                    stack.append(item.path)
+                    stack.append((item.path, in_venv or venv))
                 else:
                     size += st.st_blocks * 512
                     if not (item.name == ".git" and current == str(path)):
