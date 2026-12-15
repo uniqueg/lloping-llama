@@ -204,7 +204,7 @@ class Executor:
             return "skipped", why
         target = Path(action.target)
         if not (is_build_output(target.name) or is_venv(str(target))):
-            return "skipped", "not a build output name"
+            return "skipped", "not a build output"
         parent = target.parent
         st = os.stat(parent)
         if target.is_symlink():

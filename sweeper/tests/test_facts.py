@@ -166,15 +166,36 @@ def test_scan_tree_venv_is_one_output(tmp_path: Path) -> None:
     (site / "pyvenv.cfg").write_text("home = /usr/bin\n")
     (clone / "src" / "pyvenv.cfg").mkdir(parents=True)  # a dir, not a venv marker
     (clone / "src" / "pyvenv.cfg" / "build").mkdir()
-    for in_git in (True, False):
-        outputs = sorted(p for p, _ in facts.scan_tree(clone, git=in_git).outputs)
-        expected = [str(env), str(site)]
-        if in_git:
-            expected.append(str(clone / "src" / "pyvenv.cfg" / "build"))
-        assert outputs == sorted(expected)
+    (env / "node_modules").mkdir()  # an output name inside a venv
+    outputs = sorted(p for p, _ in facts.scan_tree(clone, git=True).outputs)
+    assert outputs == sorted([str(env), str(site), str(clone / "src" / "pyvenv.cfg" / "build")])
+    # Without git there is no ignore guard: such venvs are walked, not split
+    assert facts.scan_tree(clone, git=False).outputs == []
     assert config.is_venv(str(env))
     assert not config.is_venv(str(clone / "src"))
     assert not config.is_venv(str(tmp_path / "missing"))
+
+
+def test_in_place_venv_with_source(make_clone: Callable[[str], Path]) -> None:
+    """An unignored venv made in place keeps its source and secrets.
+
+    Regression test (review of issue #144): ``python3 -m venv .`` in a new
+    subproject must not turn the untracked ``main.py`` and ``.env`` there
+    into a disposable build output.
+
+    Args:
+        make_clone: Clone factory.
+    """
+    clone = make_clone("c")
+    pkg = clone / "newpkg"
+    pkg.mkdir()
+    (pkg / "pyvenv.cfg").write_text("home = /usr/bin\n")
+    (pkg / "main.py").write_text("print(1)\n")
+    (pkg / ".env").write_text("TOKEN=x\n")
+    got = facts.clone_facts(clone, None, set(), [], FakeRunner(), None, time.time(), False, True)
+    keep = {Path(o.path).name: o.keep for o in got.build_outputs}
+    assert keep == {"newpkg": "build output not ignored by git (may hold source)"}
+    assert got.git is not None and got.git.secrets == ["newpkg/.env"]
 
 
 def test_scan_tree_vanishing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -589,7 +610,7 @@ def test_clone_facts(make_clone: Callable[[str], Path], root: Path) -> None:
         "node_modules": "",
         "build": "build output not ignored by git (may hold source)",
         "site": "",
-        "docs-env": "",
+        "docs-env": "build output not ignored by git (may hold source)",
     }
     assert got.git is not None and got.git.dirty and len(got.git.fingerprint) == 64
     nols = FakeRunner({("git", "--no-optional-locks", "-C", str(clone), "ls-files"): FAIL})

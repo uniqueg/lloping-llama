@@ -158,7 +158,7 @@ def test_delete_build_output(root: Path) -> None:
     assert one(executor, link).status == "done"
     assert Path("/usr").exists() and not (clone / ".venv").is_symlink()
     src = Action("delete-build-output", "c", str(clone / "src"), "idle")
-    assert one(executor, src).detail == "not a build output name"
+    assert one(executor, src).detail == "not a build output"
     env = clone / ".envs" / "docs"
     (env / "lib").mkdir(parents=True)
     (env / "pyvenv.cfg").write_text("home = /usr/bin\n")
