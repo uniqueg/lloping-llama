@@ -147,6 +147,36 @@ def test_scan_tree(tmp_path: Path) -> None:
     assert facts.scan_tree(sub, git=True).nested
 
 
+def test_scan_tree_venv_is_one_output(tmp_path: Path) -> None:
+    """A virtual environment under any name is one build output, never split.
+
+    Regression test (issue #144): an agent moved its venvs to
+    ``.envs/<name>``; the walk went into them and removed
+    ``site-packages/coverage`` and ``.envs/site``, breaking the envs.
+
+    Args:
+        tmp_path: Pytest fixture.
+    """
+    clone = tmp_path / "c"
+    env = clone / ".envs" / "board-guard"
+    (env / "lib" / "python3.13" / "site-packages" / "coverage").mkdir(parents=True)
+    (env / "pyvenv.cfg").write_text("home = /usr/bin\n")
+    site = clone / ".envs" / "site"
+    (site / "lib").mkdir(parents=True)
+    (site / "pyvenv.cfg").write_text("home = /usr/bin\n")
+    (clone / "src" / "pyvenv.cfg").mkdir(parents=True)  # a dir, not a venv marker
+    (clone / "src" / "pyvenv.cfg" / "build").mkdir()
+    for in_git in (True, False):
+        outputs = sorted(p for p, _ in facts.scan_tree(clone, git=in_git).outputs)
+        expected = [str(env), str(site)]
+        if in_git:
+            expected.append(str(clone / "src" / "pyvenv.cfg" / "build"))
+        assert outputs == sorted(expected)
+    assert config.is_venv(str(env))
+    assert not config.is_venv(str(clone / "src"))
+    assert not config.is_venv(str(tmp_path / "missing"))
+
+
 def test_scan_tree_vanishing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Entries that vanish during the walk are skipped.
 
@@ -544,6 +574,8 @@ def test_clone_facts(make_clone: Callable[[str], Path], root: Path) -> None:
     (clone / "build" / "new_module.py").write_text("x")
     (clone / "site").mkdir()
     (clone / ".git" / "info" / "exclude").write_text("site/\n")
+    (clone / "docs-env").mkdir()
+    (clone / "docs-env" / "pyvenv.cfg").write_text("home = /usr/bin\n")
     rescues = [
         RescueInfo("/x", "c", 7.0),
         RescueInfo("/y", "other", 9.0),
@@ -557,6 +589,7 @@ def test_clone_facts(make_clone: Callable[[str], Path], root: Path) -> None:
         "node_modules": "",
         "build": "build output not ignored by git (may hold source)",
         "site": "",
+        "docs-env": "",
     }
     assert got.git is not None and got.git.dirty and len(got.git.fingerprint) == 64
     nols = FakeRunner({("git", "--no-optional-locks", "-C", str(clone), "ls-files"): FAIL})

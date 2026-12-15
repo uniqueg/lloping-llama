@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Any
 
 from agent_sweeper import config
-from agent_sweeper.config import Config, is_build_output, is_secret
+from agent_sweeper.config import Config, is_build_output, is_secret, is_venv
 from agent_sweeper.facts import (
     Runner,
     cache_exempt,
@@ -203,7 +203,7 @@ class Executor:
         if why := self._guard(action):
             return "skipped", why
         target = Path(action.target)
-        if not is_build_output(target.name):
+        if not (is_build_output(target.name) or is_venv(str(target))):
             return "skipped", "not a build output name"
         parent = target.parent
         st = os.stat(parent)

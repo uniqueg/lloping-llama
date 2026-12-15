@@ -431,11 +431,39 @@ class TestPlanClone:
         assert actions[0].reason == f"ledger state {state}"
 
     def test_build_outputs_disk_pressure(self) -> None:
-        """Disk pressure removes build outputs regardless of age."""
-        out = BuildOutput("/r/c/node_modules", 1, NOW - 10)
-        facts = clone(idle=10, build_outputs=[out])
+        """Disk pressure removes build outputs of clones idle for 2 hours."""
+        idle = config.PRESSURE_IDLE + 10
+        out = BuildOutput("/r/c/node_modules", 1, NOW - idle)
+        facts = clone(idle=idle, build_outputs=[out])
         actions = rules.plan_clone(facts, world(disk_pct=86.0))
-        assert [a.reason for a in actions if a.kind == "delete-build-output"] == ["disk at 86%"]
+        deleted = [a.reason for a in actions if a.kind == "delete-build-output"]
+        assert deleted == [f"disk at 86%, idle {rules._age(idle)}"]
+
+    @pytest.mark.parametrize("pct", [86.0, 99.0])
+    def test_disk_pressure_keeps_active_venv(self, pct: float) -> None:
+        """Disk pressure never removes the build outputs of an active clone.
+
+        Regression test (issue #144): agents in ``lloping-llama-123`` and
+        ``agent-overlay-180`` lost their ``.venv`` and ``.uv-cache`` every
+        hour at 86 % to 90 % disk use, although their clones had changed
+        minutes before.
+
+        Args:
+            pct: Disk usage in percent.
+        """
+        outs = [
+            BuildOutput("/r/c/.venv", 1, NOW - 3 * H),
+            BuildOutput("/r/c/.uv-cache", 1, NOW - 3 * H, newest=NOW - 3 * H),
+        ]
+        facts = clone(idle=0.0, git=safe_git(dirty=True), build_outputs=outs)
+        assert kinds(rules.plan_clone(facts, world(disk_pct=pct))) == []
+
+    def test_disk_pressure_activity_inside_build_output(self) -> None:
+        """Under disk pressure, a recent test run inside a venv counts."""
+        idle = config.BUILD_IDLE + H
+        out = BuildOutput("/r/c/.venv", 1, NOW - idle, newest=NOW - 0.5 * H)
+        facts = clone(idle=idle, git=safe_git(dirty=True), build_outputs=[out])
+        assert kinds(rules.plan_clone(facts, world(disk_pct=90.0))) == []
 
 
 class TestPlan:

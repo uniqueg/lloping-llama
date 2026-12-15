@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any, NamedTuple
 
 from agent_sweeper import config
-from agent_sweeper.config import Config, is_build_output, is_secret
+from agent_sweeper.config import Config, is_build_output, is_secret, is_venv
 from agent_sweeper.ledger import Entry, Ledger
 from agent_sweeper.rules import (
     Branch,
@@ -285,7 +285,7 @@ def scan_tree(path: Path, git: bool) -> Tree:
                         git_size = du(item.path)
                         size += git_size
                         continue
-                    if is_build_output(item.name, git):
+                    if is_build_output(item.name, git) or is_venv(item.path):
                         outputs.append((item.path, st.st_mtime))
                         if has_git_below(item.path):
                             nested_outputs.append(item.path)
@@ -1152,7 +1152,11 @@ def build_output_guards(path: Path, candidates: list[str], runner: Runner) -> di
     for cand, rel in rels.items():
         if rel in tracked:
             keep[cand] = "build output holds tracked files"
-        elif rel not in ignored and not is_build_output(Path(cand).name, git=False):
+        elif (
+            rel not in ignored
+            and not is_build_output(Path(cand).name, git=False)
+            and not is_venv(cand)
+        ):
             keep[cand] = "build output not ignored by git (may hold source)"
     return keep
 

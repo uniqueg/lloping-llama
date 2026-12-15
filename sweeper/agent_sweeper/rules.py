@@ -471,8 +471,8 @@ def plan_clone(clone: CloneFacts, world: World) -> list[Action]:
             continue
         if state in config.FINISHED_STATES:
             why = f"ledger state {state}"
-        elif pressure:
-            why = f"disk at {world.disk_pct:.0f}%"
+        elif pressure and idle >= config.PRESSURE_IDLE:
+            why = f"disk at {world.disk_pct:.0f}%, idle {_age(idle)}"
         elif idle >= config.BUILD_IDLE:
             why = f"idle {_age(idle)}"
         else:

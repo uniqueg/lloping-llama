@@ -25,6 +25,14 @@ RUNNING_WINDOW = 2 * HOUR
 #: agent that waits overnight for CI, a review or a permission prompt
 #: (issue #56); disk pressure and the ledger state ``merged`` override it.
 BUILD_IDLE = 24 * HOUR
+#: Above ``DISK_SOFT``, build outputs of a clone are removed once it has
+#: been inactive this long (same notion of activity as ``BUILD_IDLE``),
+#: never sooner, also above ``DISK_HARD``: the sweeper runs hourly, and an
+#: agent at work writes into its clone (sources, ``.git``, test, lint and
+#: type check caches, installs) far more often than every 2 hours, so its
+#: venv stays while idle clones still free the disk (issue #144). Equal to
+#: ``RUNNING_WINDOW`` and ``CLONE_MIN_IDLE``.
+PRESSURE_IDLE = 2 * HOUR
 #: No whole clone is deleted within this time of its last change, whatever
 #: its PR state (protects clones that were just created for an agent).
 CLONE_MIN_IDLE = 2 * HOUR
@@ -215,6 +223,22 @@ class Config:
             ``cache_path`` if set, else ``<root>/.ledger/gh-cache.json``.
         """
         return self.cache_path or self.ledger_dir / "gh-cache.json"
+
+
+def is_venv(path: str) -> bool:
+    """Tell whether a directory is a Python virtual environment.
+
+    Virtual environments carry a ``pyvenv.cfg`` file at their top. They are
+    rebuildable under any name (e.g. ``.envs/docs``) and are removed only
+    as a whole, never in parts such as ``site-packages/coverage``.
+
+    Args:
+        path: Directory.
+
+    Returns:
+        True if ``<path>/pyvenv.cfg`` is a regular file.
+    """
+    return os.path.isfile(os.path.join(path, "pyvenv.cfg"))
 
 
 def is_build_output(name: str, git: bool = True) -> bool:
