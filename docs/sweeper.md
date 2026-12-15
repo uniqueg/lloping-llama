@@ -41,7 +41,7 @@ Nothing is installed with pip. `gh`, `docker`, `kind`, `k3d` and `kubectl` are u
   the clone changed in the last 2 hours.
 - **Build outputs of active clones are kept**: venvs, caches and `node_modules` go only after
   24 hours without activity in the clone, their own contents included (see
-  [Rules](#rules), under Build outputs), unless the disk is over 85 %.
+  [Rules](#rules), under Build outputs); over 85 % disk use after 2 hours, never sooner.
 - **Only recorded resources are removed.** Unlabelled, unrecorded containers, clusters and
   namespaces are never touched, ports are only released in the ledger, and no process is killed.
 - **Re-checked before every destructive step**: target inside the root, a fresh in-use scan, an
@@ -191,8 +191,11 @@ build output.
 **Build outputs.** `target/ node_modules/ .venv*/ .tox .nox .mypy_cache .pytest_cache .ruff_cache
 dist/ build/ site/ .next/ coverage/ htmlcov/ .nyc_output/ playwright-report/ test-results/
 ms-playwright/ .uv-cache/ .npm-cache/ .pnpm-store/ .turbo/ .cache/ .tools/ .uvc/ .pc-cache/` at any
-depth. Deleted only when the clone has had no activity for 24 hours (`BUILD_IDLE`), at once for
-the ledger state `merged`, and regardless of activity above 85 % disk use. Activity here is wider
+depth, and every Python virtual environment (a dir with a `pyvenv.cfg` file, e.g. `.envs/docs`)
+whatever its name. A virtual environment goes as a whole; the walk never enters it, so names
+inside it such as `site-packages/coverage` are never removed on their own. Deleted only when the
+clone has had no activity for 24 hours (`BUILD_IDLE`), at once for the ledger state `merged`, and
+above 85 % disk use once it has had no activity for 2 hours (`PRESSURE_IDLE`). Activity here is wider
 than the last change: writes anywhere inside the clone's build outputs (a package installed into
 `.venv`, a test, lint or type check run that updates its cache, `node_modules`) and updates of the
 ledger entry count too, so an agent that only runs tests, or waits for CI, a review or a
@@ -209,6 +212,12 @@ below it (e.g. an editable install under `.venv/src`) is kept and marks the clon
 clone is kept too; uv's cache dirs and empty `.git` marker files don't count. In directories
 without git only the unambiguous caches go (`node_modules`, `.venv*`, tool caches), never
 `build/`, `dist/` or `site/`.
+
+Changed in 0.17.0 (issue #144): before, disk use above 85 % removed build outputs of clones
+that changed minutes before, so agents lost their venvs and uv caches every hour while they
+worked; and the walk entered virtual environments with other names than `.venv*` and removed
+parts of them (`site-packages/coverage`). Now disk pressure needs 2 hours without activity, and
+virtual environments count as one build output under any name.
 
 Changed in 0.6.2: before, build outputs went once the clone was unchanged for 2 hours outside its
 build outputs, and at once for the ledger states `ready` and `handed-over` as well. Now they need
@@ -275,7 +284,9 @@ the entry before cloning); deleted clones' entries too. An entry that cannot be 
 clone untouched, since it may have held a pin; an unknown state counts as `running`. Clones without
 an entry follow the same rules from git, gh and mtimes.
 
-**Disk.** Above 85 %: the build outputs of every idle clone go. Above 92 %: one notification via
+**Disk.** Above 85 %: the build outputs of every clone without activity for 2 hours go
+(`PRESSURE_IDLE`: the sweep runs hourly, and an agent at work writes into its clone far more
+often; also above 92 %, where active clones' venvs would free little). Above 92 %: one notification via
 `$AGENT_SWEEP_NOTIFY` (if set), at most once a day (also after a failed attempt), without
 repository names.
 
