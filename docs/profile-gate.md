@@ -139,11 +139,12 @@ file, always ask, because they name their target by node ID; merging ones (`merg
 `enqueuePullRequest`, ...) and other mutations outside the allow-list are denied (see [Hard
 denies](#hard-denies)). A JSON body is decoded, and `\uXXXX` escapes are decoded in bodies that
 aren't strict JSON too, so escapes don't hide a name. `updatePullRequest` asks when it sets
-`baseRefName`, a change of the PR's base. So does a `query` the gate can't read: `query="$(cat f)"`,
-`query="$Q"`, `-F query=@-`, a file that doesn't exist, isn't a regular file (`/dev/stdin`, a FIFO)
-or is larger than 1 MB, a field whose name isn't expanded such as `-f "$F"` (for `glab api graphql`
-too), and a GraphQL URL with a query string (`graphql?query=...`), which may carry the query itself;
-GraphQL variables such as `$id` are fine. A `PATCH pulls/<n>` with a field whose name isn't
+`baseRefName`, a change of the PR's base. So does a `query` the gate can't read: `query="$(cat f)"`
+(also in backquotes, quoted or not, or as `${ cat f; }`), `query="$Q"`, `-F query=@-`, a file that
+doesn't exist, isn't a regular file (`/dev/stdin`, a FIFO) or is larger than 1 MB, a field whose
+name isn't expanded such as `-f "$F"` (for `glab api graphql` too), and a GraphQL URL with a query
+string (`graphql?query=...`), which may carry the query itself; GraphQL variables such as `$id` are
+fine. A `PATCH pulls/<n>` with a field whose name isn't
 expanded, or with an `--input` body that sets `base` or isn't a JSON object in a regular file the
 gate can read (`-`, `/dev/stdin`), counts as a change of the PR's base (see [Guarded
 paths](#guarded-paths)). Gated calls to `repositories/<id>/...` routes ask. Options before the
@@ -175,6 +176,8 @@ hook found it empty; a FIFO blocked the hook), a PR base change through `--input
 `updatePullRequest(baseRefName:)`, the mutations `enqueuePullRequest`, `updatePullRequestBranch`,
 `revertPullRequest` and `createLinkedBranch`, `POST merge-upstream`, `POST releases` and
 `PATCH releases/<id>`, and `glab api` writes to a file named `graphql`.
+
+Changed in 0.17.1: before, a query in quoted backquotes (``query="`cat f`"``) passed unread.
 
 Changed in 0.8.1: before, a `gh api` or `glab api` call with any unexpanded word asked, reads
 included; reads pass now, and writes ask only where the endpoint may be a gated route. A value
@@ -483,6 +486,14 @@ URLs are local paths or `file://` URLs (also with a host, `file://localhost/srv/
 to gate (changed in 0.8.1: before, a `file://` URL with a host was read as a repository on that
 host).
 
+Under `env -C <dir>`, `sudo -D <dir>` and `--chdir`, the wrapped command is judged in that directory
+and in the shell's own, and the stricter verdict counts. A directory the gate can't tell (an unknown
+variable, a glob, `sudo -i`, `sudo -R`, a substitution such as `env -C $(...)`) is treated like an
+unknown `git -C`; so is an unquoted substitution in `git -C` itself and in `--git-dir` and
+`--work-tree`. `env -S '<string>'` is read as the words of its string. Changed in 0.17.1: before,
+only the shell's directory counted, and the string of `env -S` and a push after `git -C $(...)`
+weren't read.
+
 `gh pr merge` with an argument cut by an unquoted substitution before any `--repo`
 (`gh pr merge $(gh pr list ...) --repo o/r`, `` gh pr merge `cat n` --repo o/r ``) asks: the words
 after the substitution, `--repo` included, are hidden from the gate. With `--repo` before it
@@ -593,7 +604,7 @@ values of text options such as `--title` or `--description` don't count. Because
 tell quoted from unquoted words, an unquoted variable in a text
 option that splits into more words (`-t $T` with `T='x --push'`) isn't seen. A project
 ID (`projects/123/...`), a custom placeholder (`--placeholder`) or a `--head` given as a project ID
-can't be resolved, so the call asks. `glab mr create` without `--head` counts the push against
+can't be resolved, so the call asks. `glab mr create` (or `new`) without `--head` counts the push against
 `--repo` and all remotes, so in a fork clone whose `upstream` remote is a `contributor` repository
 it is denied; push with `git push` to your fork and pass `--push=false`. `glab stack sync`
 counts as a push, but the gate can't tell whether it overwrites history. Not seen:
@@ -696,7 +707,7 @@ HEAD` pushes `main`). Commands that may change them:
   `-C`, `-f`, `-d`, `-D`, `-t`, `-u`, `--set-upstream-to`, ...), not its listing forms or the value
   of `--contains`, `--merged` and the like; `git remote` except `-v`, `show` and `get-url`; a git
   subcommand that isn't built in (an alias) or isn't expanded;
-- `gh pr checkout` and `glab mr checkout`;
+- `gh pr checkout` and `glab mr checkout`, also as `gh pr co`, `gh co` and `glab co` (since 0.17.1);
 - commands that run code the gate doesn't read: shells (`bash x.sh`, `sh -c ...`), `eval`,
   `source`, `.`, interpreters (`python3`, `perl`, `ruby`, `node`), `make`, a script named by its
   path (`./release.sh`) and a command word that isn't expanded (`$RUN`);
@@ -938,7 +949,9 @@ ends in `|`, `&&`, `||` or a backslash), the body is checked as commands; and co
 in a body with an unquoted delimiter (`<<EOF`) are checked, because they run. A `<<` in a comment
 or in arithmetic (`$((1<<2))`) is no here-document. A delimiter that isn't a plain word, one that
 goes on past the quotes (`<<E"OF"`), or a missing delimiter line leaves the command as it is.
-Backquotes and `$(...)` inside single quotes (also `$'...'`) are text, not substitutions.
+Backquotes and `$(...)` inside single quotes (also `$'...'`) are text, not substitutions. Bash 5.3's
+`${ cmd; }` and `${| cmd; }` are read as substitutions too (since 0.17.1); they run in the line's own
+shell, so after a `cd` in one the directory is unknown, and so are the variables it sets.
 
 Changed in 0.8.1: before, a body counted as shell code when a shell, `source`, `.` or `eval` stood
 anywhere in its line (`. env.sh; python3 - <<'EOF'`); now only the command with the `<<` and those

@@ -716,6 +716,7 @@ def test_other_environment_changes_pass(
 ) -> None:
     """Other variables, prefixes of the push itself and changes after it pass."""
     repo = make_repo(origin=ORIGIN)
+    (repo / "dir_u").mkdir()
     commit(repo)
     assert run(command, repo, config) is None, command
 
