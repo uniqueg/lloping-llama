@@ -351,7 +351,8 @@ DENIED_REPO_ROUTES: tuple[tuple[re.Pattern[str], frozenset[str], str], ...] = (
         "security settings",
     ),
     (_route(r""), PATCH_DELETE, "repository settings"),
-    (_route(r"releases/[^/]+"), frozenset({"DELETE"}), "a release"),
+    # generate-notes is no release: it only renders text
+    (_route(r"releases/(?!generate-notes$)[^/]+"), frozenset({"DELETE"}), "a release"),
 )
 # Whole endpoints outside a repository's routes
 ORG_ADMIN = (

@@ -127,6 +127,8 @@ CHAINS = frozenset({"&&", "||", "|", "|&"})
 PIPES = frozenset({"|", "|&", "&"})
 # $(...), <(...), >(...) without nested parentheses, and `...`
 SUBSTITUTION = re.compile(r"[$<>]\(([^()]*)\)|`([^`]*)`")
+# Where one starts, nested parentheses or not
+SUBSTITUTION_START = re.compile(r"[$<>]\(|`")
 # Shell keywords (and fish's and/or/not) that may precede a command
 KEYWORDS = frozenset(
     {"{", "}", "!", "if", "then", "do", "else", "elif", "while", "until"}
@@ -302,6 +304,8 @@ GITHUB_SSH_HOSTS = frozenset({"github.com", "ssh.github.com"})
 # A host name that may be passed to ssh -G
 SSH_HOST = re.compile(r"[A-Za-z0-9_.][A-Za-z0-9_.-]*")
 VARIABLE = re.compile(r"\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))")
+# "$(cat <file>)" with one literal path
+CAT_FILE = re.compile(r"\$\(\s*cat\s+([\w./~+@:,=-]+)\s*\)")
 
 GH_PR_MERGE_VALUE_OPTIONS = frozenset(
     {
@@ -625,6 +629,9 @@ class Shell:
             or a ``{branch}`` API write asks only where, in addition, a
             command may switch the branch (``branch_doubt``; docs: "Pushes
             after other commands").
+        lone: Whether the line holds one command and at most one
+            substitution or arithmetic expansion, so that no other command may change a file that
+            the substitution reads (see ``query_file``).
         ran: Whether a command of the line was checked already, so that
             the commands after it count as compound.
         opaque: Whether the commands checked now stand in a function body,
@@ -671,6 +678,7 @@ class Shell:
     exported: set[str] = field(default_factory=set)
     unrolled: int = 0
     compound: bool = False
+    lone: bool = True
     ran: bool = False
     opaque: bool = False
     volatile: set[str] = field(default_factory=set)
@@ -2014,6 +2022,7 @@ def push_action(args: Sequence[str], git_opts: Sequence[str], ctx: Context) -> l
     force = False
     every_branch = False
     tags = False
+    delete = False
     i = 0
     while i < len(args):
         arg = args[i]
@@ -2035,10 +2044,13 @@ def push_action(args: Sequence[str], git_opts: Sequence[str], ctx: Context) -> l
                 len(name) > 2 and any(o.startswith(name) for o in PUSH_ALL_OPTIONS)
             )
             tags = tags or name == "--tags"
+            delete = delete or (len(name) > 2 and "--delete".startswith(name))
         elif arg.startswith("-"):
             # A cluster of short flags, e.g. -fu; -o takes the rest of the
             # cluster as its value (-ofoo, -oci.force), so only flags before it count
-            force = force or "f" in arg[1:].partition("o")[0]
+            flags = arg[1:].partition("o")[0]
+            force = force or "f" in flags
+            delete = delete or "d" in flags
         else:
             positionals.append(arg)
         i += 1
@@ -2058,10 +2070,10 @@ def push_action(args: Sequence[str], git_opts: Sequence[str], ctx: Context) -> l
     if every_branch:
         branches = local_branches(git_opts, ctx)
         if branches is not None:
-            more = refspec_targets(positionals[1:], remote, git_opts, ctx)
+            more = refspec_targets(positionals[1:], remote, git_opts, ctx, delete)
             branches = None if more is None else branches + more
     elif positionals[1:] or tags:
-        branches = refspec_targets(positionals[1:], remote, git_opts, ctx)
+        branches = refspec_targets(positionals[1:], remote, git_opts, ctx, delete)
     else:
         branches = default_targets(remote, git_opts, ctx)
     return [
@@ -2192,7 +2204,11 @@ class ApiBranchWrite(BranchUpdate):
 
 
 def refspec_targets(
-    refspecs: Sequence[str], remote: str | None, git_opts: Sequence[str], ctx: Context
+    refspecs: Sequence[str],
+    remote: str | None,
+    git_opts: Sequence[str],
+    ctx: Context,
+    delete: bool = False,
 ) -> list[str] | None:
     """Find the remote branches that refspecs update.
 
@@ -2209,12 +2225,14 @@ def refspec_targets(
             the stored refspecs of a remote, which git doesn't rename.
         git_opts: Global git options of the command.
         ctx: The command's context.
+        delete: Whether the push deletes the refs it names (``--delete``).
 
     Returns:
         The branch names (tags and other refs left out), or None if a
         refspec's destination can't be told: a pattern (``*``), ``:`` alone
         (matching branches) where the local branches can't be listed,
-        ``HEAD`` on a detached HEAD, a destination ``HEAD``.
+        ``HEAD`` where git can't tell the branch, a destination ``HEAD``.
+        ``HEAD`` on a detached HEAD updates none: git refuses to push it.
     """
     found: list[str] = []
     renames: tuple[list[str], bool] | None = None
@@ -2235,6 +2253,9 @@ def refspec_targets(
             if dst in ("HEAD", "@"):
                 current = current_branch(git_opts, ctx)
                 if current is None:
+                    if not delete and detached_head(git_opts, ctx):
+                        # git refuses to push HEAD where no branch names the target
+                        continue
                     return None
                 dst = current
             else:
@@ -2426,6 +2447,20 @@ def current_branch(git_opts: Sequence[str], ctx: Context) -> str | None:
         The branch name, or None on a detached HEAD or outside a repository.
     """
     return run_git([*git_opts, "symbolic-ref", "--short", "-q", "HEAD"], ctx) or None
+
+
+def detached_head(git_opts: Sequence[str], ctx: Context) -> bool:
+    """Tell whether the HEAD is surely detached.
+
+    Args:
+        git_opts: Global git options of the command.
+        ctx: The command's context.
+
+    Returns:
+        Whether git says so; False where it fails (no repository, a timeout),
+        so that an unreadable branch isn't taken for none.
+    """
+    return run_git([*git_opts, "rev-parse", "--symbolic-full-name", "HEAD"], ctx) == "HEAD"
 
 
 def local_branches(git_opts: Sequence[str], ctx: Context) -> list[str] | None:
@@ -3747,6 +3782,30 @@ def with_json_decoded(text: str) -> str:
     return text + decoded
 
 
+def query_file(text: str, ctx: Context) -> str | None:
+    """Read ``"$(cat <file>)"`` as ``@<file>``, where the gate sees what gh sends.
+
+    Args:
+        text: The value of a ``query`` field.
+        ctx: The command's context.
+
+    Returns:
+        ``@`` and the path; None if the value has another form, another
+        command of the line may change the file before gh sends it, the file
+        isn't one that gh api may send (``body_file_denials``) or its text
+        names a file itself (``-F query=@...``).
+    """
+    m = CAT_FILE.fullmatch(text)
+    if m is None or not ctx.shell.lone:
+        return None
+    if body_file_denials({"-F": [f"query=@{m[1]}"]}, ctx):
+        return None
+    with contextlib.suppress(GateError):
+        if not read_body(m[1], ctx).startswith("@"):
+            return f"@{m[1]}"
+    return None
+
+
 def graphql_queries(fields: Sequence[str], ctx: Context) -> list[str]:
     """Read the GraphQL queries of a gh or glab API call.
 
@@ -3761,9 +3820,10 @@ def graphql_queries(fields: Sequence[str], ctx: Context) -> list[str]:
     Raises:
         GateError: If a field's name isn't expanded (it may be ``query``), a
             query comes from stdin, its file can't be read or is larger than
-            ``MAX_QUERY_BYTES``, or it holds a command substitution or is a
-            variable the gate can't expand (GraphQL variables such as ``$id``
-            are fine).
+            ``MAX_QUERY_BYTES``, or it holds a command substitution (other
+            than the ``$(cat <file>)`` of ``query_file``) or is a variable
+            the gate can't expand (GraphQL variables such as ``$id`` are
+            fine).
     """
     texts: list[str] = []
     for value in fields:
@@ -3774,6 +3834,7 @@ def graphql_queries(fields: Sequence[str], ctx: Context) -> list[str]:
             continue
         if text == "@-":
             raise GateError("cannot read a GraphQL query from stdin")
+        text = query_file(text, ctx) or text
         # A value cut at a substitution (query=`...`, query=$(...)) ends in $
         if (
             not text.strip()
@@ -5157,6 +5218,8 @@ def whole_line(
     docs = any(
         body_is_code(d.line) or (d.expands and SUBSTITUTION.search(d.body)) for d in heredocs
     )
+    if len(simple) > 1 or docs or len(SUBSTITUTION_START.findall(masked)) > 1:
+        shell.lone = False
     if (len(simple) > 1 and (together or loops or docs)) or SUBSTITUTION.search(masked):
         shell.compound = True
     if len(simple) > 1 and (together or loops or docs):

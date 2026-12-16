@@ -139,8 +139,10 @@ file, always ask, because they name their target by node ID; merging ones (`merg
 `enqueuePullRequest`, ...) and other mutations outside the allow-list are denied (see [Hard
 denies](#hard-denies)). A JSON body is decoded, and `\uXXXX` escapes are decoded in bodies that
 aren't strict JSON too, so escapes don't hide a name. `updatePullRequest` asks when it sets
-`baseRefName`, a change of the PR's base. So does a `query` the gate can't read: `query="$(cat f)"`,
-`query="$Q"`, `-F query=@-`, a file that doesn't exist, isn't a regular file (`/dev/stdin`, a FIFO)
+`baseRefName`, a change of the PR's base. `query="$(cat <file>)"` with one literal path is read like
+`query=@<file>` if the call is the line's only command, holds no other substitution and the file is
+one `gh api` may send (see [Hard denies](#hard-denies)). A `query` the gate can't read asks: any other
+`"$(...)"`, `query="$Q"`, `-F query=@-`, a file that doesn't exist, isn't a regular file (`/dev/stdin`, a FIFO)
 or is larger than 1 MB, a field whose name isn't expanded such as `-f "$F"` (for `glab api graphql`
 too), and a GraphQL URL with a query string (`graphql?query=...`), which may carry the query itself;
 GraphQL variables such as `$id` are fine. A `PATCH pulls/<n>` with a field whose name isn't
@@ -175,6 +177,10 @@ hook found it empty; a FIFO blocked the hook), a PR base change through `--input
 `updatePullRequest(baseRefName:)`, the mutations `enqueuePullRequest`, `updatePullRequestBranch`,
 `revertPullRequest` and `createLinkedBranch`, `POST merge-upstream`, `POST releases` and
 `PATCH releases/<id>`, and `glab api` writes to a file named `graphql`.
+
+Changed in 0.17.1 (asks that protected nothing, see [Threat model](#threat-model)): before,
+`query="$(cat <file>)"` always asked, and so did `POST releases/generate-notes`, which only renders
+text, with a substitution in a field (it counted as a possible delete of a release).
 
 Changed in 0.8.1: before, a `gh api` or `glab api` call with any unexpanded word asked, reads
 included; reads pass now, and writes ask only where the endpoint may be a gated route. A value
@@ -647,8 +653,10 @@ git push --repo origin           push.default=matching all local branches, for n
 
 `git -C <dir>`, `--git-dir`, `cd <dir>` earlier in the command and the other context options apply
 as for the repository. Where the gate can't tell the branches, it asks: a detached HEAD with a bare
-push or `HEAD`, a refspec pattern (`refs/heads/*:refs/heads/*`), `HEAD` as destination, or a branch
-list git can't give.
+push, a refspec pattern (`refs/heads/*:refs/heads/*`), `HEAD` as destination, or a branch list git
+can't give. `git push origin HEAD` (or `@`) on a detached HEAD updates no branch, because git refuses
+it ("not a full refname"), so it passes; with `--delete`, or after a command that may switch the
+branch, it asks (changed in 0.17.1: before, it always asked).
 
 A push can also ask because a command before it may change what it pushes (see [Pushes after
 other commands](#pushes-after-other-commands)).

@@ -296,12 +296,12 @@ def test_bare_push_to_a_protected_upstream_is_denied(
 
 
 def test_detached_head_asks(make_repo: Callable[..., Path], config: Path) -> None:
-    """Without a current branch, the gate can't tell the target."""
+    """Without a current branch, the gate can't tell the target; git refuses HEAD itself."""
     repo = make_repo(origin=ORIGIN)
     commit(repo)
     git(repo, "checkout", "-q", "--detach")
     assert verdict(run("git push", repo, config)) == "ask"
-    assert verdict(run("git push origin HEAD", repo, config)) == "ask"
+    assert run("git push origin HEAD", repo, config) is None
     assert run("git push origin HEAD:refs/heads/fix-1", repo, config) is None
 
 
