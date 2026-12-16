@@ -70,8 +70,9 @@ BRANCH_VALUE_OPTIONS = frozenset(
 READING_REMOTE = frozenset({"-v", "--verbose", "show", "get-url"})
 # Commands that run code the gate doesn't read, which may do anything
 OPAQUE_RUNNERS = SHELLS | BODY_RUNNERS | {"perl", "ruby", "node", "make"}
-# gh and glab commands that check out a branch
-CHECKOUT_COMMANDS = frozenset({("pr", "checkout"), ("mr", "checkout")})
+# gh and glab commands that check out a branch; pr co is gh's alias, and co
+# one that both tools set up by default
+CHECKOUT_COMMANDS = frozenset({("pr", "checkout"), ("pr", "co"), ("mr", "checkout")})
 # A path into a repository's .git directory
 GIT_DIR_PATH = re.compile(r"(?:^|/)\.git(?:/|$)")
 
@@ -106,7 +107,7 @@ def may_switch(words: Sequence[str]) -> bool:
     with a branch name or an option that moves, copies, forces, deletes or
     tracks one; ``git remote`` except its reading forms; a git subcommand
     that isn't built in (an alias) or isn't expanded; ``gh pr checkout``
-    and ``glab mr checkout``; commands that run code the gate doesn't read
+    and ``glab mr checkout``, also as ``co``; commands that run code the gate doesn't read
     (shells, ``eval``, ``source``, interpreters, ``make``, a script named
     by its path, a command word that isn't expanded); and a command other
     than git with a word that names a path into ``.git`` (``cp x
@@ -132,7 +133,7 @@ def may_switch(words: Sequence[str]) -> bool:
     if "$" in word or "`" in word or name in OPAQUE_RUNNERS or name.startswith("python"):
         return True
     if name in ("gh", "glab"):
-        return tuple(words[1:3]) in CHECKOUT_COMMANDS
+        return tuple(words[1:3]) in CHECKOUT_COMMANDS or words[1:2] == ["co"]
     if name != "git":
         return "/" in word
     i = 1
