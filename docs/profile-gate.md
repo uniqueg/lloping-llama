@@ -488,8 +488,11 @@ host).
 
 Under `env -C <dir>`, `sudo -D <dir>` and `--chdir`, the wrapped command is judged in that directory
 and in the shell's own, and the stricter verdict counts. A directory the gate can't tell (an unknown
-variable, a glob, `sudo -i`, `sudo -R`) is treated like an unknown `git -C` (changed in 0.17.1:
-before, only the shell's directory counted).
+variable, a glob, `sudo -i`, `sudo -R`, a substitution such as `env -C $(...)`) is treated like an
+unknown `git -C`; so is an unquoted substitution in `git -C` itself and in `--git-dir` and
+`--work-tree`. `env -S '<string>'` is read as the words of its string. Changed in 0.17.1: before,
+only the shell's directory counted, and the string of `env -S` and a push after `git -C $(...)`
+weren't read.
 
 `gh pr merge` with an argument cut by an unquoted substitution before any `--repo`
 (`gh pr merge $(gh pr list ...) --repo o/r`, `` gh pr merge `cat n` --repo o/r ``) asks: the words

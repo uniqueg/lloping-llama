@@ -129,7 +129,7 @@ PIPES = frozenset({"|", "|&", "&"})
 # ${ ...; } and ${| ...; } with at most one level of braces in it
 SUBSTITUTION = re.compile(r"[$<>]\(([^()]*)\)|`([^`]*)`|\$\{[\s|]((?:[^{}]|\{[^{}]*\})*)\}")
 # Where a quoted substitution stood in a word (see ``split_backquotes``)
-CUT = "$ ; "
+CUT = "$ ( "
 # Shell keywords (and fish's and/or/not) that may precede a command
 KEYWORDS = frozenset(
     {"{", "}", "!", "if", "then", "do", "else", "elif", "while", "until"}
@@ -140,13 +140,13 @@ WRAPPERS: dict[str, frozenset[str]] = {
     "builtin": frozenset(),
     "command": frozenset(),
     "doas": frozenset({"-u", "-C"}),
-    "env": frozenset({"-u", "--unset", "-C", "--chdir", "-S", "--split-string"}),
+    "env": frozenset({"-u", "--unset", "-C", "--chdir", "-S", "--split-string", "-a", "--argv0"}),
     "exec": frozenset({"-a"}),
     "nice": frozenset({"-n", "--adjustment"}),
     "nohup": frozenset(),
     "stdbuf": frozenset({"-i", "-o", "-e"}),
     "sudo": frozenset(
-        {"-u", "-g", "-C", "-D", "-h", "-p", "-r", "-t", "-U", "-R", "--chdir", "--chroot"}
+        {"-u", "-g", "-C", "-D", "-h", "-p", "-r", "-t", "-T", "-U", "-R", "--chdir", "--chroot"}
     ),
     "time": frozenset({"-f", "-o"}),
     "timeout": frozenset({"-s", "--signal", "-k", "--kill-after"}),
@@ -156,10 +156,18 @@ WRAPPERS: dict[str, frozenset[str]] = {
     "nocorrect": frozenset(),
     "-": frozenset(),
 }
+# Their short options with an optional value, which is the rest of the word
+OPTIONAL_VALUES = {"xargs": {"-e", "-i", "-l"}}
+# Their options whose value is split into words: options and the command
+SPLIT_OPTIONS = {"env": {"-S", "--split-string"}}
 # Their options that set the command's directory, and those that start it in
 # one the gate can't tell (a login shell, a chroot)
 CHDIR_OPTIONS = {"env": {"-C", "--chdir"}, "sudo": {"-D", "--chdir"}}
 LOST_DIR_OPTIONS = {"sudo": {"-i", "--login", "-R", "--chroot"}}
+# The last words of a command cut by a substitution in its directory (see
+# ``join_directories``), and the commands with such options
+DIR_VALUE = re.compile(r"(?:^| )(?:-\w*[CD] ?|--(?:chdir|git-dir|work-tree)[ =])\S*\$$")
+DIR_COMMANDS = frozenset({"git", "gh", "glab", *CHDIR_OPTIONS})
 # What xargs fills in: a word the gate treats as an unexpanded substitution
 XARGS_INPUT = "`xargs input`"
 # Wrappers whose first positional argument is not the command
@@ -1051,12 +1059,12 @@ def split_backquotes(text: str) -> str:
     """Make backquotes and ``${ ...; }`` separators, for ``shlex``, as ``tokenize`` reads them.
 
     Each backquote becomes `` ; ``, so that the backquoted command is a
-    command of its own; an opening one outside single quotes becomes
-    ``$ ; ``, as shlex reads an unquoted ``$(``: the word it stands in
+    command of its own; outside single quotes, a pair becomes ``$ ( cmd ) ``,
+    as shlex reads an unquoted ``$(``: the word it stands in
     (``pulls/`cat n`/merge``) or the word it is (``git push origin `echo
     main```) ends in ``$``, so the gate knows that it isn't expanded (see
     ``cut_at_substitution``). ``${ cmd; }`` and ``${| cmd; }`` become
-    ``$ ; ( cmd; )`` in the same way.
+    ``$ ( cmd; )`` in the same way.
 
     Args:
         text: The command line, with ``$'...'`` decoded.
@@ -1079,12 +1087,12 @@ def split_backquotes(text: str) -> str:
             i += 2
             continue
         elif c == "`":
-            out.append(CUT if opening else " ; ")
+            out.append(CUT if opening else " ) ")
             opening = not opening
             i += 1
             continue
         elif c == "$" and re.match(r"\{[\s|]", text[i + 1 : i + 3]):
-            out.append(f"{CUT}( ")
+            out.append(CUT)
             braces.append(True)
             i += 3
             continue
@@ -1099,6 +1107,55 @@ def split_backquotes(text: str) -> str:
         out.append(c)
         i += 1
     return "".join(out)
+
+
+def join_directories(tokens: Sequence[str]) -> list[str]:
+    """Join a command cut by an unquoted substitution in its directory option.
+
+    In ``env -C $(x) git push`` and ``git -C $(x)/y push``, the words after
+    the substitution belong to the command before it. The option's value
+    keeps a ``$``, so it is an unknown directory, and the substitution's
+    commands move to the end of the line, in a subshell of their own.
+
+    Args:
+        tokens: Output of ``tokenize``.
+
+    Returns:
+        The tokens, with such commands in one piece.
+    """
+    out: list[str] = []
+    moved: list[str] = []
+    rest = split_operators(tokens)
+    start = 0  # of the current simple command in out
+    while rest:
+        out.append(rest.pop(0))
+        if out[-1] in SEPARATORS:
+            start = len(out)
+        if rest[:1] != ["("] or not any(command_name(w) in DIR_COMMANDS for w in out[start:-1]):
+            continue
+        while DIR_VALUE.search(" ".join(out[start:][-2:])) and (size := group_size(rest)):
+            moved += ["\n", *rest[:size]]
+            del rest[:size]
+            if rest and rest[0].startswith("/") and Path(rest[0]).name not in DIR_COMMANDS:
+                # $(x)/y: the rest of the directory
+                out[-1] += rest.pop(0)
+    return out + moved
+
+
+def group_size(tokens: Sequence[str]) -> int:
+    """Count the tokens of the substitution that comes next.
+
+    Args:
+        tokens: Tokens after a word that ends in ``$``.
+
+    Returns:
+        The number of tokens from its ``(`` to the matching ``)``; 0 if none
+        comes next or it isn't closed.
+    """
+    if tokens[:1] != ["("]:
+        return 0
+    depths = itertools.accumulate((t == "(") - (t == ")") for t in tokens)
+    return next((size for size, depth in enumerate(depths, 1) if depth == 0), 0)
 
 
 def may_gate(command: str) -> bool:
@@ -1829,7 +1886,7 @@ def strip_wrappers(words: list[str], ctx: Context) -> list[str]:
             if arg.startswith("-") and arg != "-":
                 if name == "xargs":
                     replace = xargs_replace(arg, words[i + 1 : i + 2]) or replace
-                i += wrapper_option(name, words[i:], ctx)
+                words = words[:i] + wrapper_option(name, words[i:], ctx)
             elif positionals:
                 positionals -= 1
                 i += 1
@@ -1844,7 +1901,7 @@ def strip_wrappers(words: list[str], ctx: Context) -> list[str]:
     return words[i:]
 
 
-def wrapper_option(name: str, args: Sequence[str], ctx: Context) -> int:
+def wrapper_option(name: str, args: Sequence[str], ctx: Context) -> list[str]:
     """Read an option of a wrapper, and follow the directory it sets.
 
     ``env -C <dir>``, ``sudo -D <dir>`` and ``--chdir`` start the command in
@@ -1856,7 +1913,8 @@ def wrapper_option(name: str, args: Sequence[str], ctx: Context) -> int:
         ctx: The command's context; its directory is updated.
 
     Returns:
-        How many words the option takes, its value included.
+        The words after the option and its value. The value of ``env -S``
+        is split into words that come first: more options or the command.
     """
     word = args[0]
     if word.startswith("--"):
@@ -1867,18 +1925,24 @@ def wrapper_option(name: str, args: Sequence[str], ctx: Context) -> int:
         for k, char in enumerate(word[1:], 2):
             options.append(f"-{char}")
             attached = value = word[k:]
-            if options[-1] in WRAPPERS[name]:
+            if options[-1] in WRAPPERS[name] | OPTIONAL_VALUES.get(name, set()):
                 break
-    separate = options[-1] in WRAPPERS[name] and not attached
-    if separate:
-        value = "".join(args[1:2])
+    option, rest = options[-1], list(args[1:])
+    if option in WRAPPERS[name] and not attached:
+        value, rest = "".join(rest[:1]), rest[1:]
     if LOST_DIR_OPTIONS.get(name, set()).intersection(options):
         ctx.cwd = None
-    elif options[-1] in CHDIR_OPTIONS.get(name, ()):
+    elif option in CHDIR_OPTIONS.get(name, ()):
         target = expand_tilde(expand(value, ctx.shell), ctx.cwd)
         unclear = may_expand(target, GLOB_CHARS) or "`" in target
         ctx.cwd = None if unclear else change_dir(ctx.cwd, ["--", target])
-    return 1 + separate
+    elif option in SPLIT_OPTIONS.get(name, ()):
+        value = expand(value, ctx.shell)
+        try:
+            rest[:0] = shlex.split(value)
+        except ValueError:
+            rest[:0] = value.split()
+    return rest
 
 
 def assignment(word: str) -> tuple[str, str] | None:
@@ -4755,7 +4819,7 @@ def scan_line(command: str, cwd: Path | None, depth: int = 0, shell: Shell | Non
     shell = Shell() if shell is None else shell
     text, masked, heredocs = split_heredocs(command)
     try:
-        tokens = tokenize(text)
+        tokens = join_directories(tokenize(text))
     except ValueError:
         if mentions(GATED_NAMES, text) and mentions(GATED_VERBS, text):
             raise GateError("cannot parse the command") from None
@@ -4924,7 +4988,8 @@ def in_both_places(
         The actions in both, so that the stricter verdict counts and an
         option such as ``env -C`` never lets a command pass. Where one
         can't be told, an action without a repository stands for it, which
-        asks without hiding a denial in the other.
+        asks without hiding a denial in the other. Both start from the same
+        shell state.
 
     Raises:
         GateError: If the command runs in the shell's directory and an
@@ -4933,12 +4998,35 @@ def in_both_places(
     if ctx.cwd == cwd:
         return check(ctx)
     actions: list[Action] = []
-    for place in (dataclasses.replace(ctx, cwd=cwd), ctx):
+    shells = [copy.deepcopy(ctx.shell) for _ in range(2)]
+    for place, shell in zip((cwd, ctx.cwd), shells, strict=True):
         try:
-            actions += check(place)
+            actions += check(dataclasses.replace(ctx, cwd=place, shell=shell))
         except GateError:
             actions.append(Action("push", (), "the wrapped command"))
+    for shell in shells:
+        merge_effects(ctx.shell, shell)
     return actions
+
+
+def merge_effects(shell: Shell, after: Shell) -> None:
+    """Add what a command did in a copy of the shell state to the state itself.
+
+    Args:
+        shell: The shell state, updated in place: a doubt of either stays.
+            Its variables stay as they are, since a wrapped command sets none.
+        after: The copy, after the command.
+    """
+    for f in dataclasses.fields(Shell):
+        old, new = getattr(shell, f.name), getattr(after, f.name)
+        if isinstance(old, set):
+            old |= new
+        elif not isinstance(old, dict):
+            # Flags and the count of unrolled commands
+            setattr(shell, f.name, max(old, new))
+    for name, urls in after.remotes.items():
+        known = shell.remotes.setdefault(name, [])
+        known += [url for url in urls if url not in known]
 
 
 def substitution_text(m: re.Match[str], text: str) -> str:
