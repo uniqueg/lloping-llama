@@ -36,6 +36,17 @@ Their format (concept DOI, what the Citation section says before the first DOI) 
 `K-CITATION`
 ([`conventions/citation.md`](https://github.com/uniqueg/lloping-llama/blob/main/conventions/citation.md)).
 
+## Plugin version
+
+A release of a Claude Code plugin (this kit, for example) bumps `version` in
+`.claude-plugin/plugin.json` before the tag, in the release-prep PR, and the tag is `v<version>`.
+Nothing in CI catches a missing bump, and without it nobody who installed the plugin from GitHub gets
+the release: `claude plugin update` compares versions only. Check it at the release commit:
+
+```sh
+git show <sha>:.claude-plugin/plugin.json | jq -r .version
+```
+
 ## Before you hand over tag commands
 
 Hand over tag commands only after the pre-tag checks:

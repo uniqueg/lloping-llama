@@ -18,7 +18,7 @@ Thanks for helping improve lloping-llama. Issues and pull requests are welcome.
 ## Versions
 
 The `version` in `.claude-plugin/plugin.json` (`MAJOR.MINOR.PATCH`, no pre-release suffix) is bumped
-at a release, in a PR of its own, not in every PR: patch for fixes, minor for new or changed
+at a release, in the release-prep PR, not in every PR: patch for fixes, minor for new or changed
 components, major for breaking changes (e.g. a removed or renamed skill, agent or hook) since the
 last release. Releases come at milestones.
 
