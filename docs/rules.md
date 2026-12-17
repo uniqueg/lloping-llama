@@ -154,8 +154,8 @@ Rights don't change between sessions. Pick the permission mode in your user sett
 
 [`templates/settings.example.json`](https://github.com/uniqueg/lloping-llama/blob/main/templates/settings.example.json)
 is a safe starting point for the `permissions` of your user settings (`~/.claude/settings.json`).
-You find it in your clone of the kit, in the installed plugin
-(`<config dir>/plugins/marketplaces/lloping-llama/templates/`), or on GitHub. It holds only
+You find it in your clone of the kit, on GitHub, or, if you installed the plugin from GitHub, in
+`<config dir>/plugins/marketplaces/lloping-llama/templates/`. It holds only
 generic rules. It denies:
 
 - `gh auth`, `gh secret`, `gh alias`, `gh gist`, `gh ssh-key`, `gh gpg-key`,

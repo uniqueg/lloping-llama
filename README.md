@@ -23,7 +23,9 @@ Or in two steps, which also works in older versions:
 /plugin install lloping-llama@lloping-llama
 ```
 
-Then restart Claude Code. Updates: `/plugin marketplace update lloping-llama`.
+Then restart Claude Code. Updates: `/plugin marketplace update lloping-llama`. To run the kit from
+your own clone instead, see
+[Install from a checkout](https://github.com/uniqueg/lloping-llama/blob/main/docs/getting-started.md#install-from-a-checkout).
 
 The plugin's hooks need `bash` and `jq`: without jq, the `.env` guard blocks every file tool
 call (and says so). The push checks need `xargs` too and want `semgrep` (and `ast-grep` in repositories with
@@ -32,7 +34,7 @@ an `sgconfig.yml`); without them they only warn.
 ### Status line
 
 Plugins can't set the status line, so add it to your `~/.claude/settings.json` yourself (needs
-`bash` and `jq`):
+`bash` and `jq`; installed from a checkout, use the path of your checkout):
 
 ```json
 "statusLine": {"type": "command", "command": "bash ~/.claude/plugins/marketplaces/lloping-llama/bin/claude-statusline", "refreshInterval": 5}

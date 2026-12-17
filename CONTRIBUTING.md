@@ -20,12 +20,12 @@ Thanks for helping improve lloping-llama. Issues and pull requests are welcome.
 The `version` in `.claude-plugin/plugin.json` (`MAJOR.MINOR.PATCH`, no pre-release suffix) is bumped
 at a release, in the release-prep PR, not in every PR: patch for fixes, minor for new or changed
 components, major for breaking changes (e.g. a removed or renamed skill, agent or hook) since the
-last release. Releases come at milestones.
+last release.
 
 - Installed from GitHub, a plugin is cached by its version: `claude plugin update` reports "already
-  at the latest version" until a release bumps it, so users get changes release by release.
+  at the latest version" until a release bumps it. A fresh install gets the current `main`.
 - Added as a marketplace from a local checkout, the plugin
-  [loads in place](https://code.claude.com/docs/en/plugins/loading.md#in-place-and-copied-plugins):
+  [loads in place](https://code.claude.com/docs/en/plugins/loading#in-place-and-copied-plugins):
   sessions run what is checked out, whatever the version says.
 - The version never goes down. CI job `version` (`tests/check-plugin-version.sh <base-ref>`) checks
   this against the PR's base. Run it locally with
