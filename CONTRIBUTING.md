@@ -13,29 +13,23 @@ Thanks for helping improve lloping-llama. Issues and pull requests are welcome.
   subject at most 50 characters, imperative mood, no trailing period.
 - **Docs in the same PR.** Every change of behaviour updates the docs under `docs/` and the
   README where they describe it.
-- **Bump the plugin version** in every PR that changes shipped content (see "Versions").
+- **Leave the plugin version alone**: it is bumped at a release (see "Versions").
 
 ## Versions
 
-Claude Code caches an installed plugin by the `version` in `.claude-plugin/plugin.json`. A change
-merged without a version bump never reaches users: `claude plugin update` and
-`/plugin marketplace update` report "already at the latest version" and keep the stale copy, hooks
-included. So:
+The `version` in `.claude-plugin/plugin.json` (`MAJOR.MINOR.PATCH`, no pre-release suffix) is bumped
+at a release, in a PR of its own, not in every PR: patch for fixes, minor for new or changed
+components, major for breaking changes (e.g. a removed or renamed skill, agent or hook) since the
+last release. Releases come at milestones.
 
-- **Every PR that changes shipped content bumps the version** in `.claude-plugin/plugin.json`
-  (`MAJOR.MINOR.PATCH`, no pre-release suffix): patch for fixes, minor for new or changed
-  components, major for breaking changes (e.g. a removed or renamed skill, agent or hook).
-- Shipped content is everything except docs, tests, CI, rules, the repo-policy engine
-  (`policy/`), the sweeper's `pyproject.toml` and repository metadata; the `not_shipped` list in
-  `tests/check-plugin-version.sh` names the exact paths. Rules are imported and the policy engine
-  is installed from your own clone, not from the plugin cache, and the plugin never reads the
-  sweeper's `pyproject.toml` (package metadata and dev tools); templates ship, because skills read
-  them from the installed plugin.
-- The version never goes down. When two open PRs both bump it, the second to merge bumps again
-  after merging `main`. If both merged with the same version anyway, the job fails on `main`:
-  open a follow-up PR that bumps the version at once.
-- CI job `version` (`tests/check-plugin-version.sh <base-ref>`) enforces this against the PR's
-  base. Run it locally with `bash tests/check-plugin-version.sh origin/main`.
+- Installed from GitHub, a plugin is cached by its version: `claude plugin update` reports "already
+  at the latest version" until a release bumps it, so users get changes release by release.
+- Added as a marketplace from a local checkout, the plugin
+  [loads in place](https://code.claude.com/docs/en/plugins/loading.md#in-place-and-copied-plugins):
+  sessions run what is checked out, whatever the version says.
+- The version never goes down. CI job `version` (`tests/check-plugin-version.sh <base-ref>`) checks
+  this against the PR's base. Run it locally with
+  `bash tests/check-plugin-version.sh origin/main`.
 
 The marketplace entry carries no version, so the plugin manifest is the only place to bump.
 

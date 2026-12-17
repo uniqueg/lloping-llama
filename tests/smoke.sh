@@ -296,8 +296,8 @@ check "notify reads quoted, CRLF and unterminated lines" \
 check "notify sends the token" grep -qx 'Authorization: Bearer tk_test' "$work/curl.args"
 check "notify keeps the token out of argv" lacks 'Bearer tk_test' "$(grep -v '^Authorization' "$work/curl.args")"
 
-# check-plugin-version.sh: content changes need a higher version; docs-only
-# changes and bumps without content pass; a lower or malformed version fails
+# check-plugin-version.sh: the version may stay (it is bumped at a release) or
+# go up; a lower or malformed version fails
 vcheck=$root/tests/check-plugin-version.sh
 vrepo=$work/version-repo
 vgit() {
@@ -322,47 +322,20 @@ vrc() {
 }
 git init -q -b main "$vrepo"
 mkdir -p "$vrepo/.claude-plugin"
-# Brackets and stars in the manifest must not act as glob patterns
-echo '{"name": "p", "version": "0.1.0", "keywords": ["a", "b*"]}' >"$vrepo/.claude-plugin/plugin.json"
+echo '{"name": "p", "version": "0.1.0"}' >"$vrepo/.claude-plugin/plugin.json"
 vcommit 0.1.0 skills/a/SKILL.md docs/a.md
 base=$(vgit rev-parse HEAD)
 check "version needs a base ref" test "$(vrc)" = 64
 check "version needs a fetched base" test "$(vrc no-such-ref)" = 1
-vcommit 0.1.0 docs/b.md README.md tests/x.sh rules/r.md .github/workflows/ci.yml
-check "version passes docs-only changes" test "$(vrc "$base")" = 0
-# The policy engine is installed from a clone, not run from the plugin; the
-# plugin never reads the sweeper's pyproject.toml
-vcommit 0.1.0 policy/pyproject.toml policy/repo_policy/cli.py sweeper/pyproject.toml
-check "version passes policy engine and sweeper dev-tool changes" test "$(vrc "$base")" = 0
-vcommit 0.1.0 sweeper/agent_sweeper/sweep.py
-check "version counts the sweeper's code as content" test "$(vrc "$base")" = 1
-vgit reset -q --hard HEAD^
-vcommit 0.1.0 templates/t.md
-check "version counts templates as content" test "$(vrc "$base")" = 1
-vgit reset -q --hard HEAD^
-vcommit 0.1.0 skills/a/SKILL.md
-check "version fails on content without a bump" test "$(vrc "$base")" = 1
-check "version names the changed files" grep -qx '  skills/a/SKILL.md' "$work/version.out"
-check "version doesn't list docs" fails grep -q 'docs/b.md' "$work/version.out"
+vcommit 0.1.0 skills/a/SKILL.md docs/b.md
+check "version passes content without a bump" test "$(vrc "$base")" = 0
+check "version says it is unchanged" grep -q 'unchanged: 0.1.0' "$work/version.out"
 vcommit 0.1.10
 check "version compares numerically (0.1.10 > 0.1.0)" test "$(vrc "$base")" = 0
 vcommit 0.0.9
 check "version fails when it goes down" test "$(vrc "$base")" = 1
 vcommit 0.2.0-rc.1
 check "version fails on a pre-release version" test "$(vrc "$base")" = 1
-vgit reset -q --hard "$base"
-vcommit 0.1.1
-check "version passes a bump without content" test "$(vrc "$base")" = 0
-check "version doesn't count the version line as content" \
-  grep -q 'no plugin content changed' "$work/version.out"
-vgit reset -q --hard "$base"
-jq '.description = "new"' "$vrepo/.claude-plugin/plugin.json" >"$work/plugin.json"
-mv "$work/plugin.json" "$vrepo/.claude-plugin/plugin.json"
-vcommit 0.1.0
-check "version counts other manifest fields as content" test "$(vrc "$base")" = 1
-vgit reset -q --hard "$base"
-vcommit 0.1.0 hooks/new.sh
-check "version counts new files as content" test "$(vrc "$base")" = 1
 vgit reset -q --hard "$base"
 vcommit 0.1.0-rc.1
 first=$(vgit rev-parse HEAD)
