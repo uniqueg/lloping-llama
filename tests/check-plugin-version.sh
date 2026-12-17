@@ -1,45 +1,18 @@
 #!/usr/bin/env bash
-# Fail when plugin content changed against a base commit without a version
-# bump in .claude-plugin/plugin.json (CI job `version`).
+# Fail when the version in .claude-plugin/plugin.json went down against a base
+# commit or is malformed (CI job `version`).
 #
-# Claude Code caches an installed plugin by its version: content merged
-# without a bump never reaches users, because `claude plugin update` and
-# `/plugin marketplace update` see "already at the latest version" and keep
-# the stale copy. So every change that ships (everything except the paths in
-# `not_shipped` below) needs a higher version, and the version must never go
-# down. Versions are MAJOR.MINOR.PATCH, without pre-release or build parts.
+# The version is bumped at a release, not in every PR (CONTRIBUTING.md,
+# "Versions"). Claude Code caches a plugin installed from GitHub by its
+# version and offers only a changed one, so a version that went down or is
+# used twice for different releases would leave stale copies. Versions are
+# MAJOR.MINOR.PATCH, without pre-release or build parts.
 #
 # Usage: bash tests/check-plugin-version.sh <base-ref>   (from anywhere
 # inside the repository; the base commit must be fetched)
 set -euo pipefail
 
 manifest=.claude-plugin/plugin.json
-# Paths that don't change what an installed plugin does: docs, tests, CI,
-# repository metadata, the rules users import from their own clone, the
-# repo-policy engine (installed from a clone with `pip install ./policy`,
-# never run from the plugin) and the sweeper's pyproject.toml (package
-# metadata and dev tools: bin/agent-sweep imports the stdlib-only package
-# directly and never reads it).
-# Templates ship: skills read them from the installed plugin.
-# CONTRIBUTING.md ("Versions") names these categories and points here:
-# update it when a category changes
-not_shipped=(
-  ':(exclude).github/'
-  ':(exclude)docs/'
-  ':(exclude)policy/'
-  ':(exclude)rules/'
-  ':(exclude)sweeper/pyproject.toml'
-  ':(exclude)tests/'
-  ':(exclude).gitignore'
-  ':(exclude).markdownlint-cli2.yaml'
-  ':(exclude).readthedocs.yaml'
-  ':(exclude)CITATION.cff'
-  ':(exclude)CONTRIBUTING.md'
-  ':(exclude)LICENSE'
-  ':(exclude)README.md'
-  ':(exclude)mkdocs.yml'
-  ':(exclude)pyproject.toml'
-)
 
 if [[ $# -ne 1 || -z $1 ]]; then
   echo "usage: $0 <base-ref>" >&2
@@ -69,13 +42,6 @@ if ! old_json=$(git show "$base:$manifest" 2>/dev/null); then
 fi
 old=$(version "$old_json")
 
-changed=$(git diff --name-only "$base...HEAD" -- . "${not_shipped[@]}")
-# The version line itself is not a content change of the manifest
-if [[ $changed == "$manifest" ]] &&
-  [[ $(jq -S 'del(.version)' <<<"$old_json") == "$(jq -S 'del(.version)' "$manifest")" ]]; then
-  changed=
-fi
-
 if [[ ! $old =~ $semver ]]; then
   echo "warning: the base has no MAJOR.MINOR.PATCH version ('${old}'): not compared;" \
     "version $new" >&2
@@ -94,19 +60,11 @@ newer() {
   return 1
 }
 
-if [[ $new != "$old" ]] && ! newer "$new" "$old"; then
+if [[ $new == "$old" ]]; then
+  echo "ok: version unchanged: $new"
+elif newer "$new" "$old"; then
+  echo "ok: version went from $old to $new"
+else
   echo "error: version went down from $old to $new in $manifest" >&2
   exit 1
 fi
-if [[ -z $changed ]]; then
-  echo "ok: no plugin content changed (version $new)"
-  exit 0
-fi
-if [[ $new == "$old" ]]; then
-  echo "error: plugin content changed, but $manifest still has version $old." >&2
-  echo "Bump it (patch for fixes, minor for features, major for breaking changes)," >&2
-  echo "or Claude Code keeps serving the cached $old to everyone. Changed files:" >&2
-  while IFS= read -r f; do printf '  %s\n' "$f"; done <<<"$changed" >&2
-  exit 1
-fi
-echo "ok: plugin content changed and the version went from $old to $new"

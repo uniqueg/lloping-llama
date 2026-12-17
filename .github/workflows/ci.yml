@@ -1,7 +1,7 @@
 # Lint Markdown, shell and PowerShell scripts; lint, type-check and test the
 # sweeper, the repo-policy engine and the Python hooks; validate the plugin
-# and marketplace manifests and check that shipped changes bump the plugin
-# version; build the docs strictly; run the machine-file collectors on Linux,
+# and marketplace manifests and check that the plugin version never goes
+# down; build the docs strictly; run the machine-file collectors on Linux,
 # macOS and Windows. The gate job `passed` ("CI passed") is the only required
 # check of this workflow.
 
@@ -89,10 +89,10 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-      # Claude Code caches plugins by version, so shipped changes need a
-      # bump. Base: the PR's base commit, or the commit before a push (the
-      # parent commit if that one is unknown, e.g. after a new branch)
-      - name: Check the version bump
+      # The version is bumped at a release and never goes down. Base: the
+      # PR's base commit, or the commit before a push (the parent commit if
+      # that one is unknown, e.g. after a new branch)
+      - name: Check the plugin version
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |

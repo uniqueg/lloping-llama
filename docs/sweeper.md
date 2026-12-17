@@ -84,9 +84,13 @@ no remote calls).
 
 ## Install
 
-The timer runs the commands from the plugin's directory, e.g. the marketplace clone at
-`~/.claude/plugins/marketplaces/lloping-llama` (kept current by `/plugin marketplace update`), or
-any clone of the repository. The steps below are for `bash` or `zsh`; they are safe to re-run.
+The timer runs the commands from a clone of the kit that you keep current (with
+`git -C ~/.local/share/lloping-llama pull --ff-only`). The block below creates it if it is missing.
+Don't use the marketplace clone below `~/.claude/plugins/marketplaces/`: it is gone once you
+[install the plugin from a checkout](getting-started.md#install-from-a-checkout), and the timer
+would then fail. If your installed unit names that clone, run step 1 again.
+
+The steps below are for `bash` or `zsh`; they are safe to re-run.
 Both paths must be absolute and must not contain spaces, `%`, `$`, `|`, `&` or backslashes (the
 unit templates are rendered with `sed`, and systemd expands `%` and `$` and splits on spaces).
 
@@ -96,8 +100,9 @@ a subshell that stops at the first failing step.
 ```sh
 (
 set -e
-PLUGIN_DIR=~/.claude/plugins/marketplaces/lloping-llama
+PLUGIN_DIR=~/.local/share/lloping-llama
 CLONE_ROOT=~/agent-clones
+test -e "$PLUGIN_DIR" || git clone https://github.com/uniqueg/lloping-llama.git "$PLUGIN_DIR"
 test -x "$PLUGIN_DIR/bin/agent-sweep"
 case "$PLUGIN_DIR$CLONE_ROOT" in *[[:space:]%\|\&\\\$]*) echo "unsupported character in a path" >&2; exit 1 ;; esac
 mkdir -p "$CLONE_ROOT" ~/.config/systemd/user ~/.cache

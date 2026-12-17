@@ -24,16 +24,33 @@ Restart Claude Code. Check that the agents are there with `/agents`; the skills 
 `/lloping-llama:<name>`.
 
 Update later with `/plugin marketplace update lloping-llama`, then restart. Claude Code caches the
-plugin by its version, and every release that changes the plugin bumps it (see
-[Contributing](contributing.md#versions)). If an update still says "already at the latest
-version" although the cached copy
-(`<config dir>/plugins/cache/lloping-llama/lloping-llama/<version>/`, default config dir
-`~/.claude`, or `CLAUDE_CONFIG_DIR`) lacks recent changes, reinstall it, keeping its data:
+plugin by its version, which is bumped only at a release (see
+[Contributing](contributing.md#versions)). Between releases, an update says "already at the latest
+version" although `main` has newer changes. To get those too, reinstall the plugin, keeping its
+data; the cached copy is in `<config dir>/plugins/cache/lloping-llama/lloping-llama/<version>/`
+(default config dir `~/.claude`, or `CLAUDE_CONFIG_DIR`):
 
 ```text
 claude plugin uninstall --keep-data lloping-llama@lloping-llama
 claude plugin install lloping-llama@lloping-llama
 ```
+
+## Install from a checkout
+
+Instead of installing from GitHub, you can run the kit from your own clone. Sessions then load what
+is checked out, whatever the version says:
+
+```sh
+git clone https://github.com/uniqueg/lloping-llama.git ~/.local/share/lloping-llama
+claude plugin marketplace add ~/.local/share/lloping-llama
+claude plugin install lloping-llama@lloping-llama
+```
+
+Update with `git -C ~/.local/share/lloping-llama pull --ff-only`, then restart Claude Code. Keep
+the folder: if it is missing, sessions start without the kit and its guard hooks.
+
+This install has no `<config dir>/plugins/marketplaces/lloping-llama/`: where these docs name
+that folder, use your checkout.
 
 ## Add the base permissions
 
@@ -52,7 +69,8 @@ existing object):
 "statusLine": {"type": "command", "command": "bash ~/.claude/plugins/marketplaces/lloping-llama/bin/claude-statusline", "refreshInterval": 5}
 ```
 
-The path is the marketplace's clone, which `/plugin marketplace update` keeps current. If your
+The path is the marketplace's clone, which `/plugin marketplace update` keeps current; installed
+from a checkout, use `~/.local/share/lloping-llama/bin/claude-statusline`. If your
 Claude Code configuration lives elsewhere (`CLAUDE_CONFIG_DIR`), adjust the path. The script also
 saves the status JSON to `/tmp/claude-<uid>/statusline/` (or `$CLAUDE_STATUS_DIR`), so that Claude
 can read its own usage and pace its agents.
