@@ -28,6 +28,14 @@ out=$(CLAUDE_STATUS_DIR="$work/status" bash "$root/bin/claude-statusline" <<<"$s
 check "statusline shows model, directory and usage" grep -q 'Opus · repo · 5h .*42%' <<<"$out"
 check "statusline saves the session status" test -s "$work/status/s1.json"
 check "statusline saves latest.json" cmp -s "$work/status/s1.json" "$work/status/latest.json"
+check "statusline writes no quota file without a weekly reading" \
+    test ! -e "$work/status/quota-work.json"
+weekly='{"session_id":"s1","rate_limits":{"seven_day":{"used_percentage":97.5,"resets_at":4102444800}}}'
+CLAUDE_CONFIG_DIR=/x/.work CLAUDE_STATUS_DIR="$work/status" bash "$root/bin/claude-statusline" \
+    <<<"$weekly" >/dev/null
+check "statusline writes the weekly reading per profile" \
+    jq -e '.used_percentage == 97.5 and (.updated_at | type) == "number"' \
+    "$work/status/quota-work.json"
 out=$(CLAUDE_STATUS_DIR="$work/status" bash "$root/bin/claude-statusline" <<<'not json')
 check "statusline survives invalid input" grep -qx '.* status unavailable' <<<"$out"
 ln -s "$work/status" "$work/status-link"
