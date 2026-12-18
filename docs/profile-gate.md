@@ -23,7 +23,8 @@ more path parts than it seems to) can get past any reader of shell text; ruleset
 protection are the defence there (see [Limits](#limits)). Every `ask` blocks the whole session
 until someone answers, so the gate denies where it is certain and asks only where a command that
 agents really write may do a gated action it can't rule out. Forms that only obfuscation produces
-get no new asks.
+get no new asks. The same holds for its checks of git options (see [Git options](#git-options)):
+they catch the options an agent may pass by mistake, as git reads them, not hidden ones.
 
 ## Turn it on
 
@@ -34,7 +35,8 @@ profiles file. Set the variable in your user settings (`~/.claude/settings.json`
 {
   "env": {
     "LLOPING_LLAMA_PROFILES": "~/overlay/profiles.yaml",
-    "PROFILE_GATE_FILE_ROOTS": "~/agent-clones"
+    "PROFILE_GATE_FILE_ROOTS": "~/agent-clones",
+    "PROFILE_GATE_WRITE_ROOTS": "~/agent-clones"
   }
 }
 ```
@@ -317,7 +319,7 @@ deny     clone -u/--upload-pack, -c/--config, --template, --separate-git-dir;
          fetch, pull and ls-remote --upload-pack (ls-remote also -u);
          push and send-pack --receive-pack/--exec; archive --exec;
          init --template, --separate-git-dir
-deny     git config writes to --global or --system (also removals), any use of --file/-f,
+deny     git config with --global, --system, --file or -f (reads too),
          --edit, and local writes of keys that run programs or read other files:
          alias.*, core.hooksPath, core.fsmonitor, core.sshCommand, core.editor,
          core.pager, pager.*, core.askPass, core.gitProxy, core.worktree,
@@ -325,6 +327,7 @@ deny     git config writes to --global or --system (also removals), any use of -
          merge.*.driver, filter.*, include.path, includeIf.*, remote.*.uploadpack,
          remote.*.receivepack, protocol.*allow, submodule.*.update, trailer commands,
          mergetool.*, difftool.*, sendemail.*, sequence.editor, browsers and man viewers
+         (the full list: PROGRAM_KEYS in hooks/profile_gate_git.py)
 deny     force pushes (--force, -f, --force-with-lease, --force-if-includes, --mirror,
          +refspec), also to a local path
 ask      clone --reference(-if-able), --recurse-submodules/--recursive, --bundle-uri;
@@ -344,7 +347,7 @@ The allowed folders are the project (`CLAUDE_PROJECT_DIR`), Claude Code's tempor
 written and with symbolic links resolved. Relative paths start from the command's directory and its
 `-C` options. Variables the gate knows are expanded first; a path that starts with an unexpanded
 `$TMPDIR` counts as Claude Code's temporary folder; a path with another unknown variable, a command
-substitution or a glob asks. Reads of git config pass, also of the global and system files, and so
+substitution or a glob asks. Reads of the repository's git config pass, and so
 do local writes of other keys (`git config user.email ...`) and removals of local keys.
 
 What only looks like such an option passes: a folder named `claude-plugins-quota2` (`-qu`), a
@@ -354,23 +357,24 @@ commands in the line (`echo 'git -c a=b'`, here-document bodies, commit messages
 checked after git expands them. Where another command of the line makes the gate ask (e.g. a push
 whose branch it can't tell), the denied options of every `git` written out in the line still deny.
 
-The text rules for git in your settings (`git -c *`, `git * -c *=*`, `git *--upload-pack*`,
-`git clone *-qu*`, `git* archive *-o*`, `git* worktree add *`, `git *--git-dir*`, `git clone
-*..*`, the `git*config *--global*` family, the force-push families and the like, in the [base
-settings](rules.md#base-settings) and an overlay built on them) can go once this gate (0.18.0 or
-later) is installed and `PROFILE_GATE_WRITE_ROOTS` names your agents' folders; keep rules that name
-your own paths or branches (e.g. a deny of `git -C <your kit> reset *`). Not covered, so keep those
-lines: environment variables that make git run a program (`GIT_SSH_COMMAND`, `GIT_SSH`,
-`GIT_ASKPASS`, `GIT_EXTERNAL_DIFF`, `GIT_PROXY_COMMAND`, `GIT_CONFIG_*`), remote branch
-deletions (`git push -d`) and git options after `gh repo clone … --`.
+The text rules for git in your settings (`git -c *`, `git * -c *=*`, `git *--upload-pack*`, `git
+clone *-qu*`, `git* archive *-o*`, `git* worktree add *`, `git *--git-dir*`, `git clone *..*`, the
+`git*config *--global*` family, the force-push families and the like, in the [base
+settings](rules.md#base-settings) and an overlay built on them) can go once a gate with these checks
+(the first release after 0.17.1, or a path install of `main`) is installed and
+`PROFILE_GATE_WRITE_ROOTS` names your agents' folders; keep rules that name your own paths or
+branches (e.g. a deny of `git -C <your kit> reset *`). Not covered, so keep those lines: environment
+variables that make git run a program (`GIT_SSH_COMMAND`, `GIT_SSH`, `GIT_ASKPASS`,
+`GIT_EXTERNAL_DIFF`, `GIT_PROXY_COMMAND`, `GIT_CONFIG_*`), remote branch deletions (`git push -d`)
+and git options after `gh repo clone … --`.
 
 Where the gate is looser than those rules: `git -C <dir> init` and `git init <dir>` pass (a new
-repository has no hooks, and `--template` and `--separate-git-dir` are denied), reads of the global
-and system config pass, and so does text that only looks like an option (see above). `git
+repository has no hooks, and `--template` and `--separate-git-dir` are denied), and so does text
+that only looks like an option (see above). `git
 --exec-path` is denied also without a value, as before.
 
-Changed in 0.18.0: before, the gate checked no git option other than those of a force push, which
-it denied only on pushes to a repository with a profile.
+Changed after 0.17.1 (#159): before, the gate checked no git option other than those of a force
+push, which it denied only on pushes to a repository with a profile.
 
 ## Verdicts
 
@@ -701,8 +705,8 @@ force-push"). Push options (`-o <option>`) never count as force. A push argument
 expand (a variable it doesn't know, a command substitution, a brace expansion, a glob character) may
 turn into a force push, so such a push asks. An ANSI-C string is decoded first, so `$'+x'` is a
 force push and denied; one with an escape the gate doesn't read asks. Pushes to local paths are not
-gated, except that a force push is denied there too (since 0.18.0, see [Git
-options](#git-options)). Deleting a branch (`git push origin :x`, `--delete`) isn't a force push; deleting a protected
+gated, except for the checks of [Git options](#git-options), force pushes included (since the
+first release after 0.17.1). Deleting a branch (`git push origin :x`, `--delete`) isn't a force push; deleting a protected
 branch is denied (see [Protected branches](#protected-branches)). This backs up the force-push deny
 rules of your settings, which match only the command forms they spell out.
 
