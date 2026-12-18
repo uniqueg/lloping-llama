@@ -378,9 +378,9 @@ variables that make git run a program (`GIT_SSH_COMMAND`, `GIT_SSH`, `GIT_ASKPAS
 and git options after `gh repo clone … --`.
 
 Where the gate is looser than those rules: `git -C <dir> init` and `git init <dir>` pass (a new
-repository has no hooks, and `--template` and `--separate-git-dir` are denied), and so does text
-that only looks like an option (see above). `git
---exec-path` is denied also without a value, as before.
+repository has no hooks, and `--template` and `--separate-git-dir` are denied), and so do help
+forms and text that only looks like an option (see above). `git --exec-path` is denied also without
+a value, as before.
 
 Changed after 0.17.1 (#159): before, the gate checked no git option other than those of a force
 push, which it denied only on pushes to a repository with a profile.
