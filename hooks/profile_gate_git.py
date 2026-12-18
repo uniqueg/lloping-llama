@@ -504,8 +504,16 @@ def asks_for_help(sub: str, args: Sequence[str]) -> bool:
         return True
     if sub not in BUILTINS:
         return False
-    parsed = parse(args, HELP_SPECS.get(sub, Spec()))
-    return any(o.name in ("-h", "--help") for o in parsed.options)
+    spec = HELP_SPECS.get(sub, Spec())
+    # Only before the command's words: in `bisect run x -h` the -h is x's
+    allowed = 1 if sub in VERB_SUBCOMMANDS else 0
+    for k, arg in enumerate(args):
+        if arg in ("-h", "--help"):
+            parsed = parse(args[: k + 1], spec)
+            last = parsed.options[-1] if parsed.options else None
+            if last and last.name == arg and last.value is None:
+                return len(parsed.positionals) <= allowed
+    return False
 
 
 def join(base: Path | None, value: str) -> Path | None:
@@ -974,6 +982,8 @@ HELP_SPECS = {
     "config": CONFIG,
     "bundle": BUNDLE,
 } | {sub: spec for sub, (spec, _) in PROGRAM_OPTIONS.items()}
+# Builtins whose first word is a verb, which may come before -h
+VERB_SUBCOMMANDS = frozenset({"worktree", "bundle", "config", "remote", "submodule", "bisect"})
 # git's builtins that the gate checks or that it may see with -h; git never
 # lets an alias shadow one
 BUILTINS = (

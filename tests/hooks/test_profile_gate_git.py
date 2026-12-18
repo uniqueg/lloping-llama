@@ -668,6 +668,9 @@ def test_every_git_rule_of_the_settings_example_has_a_case() -> None:
         "git help worktree",
         "git help clone",
         "git help -a",
+        "git bisect -h",
+        "git submodule foreach -h",
+        "git worktree add --orphan -h",
     ],
 )
 def test_help_never_objects(project: Path, config: Path, command: str) -> None:
@@ -685,9 +688,24 @@ def test_help_never_objects(project: Path, config: Path, command: str) -> None:
         "git -c core.sshCommand=evil clone -h",
     ],
 )
-def test_help_lookalikes_still_count(project: Path, config: Path, command: str) -> None:
+def test_help_lookalikes_still_deny(project: Path, config: Path, command: str) -> None:
     """``-h`` that git reads as a value, or risky global options, still count."""
     assert verdict(command, project, config) == "deny"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        # -h after the command's words belongs to the command that runs
+        "git bisect run ./x.sh -h",
+        "git bisect run sh -c evil -h",
+        "git submodule foreach touch -h",
+        "git worktree add /outside/wt -h",
+    ],
+)
+def test_help_after_the_words_still_asks(project: Path, config: Path, command: str) -> None:
+    """Only a -h before the subcommand's words is a help request."""
+    assert verdict(command, project, config) == "ask"
 
 
 @pytest.mark.parametrize(
