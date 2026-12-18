@@ -40,8 +40,8 @@ Plugins can't set the status line, so add it to your `~/.claude/settings.json` y
 "statusLine": {"type": "command", "command": "bash ~/.claude/plugins/marketplaces/lloping-llama/bin/claude-statusline", "refreshInterval": 5}
 ```
 
-The quota guard hook reads the weekly usage the status line saves: without the status line it
-can't enforce the cutoff and only warns.
+The quota guard hook reads the weekly and 5-hour usage the status line saves: without the status
+line it can't enforce the cutoffs and only warns.
 
 ## What's inside
 
@@ -55,7 +55,7 @@ hooks/            slack_send_guard.py (blocks Slack sends the people file doesn'
                   profile-gate (applies the repository profiles to gh, glab and git commands),
                   pre-push-checks.sh (semgrep and ast-grep before git push), deny-env-files.sh
                   (no file tools on .env files), quota_guard.py (refuses new agents at the
-                  weekly quota cutoff), precompact_instructions.py (summary instructions on
+                  weekly and 5-hour quota cutoffs), precompact_instructions.py (summary instructions on
                   /compact and auto-compaction); a Notification hook runs bin/claude-notify
 workflows/        Workflow tool scripts: pre-release-review
 output-styles/    Terse: short replies, context only for decisions, minimal to-dos
