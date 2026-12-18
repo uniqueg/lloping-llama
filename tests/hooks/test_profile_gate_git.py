@@ -671,6 +671,8 @@ def test_every_git_rule_of_the_settings_example_has_a_case() -> None:
         "git bisect -h",
         "git submodule foreach -h",
         "git worktree add --orphan -h",
+        "git ls-remote -h",
+        "git ls-remote --help",
     ],
 )
 def test_help_never_objects(project: Path, config: Path, command: str) -> None:
@@ -686,6 +688,9 @@ def test_help_never_objects(project: Path, config: Path, command: str) -> None:
         "git push --force -o -h origin feature",
         # global options still count
         "git -c core.sshCommand=evil clone -h",
+        # ls-remote -h is --heads unless it is the only word
+        "git ls-remote -h --upload-pack=x origin",
+        "git ls-remote --upload-pack=x -h origin",
     ],
 )
 def test_help_lookalikes_still_deny(project: Path, config: Path, command: str) -> None:
@@ -701,6 +706,7 @@ def test_help_lookalikes_still_deny(project: Path, config: Path, command: str) -
         "git bisect run sh -c evil -h",
         "git submodule foreach touch -h",
         "git worktree add /outside/wt -h",
+        "git ls-remote -h ext::sh",
     ],
 )
 def test_help_after_the_words_still_asks(project: Path, config: Path, command: str) -> None:

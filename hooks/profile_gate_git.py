@@ -504,6 +504,9 @@ def asks_for_help(sub: str, args: Sequence[str]) -> bool:
         return True
     if sub not in BUILTINS:
         return False
+    if sub == "ls-remote" and "-h" in args and list(args) != ["-h"]:
+        # Its -h means --heads, unless it stands alone
+        args = [a for a in args if a != "-h"]
     spec = HELP_SPECS.get(sub, Spec())
     # Only before the command's words: in `bisect run x -h` the -h is x's
     allowed = 1 if sub in VERB_SUBCOMMANDS else 0

@@ -362,7 +362,8 @@ whose branch it can't tell), the denied options of every `git` written out in th
 Help passes: `git help <sub>`, and `-h` or `--help` given to a builtin as an option (`git worktree
 add -h`, `git clone -h`, `git push --help`), since git prints the usage and acts on nothing. A `-h`
 that git reads as another option's value (`git clone -b -h ...`) or that comes after the
-command's words (`git bisect run ./x.sh -h`) doesn't count, and the global options before the
+command's words (`git bisect run ./x.sh -h`) doesn't count, nor does `git ls-remote -h` with
+more words (there it means `--heads`), and the global options before the
 subcommand (`git -c ... clone -h`) still do.
 
 The text rules for git in your settings (`git -c *`, `git * -c *=*`, `git *--upload-pack*`, `git
