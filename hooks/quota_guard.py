@@ -1,30 +1,35 @@
 #!/usr/bin/env python3
-"""Hook that refuses new agents once the weekly quota reaches a cutoff, and its ``quota-limit``.
+"""Hook that refuses new agents once a quota reaches its cutoff, and its ``quota-limit``.
 
-Sessions that start agents near the end of the weekly quota can run it to 100 %, so that the
-user can't even send a last message. This hook enforces a cutoff instead of leaving it to a rule:
+Sessions that start agents near the end of a quota can run it to 100 %, so that the user can't
+even send a last message, or every session of the profile stops mid-work. This hook enforces a
+cutoff for each limit instead of leaving it to a rule:
 
-- ``PreToolUse`` on ``Agent``, ``Task``, ``Workflow`` and ``SendMessage``: at or above the
-  cutoff, new agents and workflows are denied with a reason. The cutoff is 98 % by default, or
-  the exact number set for the session with ``quota-limit set <n> [--soft]``. A soft limit lets
-  running agents finish; a hard one (the default) also tells the session to wind down now.
+- ``PreToolUse`` on ``Agent``, ``Task``, ``Workflow`` and ``SendMessage``: at or above a cutoff,
+  new agents and workflows are denied with a reason. The cutoffs are 98 % of the weekly quota
+  and 95 % of the 5-hour quota by default, or the exact numbers set for the session with
+  ``quota-limit set [<n>] [--five-hour <n>] [--soft]``. Each limit is checked on its own. A soft
+  limit lets running agents finish; a hard one (the default) also tells the session to wind
+  down now: for the week at the weekly cutoff, until the window resets at the 5-hour one.
   ``SendMessage`` is never refused (the session needs it to stop its agents); at a hard cutoff
   it carries a reminder not to hand out new work.
 - ``PostToolUse`` (every tool) and ``UserPromptSubmit``: one line of context when the session,
-  or one of its subagents, crosses the cutoff; again only after a new crossing.
+  or one of its subagents, crosses a cutoff; again only after a new crossing of that limit.
 
-The weekly percentage comes from the status line (``bin/claude-statusline``), which writes each
-session's reading with a timestamp to ``quota-<profile>/<session id>.json`` in its status
+The percentages come from the status line (``bin/claude-statusline``), which writes each
+session's reading with a timestamp to ``quota-<profile>/<session id>.json`` (weekly) and
+``quota5h-<profile>/<session id>.json`` (5-hour, where the account has that limit) in its status
 directory (``$CLAUDE_STATUS_DIR``, default ``/tmp/claude-<uid>/statusline``); the profile is the
-name of ``$CLAUDE_CONFIG_DIR``, and the highest current reading counts. Session
+name of ``$CLAUDE_CONFIG_DIR``, and the highest current reading of each limit counts. Session
 limits live in ``quota-limits/<session id>.json`` and notice states in
 ``quota-notices/<session id>[.<agent id>].json`` next to it; ``quota-limit`` writes there from
 Claude's sandbox, so no command of this hook needs a permission prompt.
 
 The hook never answers "ask" or "allow" and fails open: a missing, stale (older than 15 minutes)
-or broken reading lets the call go ahead with a one-line warning, and so does any error, because
-a broken guard must not stop a session from working. ``LLOPING_LLAMA_QUOTA_GUARD=off`` turns it
-off. Only the Python standard library is used.
+or broken weekly reading lets the call go ahead with a one-line warning, and so does any error,
+because a broken guard must not stop a session from working. A missing or out-of-date 5-hour
+reading is normal (accounts without that limit) and passes silently; a broken one warns.
+``LLOPING_LLAMA_QUOTA_GUARD=off`` turns the guard off. Only the Python standard library is used.
 """
 
 from __future__ import annotations
@@ -41,8 +46,11 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, NamedTuple, TextIO
 
-#: The cutoff without a session limit, in percent of the weekly quota; a hard limit.
+#: The weekly cutoff without a session limit, in percent; a hard limit.
 DEFAULT_CUTOFF = 98.0
+
+#: The 5-hour cutoff without a session limit, in percent; a hard limit.
+DEFAULT_FIVE_HOUR_CUTOFF = 95.0
 
 #: Readings older than this many seconds are stale: the call goes ahead with a warning.
 STALE_AFTER = 15 * 60
@@ -72,7 +80,7 @@ MAX_BYTES = 64 * 1024
 PREFIX = "lloping-llama quota_guard: "
 
 #: Why a reading that is too old (or ahead of the clock) doesn't count.
-NOT_CURRENT = "the last weekly quota reading is not current (status line not refreshed)"
+NOT_CURRENT = "the last {label} quota reading is not current (status line not refreshed)"
 
 #: What a session does at a hard cutoff.
 WIND_DOWN = (
@@ -81,19 +89,66 @@ WIND_DOWN = (
     "last messages."
 )
 
+#: What a session does at a hard 5-hour cutoff; ``{reset}`` says when the window resets.
+PAUSE = (
+    "Wind down until the 5-hour window resets{reset}: start no new work, tell running agents to "
+    "save their work and stop, and save the session's state; resume after the reset instead of "
+    "cleaning up for the week."
+)
+
 USAGE = (
-    "usage: quota-limit set <percent> [--soft] [--session ID]\n"
+    "usage: quota-limit set [<percent>] [--five-hour <percent>] [--soft] [--session ID]\n"
     "       quota-limit clear [--session ID]\n"
     "       quota-limit show [--session ID]\n"
-    "The session defaults to $CLAUDE_CODE_SESSION_ID."
+    "<percent> is the weekly cutoff, --five-hour the 5-hour one (at least one of them); --soft\n"
+    "applies to the cutoffs given. The session defaults to $CLAUDE_CODE_SESSION_ID."
 )
 
 
-class Limit(NamedTuple):
-    """The cutoff that applies to a session.
+class Quota(NamedTuple):
+    """One usage limit that the guard checks.
 
     Attributes:
-        cutoff: The weekly percentage at and above which new agents are refused.
+        key: The limit's key in limit and notice files.
+        label: Its name in messages, e.g. ``weekly``.
+        folder: The prefix of its readings' folder in the status directory.
+        default: The cutoff without a session limit, in percent (a hard limit).
+        optional: True if a missing or out-of-date reading is normal and passes silently.
+    """
+
+    key: str
+    label: str
+    folder: str
+    default: float
+    optional: bool
+
+
+WEEKLY = Quota("weekly", "weekly", "quota", DEFAULT_CUTOFF, optional=False)
+FIVE_HOUR = Quota("five_hour", "5-hour", "quota5h", DEFAULT_FIVE_HOUR_CUTOFF, optional=True)
+
+#: The limits checked, in the order of their messages.
+QUOTAS = (WEEKLY, FIVE_HOUR)
+
+
+class Usage(NamedTuple):
+    """The current reading of one limit.
+
+    Attributes:
+        percent: The highest current percentage, or None if there is none.
+        resets_at: When that reading's window resets (seconds since the epoch), or None.
+        warning: A one-line reason why there is no current reading, or None if that is normal.
+    """
+
+    percent: float | None
+    resets_at: float | None
+    warning: str | None
+
+
+class Limit(NamedTuple):
+    """The cutoff of one limit that applies to a session.
+
+    Attributes:
+        cutoff: The percentage at and above which new agents are refused.
         soft: True if running agents may finish; False if the session must wind down.
         session: True if set for the session with ``quota-limit``; False for the default.
     """
@@ -113,7 +168,20 @@ class Limit(NamedTuple):
         return "set for this session" if self.session else "the kit's default"
 
 
-DEFAULT_LIMIT = Limit(DEFAULT_CUTOFF, soft=False, session=False)
+class Crossing(NamedTuple):
+    """A limit at or above its cutoff.
+
+    Attributes:
+        quota: The limit.
+        percent: Its current percentage.
+        limit: The cutoff reached.
+        resets_at: When its window resets, or None if unknown.
+    """
+
+    quota: Quota
+    percent: float
+    limit: Limit
+    resets_at: float | None
 
 
 def fmt(value: float) -> str:
@@ -254,42 +322,106 @@ def _number(value: object) -> float | None:
     return number if math.isfinite(number) else None
 
 
-def _reading(path: Path, now: float) -> tuple[float | None, str | None]:
-    """Read one session's quota reading.
+def _reading(
+    path: Path, now: float, quota: Quota
+) -> tuple[float | None, float | None, str | None, bool]:
+    """Read one session's reading of a limit.
 
     Args:
         path: The reading's file.
         now: The current time (seconds since the epoch).
+        quota: The limit.
 
     Returns:
-        The percentage and None, or None and a one-line reason why the reading doesn't count.
+        The percentage and its reset time, or None for both and a one-line reason why the
+        reading doesn't count, with True if the reading is only out of date (not broken).
     """
+    broken = f"the {quota.label} quota reading {path} is unreadable"
     try:
         data = read_json(path)
     except (OSError, ValueError):
-        return None, f"the weekly quota reading {path} is unreadable"
+        return None, None, broken, False
     if not isinstance(data, dict):
-        return None, f"the weekly quota reading {path} is unreadable"
+        return None, None, broken, False
     percent = _number(data.get("used_percentage"))
     updated = _number(data.get("updated_at"))
     resets = data.get("resets_at")
-    bad_reset = resets is not None and _number(resets) is None
-    if percent is None or percent < 0 or updated is None or bad_reset:
-        return None, f"the weekly quota reading {path} is unreadable"
+    reset_at = _number(resets)
+    if (
+        percent is None
+        or percent < 0
+        or updated is None
+        or (resets is not None and reset_at is None)
+    ):
+        return None, None, broken, False
     age = now - updated
     if age > STALE_AFTER or age < -CLOCK_SKEW:
-        return None, NOT_CURRENT
-    if resets is not None and float(resets) <= now:
-        return None, "the weekly window has reset since the last quota reading"
-    return percent, None
+        return None, None, NOT_CURRENT.format(label=quota.label), True
+    if reset_at is not None and reset_at <= now:
+        return None, None, f"the {quota.label} window has reset since the last quota reading", True
+    return percent, reset_at, None, False
+
+
+def read_usage(env: Mapping[str, str], now: float, quota: Quota) -> Usage:
+    """Read the profile's current percentage of one limit.
+
+    Each session's status line writes its own reading to ``<folder>-<profile>/<session>.json``.
+    Within a window the usage only rises, so the highest current reading counts: an idle session
+    that keeps rewriting an old, lower reading can't hide a busy one's.
+
+    Args:
+        env: The environment.
+        now: The current time (seconds since the epoch).
+        quota: The limit.
+
+    Returns:
+        The usage. Without a current reading, its warning says why; for an optional limit it is
+        None when the reading is only missing or out of date.
+    """
+    folder = status_dir(env)
+    readings = folder / f"{quota.folder}-{profile_name(env)}"
+    for path in (folder, readings):
+        if dir_state(path) == "unsafe":
+            return Usage(
+                None,
+                None,
+                f"the status directory {path} is unsafe, so the {quota.label} quota is unknown",
+            )
+    try:
+        entries = list(os.scandir(readings))
+    except OSError:
+        entries = []
+    found: list[tuple[float, float | None]] = []
+    # Why there is no current reading: broken readings outweigh out-of-date ones
+    broken: str | None = None
+    out_of_date = f"no reading of the {quota.label} quota yet ({readings} has none)"
+    for entry in entries:
+        if not entry.name.endswith(".json"):
+            continue
+        try:
+            if now - entry.stat(follow_symlinks=False).st_mtime > STALE_AFTER:
+                # Cheap skip of old sessions' files, before they are opened
+                out_of_date = NOT_CURRENT.format(label=quota.label)
+                continue
+        except OSError:
+            continue
+        percent, resets, problem, only_old = _reading(Path(entry.path), now, quota)
+        if percent is None:
+            if only_old:
+                out_of_date = problem or out_of_date
+            else:
+                broken = problem
+        else:
+            found.append((percent, resets))
+    if found:
+        return Usage(*max(found, key=lambda pair: pair[0]), None)
+    if broken is not None:
+        return Usage(None, None, broken)
+    return Usage(None, None, None if quota.optional else out_of_date)
 
 
 def read_quota(env: Mapping[str, str], now: float) -> tuple[float | None, str | None]:
     """Read the profile's current weekly percentage.
-
-    Each session's status line writes its own reading to ``quota-<profile>/<session>.json``.
-    Within a weekly window the usage only rises, so the highest current reading counts: an idle
-    session that keeps rewriting an old, lower reading can't hide a busy one's.
 
     Args:
         env: The environment.
@@ -298,99 +430,190 @@ def read_quota(env: Mapping[str, str], now: float) -> tuple[float | None, str | 
     Returns:
         The percentage and None, or None and a one-line reason why there is no current reading.
     """
-    folder = status_dir(env)
-    readings = folder / f"quota-{profile_name(env)}"
-    for path in (folder, readings):
-        if dir_state(path) == "unsafe":
-            return None, f"the status directory {path} is unsafe, so the weekly quota is unknown"
-    try:
-        entries = list(os.scandir(readings))
-    except OSError:
-        entries = []
-    best: float | None = None
-    warning = f"no reading of the weekly quota yet ({readings} has none)"
-    for entry in entries:
-        if not entry.name.endswith(".json"):
-            continue
-        try:
-            if now - entry.stat(follow_symlinks=False).st_mtime > STALE_AFTER:
-                # Cheap skip of old sessions' files, before they are opened
-                warning = NOT_CURRENT
-                continue
-        except OSError:
-            continue
-        percent, problem = _reading(Path(entry.path), now)
-        if percent is None:
-            warning = problem or warning
-        else:
-            best = percent if best is None else max(best, percent)
-    return (best, None) if best is not None else (None, warning)
+    usage = read_usage(env, now, WEEKLY)
+    return usage.percent, usage.warning
 
 
-def read_limit(env: Mapping[str, str], session: object) -> Limit:
-    """Return the limit that applies to a session.
+def _limit_file(env: Mapping[str, str], session: object) -> dict[str, Any]:
+    """Read a session's limit file.
 
     Args:
         env: The environment.
         session: The session id.
 
     Returns:
-        The session's limit, or the default if none is set or its file is broken.
+        Its content, or an empty dict if there is none or it is broken.
     """
     folder = status_dir(env)
     if not valid_id(session) or dir_state(folder) != "ok":
-        return DEFAULT_LIMIT
+        return {}
     try:
         data = read_json(folder / "quota-limits" / f"{session}.json")
     except (OSError, ValueError):
-        return DEFAULT_LIMIT
-    if not isinstance(data, dict):
-        return DEFAULT_LIMIT
-    cutoff = _number(data.get("cutoff"))
-    soft = data.get("soft", False)
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def read_limit(env: Mapping[str, str], session: object, quota: Quota = WEEKLY) -> Limit:
+    """Return the cutoff of one limit that applies to a session.
+
+    The weekly cutoff is stored at the top of the session's limit file (``cutoff``, ``soft``),
+    the 5-hour one under ``five_hour``.
+
+    Args:
+        env: The environment.
+        session: The session id.
+        quota: The limit (default: the weekly one).
+
+    Returns:
+        The session's limit, or the default if none is set or its entry is broken.
+    """
+    default = Limit(quota.default, soft=False, session=False)
+    data = _limit_file(env, session)
+    entry = data if quota is WEEKLY else data.get(quota.key)
+    if not isinstance(entry, dict):
+        return default
+    cutoff = _number(entry.get("cutoff"))
+    soft = entry.get("soft", False)
     if cutoff is None or not 0 < cutoff <= 100 or not isinstance(soft, bool):
-        return DEFAULT_LIMIT
+        return default
     return Limit(cutoff, soft, session=True)
 
 
-def refusal(percent: float, limit: Limit) -> str:
+def until(resets_at: float, now: float) -> str:
+    """Say how long until a reset, rounded up to whole minutes.
+
+    Args:
+        resets_at: The reset time (seconds since the epoch).
+        now: The current time.
+
+    Returns:
+        E.g. ``in 1 h 5 min``, ``in 45 min`` or ``now``.
+    """
+    minutes = max(0, math.ceil((resets_at - now) / 60))
+    if minutes == 0:
+        return "now"
+    hours, minutes = divmod(minutes, 60)
+    parts = ([f"{hours} h"] if hours else []) + ([f"{minutes} min"] if minutes else [])
+    return "in " + " ".join(parts)
+
+
+def reset_text(resets_at: float | None, now: float) -> str:
+    """Say when a window resets, for messages.
+
+    Args:
+        resets_at: The reset time, or None if unknown.
+        now: The current time.
+
+    Returns:
+        E.g. `` at 14:30 (in 1 h 5 min)``, or an empty string if unknown.
+    """
+    if resets_at is None:
+        return ""
+    return f" at {time.strftime('%H:%M', time.localtime(resets_at))} ({until(resets_at, now)})"
+
+
+def crossings(
+    env: Mapping[str, str], session: object, now: float
+) -> tuple[list[Crossing], str | None]:
+    """Find the limits at or above their cutoffs.
+
+    Args:
+        env: The environment.
+        session: The session id.
+        now: The current time.
+
+    Returns:
+        The crossed limits, and the warnings of limits without a current reading (joined into
+        one line), or None.
+    """
+    crossed: list[Crossing] = []
+    warnings: list[str] = []
+    for quota in QUOTAS:
+        usage = read_usage(env, now, quota)
+        if usage.percent is None:
+            if usage.warning:
+                warnings.append(usage.warning)
+            continue
+        limit = read_limit(env, session, quota)
+        if usage.percent >= limit.cutoff:
+            crossed.append(Crossing(quota, usage.percent, limit, usage.resets_at))
+    return crossed, "; ".join(warnings) or None
+
+
+def describe(crossing: Crossing, now: float) -> str:
+    """Describe a crossed limit.
+
+    Args:
+        crossing: The crossed limit.
+        now: The current time.
+
+    Returns:
+        E.g. ``the weekly quota is at 98.5 %, at or above the hard cutoff of 98 % (the kit's
+        default)``, with the reset time for the 5-hour limit.
+    """
+    limit = crossing.limit
+    text = (
+        f"the {crossing.quota.label} quota is at {fmt(crossing.percent)} %, at or above the "
+        f"{limit.mode} cutoff of {fmt(limit.cutoff)} % ({limit.source})"
+    )
+    if crossing.quota is not WEEKLY and crossing.resets_at is not None:
+        text += f"; the {crossing.quota.label} window resets{reset_text(crossing.resets_at, now)}"
+    return text
+
+
+def advice(crossed: list[Crossing], now: float) -> str:
+    """Say what the session does at its crossed limits.
+
+    Args:
+        crossed: The crossed limits (at least one).
+        now: The current time.
+
+    Returns:
+        Running agents may finish (all soft), wind down for the week (weekly hard) or wind
+        down until the 5-hour window resets; with the separator to put before it.
+    """
+    hard = [crossing for crossing in crossed if not crossing.limit.soft]
+    if not hard:
+        return "; running agents may finish."
+    if any(crossing.quota is WEEKLY for crossing in hard):
+        return f". {WIND_DOWN}"
+    return ". " + PAUSE.format(reset=reset_text(hard[0].resets_at, now))
+
+
+def refusal(crossed: list[Crossing], now: float) -> str:
     """Build the reason for a refused agent.
 
     Args:
-        percent: The weekly percentage.
-        limit: The limit reached.
+        crossed: The crossed limits (at least one).
+        now: The current time.
 
     Returns:
         The reason.
     """
-    head = (
-        f"Refused (lloping-llama quota_guard): the weekly quota is at {fmt(percent)} %, at or "
-        f"above the {limit.mode} cutoff of {fmt(limit.cutoff)} % ({limit.source})."
+    what = "; ".join(describe(crossing, now) for crossing in crossed)
+    tail = (
+        "Change a limit only if the user asks you to (`quota-limit set <n>` for the weekly one, "
+        "`quota-limit set --five-hour <n>` for the 5-hour one)."
     )
-    tail = "Change the limit only if the user asks you to (`quota-limit set <n>`)."
-    if limit.soft:
-        return f"{head} No new agents or workflows; running agents may finish. {tail}"
-    return f"{head} No new agents or workflows. {WIND_DOWN} {tail}"
+    return (
+        f"Refused (lloping-llama quota_guard): {what}. No new agents or workflows"
+        f"{advice(crossed, now)} {tail}"
+    )
 
 
-def notice(percent: float, limit: Limit) -> str:
-    """Build the notice for a session that crossed its cutoff.
+def notice(crossed: list[Crossing], now: float) -> str:
+    """Build the notice for a session that crossed cutoffs.
 
     Args:
-        percent: The weekly percentage.
-        limit: The limit crossed.
+        crossed: The newly crossed limits (at least one).
+        now: The current time.
 
     Returns:
         The notice.
     """
-    head = (
-        f"{PREFIX}the weekly quota is at {fmt(percent)} %, at or above the {limit.mode} cutoff "
-        f"of {fmt(limit.cutoff)} % ({limit.source}). New agents and workflows are refused from "
-        "now on"
-    )
-    if limit.soft:
-        return f"{head}; running agents may finish."
-    return f"{head}. {WIND_DOWN}"
+    what = "; ".join(describe(crossing, now) for crossing in crossed)
+    return f"{PREFIX}{what}. New agents and workflows are refused from now on{advice(crossed, now)}"
 
 
 def _output(event_name: str, **fields: str) -> dict[str, Any]:
@@ -420,33 +643,36 @@ def _pre(event: dict[str, Any], env: Mapping[str, str], now: float) -> dict[str,
     tool = event.get("tool_name")
     if tool not in AGENT_TOOLS and tool not in MESSAGE_TOOLS:
         return None
-    percent, warning = read_quota(env, now)
-    if percent is None:
+    crossed, warning = crossings(env, event.get("session_id"), now)
+    if not crossed or (tool in MESSAGE_TOOLS and all(c.limit.soft for c in crossed)):
+        if warning is None:
+            return None
         return _output(
             "PreToolUse",
-            additionalContext=f"{PREFIX}{warning}; this call is not checked against the cutoff.",
+            additionalContext=f"{PREFIX}{warning}; this call is not checked against that cutoff.",
         )
-    limit = read_limit(env, event.get("session_id"))
-    if percent < limit.cutoff or (tool in MESSAGE_TOOLS and limit.soft):
-        return None
     if tool in MESSAGE_TOOLS:
+        hard = "; ".join(describe(c, now) for c in crossed if not c.limit.soft)
         return _output(
             "PreToolUse",
             additionalContext=(
-                f"{PREFIX}the weekly quota is at {fmt(percent)} %, at or above the hard cutoff "
-                f"of {fmt(limit.cutoff)} % ({limit.source}): use messages to agents only to "
-                "tell them to save their work and stop, never to give them new work."
+                f"{PREFIX}{hard}: use messages to agents only to tell them to save their work "
+                "and stop, never to give them new work."
             ),
         )
     return _output(
         "PreToolUse",
         permissionDecision="deny",
-        permissionDecisionReason=refusal(percent, limit),
+        permissionDecisionReason=refusal(crossed, now),
     )
 
 
 def _notice(event: dict[str, Any], env: Mapping[str, str], now: float) -> dict[str, Any] | None:
-    """Decide on a PostToolUse or UserPromptSubmit event: notice once per crossing.
+    """Decide on a PostToolUse or UserPromptSubmit event: notice once per crossing of a limit.
+
+    The notice state keeps one state per limit: ``state`` for the weekly one (as before the
+    5-hour limit), ``five_hour`` for the 5-hour one. A limit without a current reading keeps
+    its previous state.
 
     Args:
         event: The hook input.
@@ -459,30 +685,53 @@ def _notice(event: dict[str, Any], env: Mapping[str, str], now: float) -> dict[s
     session = event.get("session_id")
     if not valid_id(session):
         return None
-    percent, _ = read_quota(env, now)
-    if percent is None:
-        return None
-    limit = read_limit(env, session)
-    state = "below" if percent < limit.cutoff else f"above-{limit.mode}"
     agent = event.get("agent_id")
     key = f"{session}.{agent}" if valid_id(agent) else str(session)
     folder = status_dir(env) / "quota-notices"
     path = folder / f"{key}.json"
     try:
         data = read_json(path)
-        previous = data.get("state", "below") if isinstance(data, dict) else "below"
     except (OSError, ValueError):
-        previous = "below"
-    if state == previous:
+        data = {}
+    previous = data if isinstance(data, dict) else {}
+    states = {quota.key: previous.get(_state_key(quota), "below") for quota in QUOTAS}
+    new: list[Crossing] = []
+    changed = False
+    for quota in QUOTAS:
+        usage = read_usage(env, now, quota)
+        if usage.percent is None:
+            continue
+        limit = read_limit(env, session, quota)
+        above = usage.percent >= limit.cutoff
+        state = f"above-{limit.mode}" if above else "below"
+        if state == states[quota.key]:
+            continue
+        states[quota.key], changed = state, True
+        if above:
+            new.append(Crossing(quota, usage.percent, limit, usage.resets_at))
+    if not changed:
         return None
     try:
         ensure_dir(folder)
-        write_json(path, {"state": state, "percent": percent, "updated_at": now})
+        record = {_state_key(quota): states[quota.key] for quota in QUOTAS}
+        write_json(path, {**record, "updated_at": now})
     except OSError:
         pass  # the notice still goes out; it may repeat
-    if state == "below":
+    if not new:
         return None
-    return _output(str(event["hook_event_name"]), additionalContext=notice(percent, limit))
+    return _output(str(event["hook_event_name"]), additionalContext=notice(new, now))
+
+
+def _state_key(quota: Quota) -> str:
+    """Return the key of a limit's state in a notice file.
+
+    Args:
+        quota: The limit.
+
+    Returns:
+        ``state`` for the weekly limit (the key from before the 5-hour limit), else its key.
+    """
+    return "state" if quota is WEEKLY else quota.key
 
 
 def evaluate(event: object, env: Mapping[str, str], now: float) -> dict[str, Any] | None:
@@ -545,7 +794,46 @@ def main(
     return 0
 
 
-def _parse(argv: list[str], env: Mapping[str, str]) -> tuple[str, float | None, bool, str]:
+class Args(NamedTuple):
+    """The parsed arguments of ``quota-limit``.
+
+    Attributes:
+        command: ``set``, ``clear`` or ``show``.
+        weekly: The weekly cutoff to set, or None.
+        five_hour: The 5-hour cutoff to set, or None.
+        soft: True if the cutoffs set are soft.
+        session: The session id.
+    """
+
+    command: str
+    weekly: float | None
+    five_hour: float | None
+    soft: bool
+    session: str
+
+
+def _percent(value: str) -> float:
+    """Parse a cutoff.
+
+    Args:
+        value: The argument.
+
+    Returns:
+        The percentage.
+
+    Raises:
+        ValueError: If it isn't a number above 0 and at most 100, with the message to print.
+    """
+    try:
+        percent = float(value)
+    except ValueError:
+        raise ValueError(f"quota-limit: not a percentage: {value!r}\n{USAGE}") from None
+    if not math.isfinite(percent) or not 0 < percent <= 100:
+        raise ValueError(f"quota-limit: the percentage must be above 0 and at most 100\n{USAGE}")
+    return percent
+
+
+def _parse(argv: list[str], env: Mapping[str, str]) -> Args:
     """Parse the arguments of ``quota-limit``.
 
     Args:
@@ -553,7 +841,7 @@ def _parse(argv: list[str], env: Mapping[str, str]) -> tuple[str, float | None, 
         env: The environment.
 
     Returns:
-        The command, the percentage (``set`` only), the soft flag and the session id.
+        The arguments.
 
     Raises:
         ValueError: On wrong usage, with the message to print.
@@ -561,7 +849,9 @@ def _parse(argv: list[str], env: Mapping[str, str]) -> tuple[str, float | None, 
     if not argv or argv[0] not in ("set", "clear", "show"):
         raise ValueError(USAGE)
     command, rest = argv[0], list(argv[1:])
-    soft, value = False, None
+    soft = False
+    weekly: str | None = None
+    five_hour: str | None = None
     session = env.get("CLAUDE_CODE_SESSION_ID", "")
     while rest:
         arg = rest.pop(0)
@@ -571,26 +861,88 @@ def _parse(argv: list[str], env: Mapping[str, str]) -> tuple[str, float | None, 
             session = rest.pop(0)
         elif arg.startswith("--session="):
             session = arg.split("=", 1)[1]
-        elif command == "set" and value is None and not arg.startswith("-"):
-            value = arg
+        elif arg == "--five-hour" and command == "set" and five_hour is None and rest:
+            five_hour = rest.pop(0)
+        elif arg.startswith("--five-hour=") and command == "set" and five_hour is None:
+            five_hour = arg.split("=", 1)[1]
+        elif command == "set" and weekly is None and not arg.startswith("-"):
+            weekly = arg
         else:
             raise ValueError(USAGE)
-    percent = None
-    if command == "set":
-        try:
-            percent = float(value or "")
-        except ValueError:
-            raise ValueError(f"quota-limit: not a percentage: {value!r}\n{USAGE}") from None
-        if not math.isfinite(percent) or not 0 < percent <= 100:
-            raise ValueError(
-                f"quota-limit: the percentage must be above 0 and at most 100\n{USAGE}"
-            )
+    if command == "set" and weekly is None and five_hour is None:
+        raise ValueError(USAGE)
     if not valid_id(session):
         raise ValueError(
             "quota-limit: no valid session id: pass --session ID or run it from a Claude Code "
             f"session (CLAUDE_CODE_SESSION_ID)\n{USAGE}"
         )
-    return command, percent, soft, session
+    return Args(
+        command,
+        None if weekly is None else _percent(weekly),
+        None if five_hour is None else _percent(five_hour),
+        soft,
+        session,
+    )
+
+
+def _set(env: Mapping[str, str], args: Args, now: float, stdout: TextIO) -> None:
+    """Store the cutoffs of ``quota-limit set``, keeping those it doesn't name.
+
+    Args:
+        env: The environment.
+        args: The parsed arguments.
+        now: The current time.
+        stdout: Where the result goes.
+
+    Raises:
+        OSError: If the state can't be written.
+    """
+    folder = status_dir(env)
+    path = folder / "quota-limits" / f"{args.session}.json"
+    ensure_dir(folder)
+    ensure_dir(path.parent)
+    data = _limit_file(env, args.session)
+    if args.weekly is not None:
+        data.update(cutoff=args.weekly, soft=args.soft)
+    if args.five_hour is not None:
+        data[FIVE_HOUR.key] = {"cutoff": args.five_hour, "soft": args.soft}
+    data["set_at"] = now
+    write_json(path, data)
+    for quota, value in ((WEEKLY, args.weekly), (FIVE_HOUR, args.five_hour)):
+        if value is None:
+            continue
+        limit = read_limit(env, args.session, quota)
+        effect = "running agents may finish" if limit.soft else "the session is told to wind down"
+        print(
+            f"{quota.label.capitalize()} quota cutoff for session {args.session}: "
+            f"{fmt(limit.cutoff)} % ({limit.mode}). From then on new agents are refused and "
+            f"{effect}.",
+            file=stdout,
+        )
+
+
+def _show(env: Mapping[str, str], session: str, now: float, stdout: TextIO) -> None:
+    """Print the session's cutoffs and the current readings.
+
+    Args:
+        env: The environment.
+        session: The session id.
+        now: The current time.
+        stdout: Where the result goes.
+    """
+    for quota in QUOTAS:
+        limit = read_limit(env, session, quota)
+        name = quota.label.capitalize()
+        usage = read_usage(env, now, quota)
+        print(f"{name} cutoff: {fmt(limit.cutoff)} % ({limit.mode}, {limit.source})", file=stdout)
+        if usage.percent is not None:
+            reset = reset_text(usage.resets_at, now)
+            when = f", resets{reset}" if reset else ""
+            print(f"{name} quota: {fmt(usage.percent)} %{when}", file=stdout)
+        elif usage.warning is None:
+            print(f"{name} quota: no current reading (no such limit, or not read yet)", file=stdout)
+        else:
+            print(f"{name} quota: unknown ({usage.warning})", file=stdout)
 
 
 def cli(
@@ -600,7 +952,7 @@ def cli(
     env: Mapping[str, str] | None = None,
     now: float | None = None,
 ) -> int:
-    """Run ``quota-limit``: set, clear or show the session's cutoff.
+    """Run ``quota-limit``: set, clear or show the session's cutoffs.
 
     Args:
         argv: The arguments after the command name.
@@ -618,44 +970,30 @@ def cli(
         print(USAGE, file=stdout)
         return 0
     try:
-        command, percent, soft, session = _parse(argv, env)
+        args = _parse(argv, env)
     except ValueError as error:
         print(error, file=stderr)
         return 2
     folder = status_dir(env)
-    path = folder / "quota-limits" / f"{session}.json"
-    default = f"the default cutoff of {fmt(DEFAULT_CUTOFF)} % (hard) applies"
+    path = folder / "quota-limits" / f"{args.session}.json"
+    default = (
+        f"the default cutoffs of {fmt(WEEKLY.default)} % (weekly) and "
+        f"{fmt(FIVE_HOUR.default)} % (5-hour), both hard, apply"
+    )
     try:
-        if command == "set":
-            ensure_dir(folder)
-            ensure_dir(path.parent)
-            write_json(path, {"cutoff": percent, "soft": soft, "set_at": now})
-            limit = read_limit(env, session)
-            effect = (
-                "running agents may finish" if limit.soft else "the session is told to wind down"
-            )
-            print(
-                f"Weekly quota cutoff for session {session}: {fmt(limit.cutoff)} % "
-                f"({limit.mode}). From then on new agents are refused and {effect}.",
-                file=stdout,
-            )
-        elif command == "clear":
+        if args.command == "set":
+            _set(env, args, now, stdout)
+        elif args.command == "clear":
             if dir_state(folder) == "unsafe":
                 raise OSError(f"{folder} is unsafe (a link, not a directory or not yours)")
             try:
                 path.unlink()
             except FileNotFoundError:
-                print(f"Session {session}: no limit was set; {default}.", file=stdout)
+                print(f"Session {args.session}: no limit was set; {default}.", file=stdout)
             else:
-                print(f"Session {session}: limit cleared; {default}.", file=stdout)
+                print(f"Session {args.session}: limits cleared; {default}.", file=stdout)
         else:
-            limit = read_limit(env, session)
-            percent, warning = read_quota(env, now)
-            print(f"Cutoff: {fmt(limit.cutoff)} % ({limit.mode}, {limit.source})", file=stdout)
-            if percent is None:
-                print(f"Weekly quota: unknown ({warning})", file=stdout)
-            else:
-                print(f"Weekly quota: {fmt(percent)} %", file=stdout)
+            _show(env, args.session, now, stdout)
     except OSError as error:
         print(f"quota-limit: {error}", file=stderr)
         return 1

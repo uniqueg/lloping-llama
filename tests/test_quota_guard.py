@@ -1,4 +1,4 @@
-"""Tests of the weekly quota guard (``hooks/quota_guard.py``) and its ``bin/quota-limit`` command.
+"""Tests of the quota guard (``hooks/quota_guard.py``) and its ``bin/quota-limit`` command.
 
 Every test uses its own status directory (``CLAUDE_STATUS_DIR`` under ``tmp_path``) and a fixed
 clock, so no test reads or writes the real status line state.
@@ -68,16 +68,18 @@ def reading(
     age: float = 60,
     resets_in: float | None = 86_400,
     session: str = SESSION,
+    quota: guard.Quota = guard.WEEKLY,
     **extra: object,
 ) -> Path:
     """Write a session's quota reading as the status line does, with a matching file time.
 
     Args:
         env: The environment.
-        percent: The weekly percentage.
+        percent: The used percentage.
         age: Seconds since the reading.
-        resets_in: Seconds until the weekly window resets (None: field left out).
+        resets_in: Seconds until the window resets (None: field left out).
         session: The session whose status line writes it.
+        quota: The limit read (default: the weekly one).
         extra: Fields that replace or add to the written ones.
 
     Returns:
@@ -87,7 +89,7 @@ def reading(
     if resets_in is not None:
         data["resets_at"] = NOW + resets_in
     data.update(extra)
-    folder = readings(env)
+    folder = readings(env, quota)
     folder.mkdir(mode=0o700, exist_ok=True)
     path = folder / f"{session}.json"
     path.write_text(json.dumps(data), encoding="utf-8")
@@ -106,16 +108,39 @@ def overwrite(path: Path, text: str) -> None:
     os.utime(path, (NOW, NOW))
 
 
-def readings(env: dict[str, str]) -> Path:
-    """Return the profile's folder of readings (the status directory is created).
+def readings(env: dict[str, str], quota: guard.Quota = guard.WEEKLY) -> Path:
+    """Return the profile's folder of readings of one limit (the status directory is created).
 
     Args:
         env: The environment.
+        quota: The limit (default: the weekly one).
 
     Returns:
         The folder.
     """
-    return status(env) / f"quota-{guard.profile_name(env)}"
+    return status(env) / f"{quota.folder}-{guard.profile_name(env)}"
+
+
+def five_hour(
+    env: dict[str, str],
+    percent: object,
+    age: float = 60,
+    resets_in: float | None = 3_900,
+    session: str = SESSION,
+) -> Path:
+    """Write a session's 5-hour reading as the status line does.
+
+    Args:
+        env: The environment.
+        percent: The used percentage.
+        age: Seconds since the reading.
+        resets_in: Seconds until the 5-hour window resets (None: field left out).
+        session: The session whose status line writes it.
+
+    Returns:
+        The file.
+    """
+    return reading(env, percent, age, resets_in, session, quota=guard.FIVE_HOUR)
 
 
 def event(
@@ -770,6 +795,278 @@ def test_write_json_cleans_up_on_error(tmp_path: Path, monkeypatch: pytest.Monke
     assert list(tmp_path.iterdir()) == []
 
 
+# The 5-hour limit
+
+
+def clock(at: float) -> str:
+    """Return a time of day as the guard prints it.
+
+    Args:
+        at: The time (seconds since the epoch).
+
+    Returns:
+        The local time as ``HH:MM``.
+    """
+    return time.strftime("%H:%M", time.localtime(at))
+
+
+def test_five_hour_defaults(env: dict[str, str]) -> None:
+    """The 5-hour cutoff is 95 %, hard; the weekly one stays 98 %, hard."""
+    assert guard.FIVE_HOUR.default == 95
+    assert guard.WEEKLY.default == 98
+    assert guard.read_limit(env, SESSION, guard.FIVE_HOUR) == guard.Limit(95.0, False, False)
+    assert guard.read_limit(env, SESSION) == guard.Limit(98.0, False, False)
+
+
+def test_read_five_hour_reading(env: dict[str, str]) -> None:
+    """The 5-hour reading has its own folder, with its percentage and reset time."""
+    reading(env, 40)
+    five_hour(env, 60.5)
+    assert guard.read_usage(env, NOW, guard.FIVE_HOUR) == (60.5, NOW + 3_900, None)
+    assert guard.read_usage(env, NOW, guard.WEEKLY) == (40.0, NOW + 86_400, None)
+    assert guard.read_quota(env, NOW) == (40.0, None)
+
+
+@pytest.mark.parametrize("setup", ["missing", "stale", "reset", "future"])
+def test_read_five_hour_absent_is_quiet(env: dict[str, str], setup: str) -> None:
+    """A missing or out-of-date 5-hour reading is normal (no such limit): no warning."""
+    if setup == "stale":
+        five_hour(env, 99, age=guard.STALE_AFTER + 1)
+    elif setup == "reset":
+        five_hour(env, 99, resets_in=-1)
+    elif setup == "future":
+        five_hour(env, 99, age=-guard.CLOCK_SKEW - 1)
+    else:
+        status(env)
+    assert guard.read_usage(env, NOW, guard.FIVE_HOUR) == (None, None, None)
+
+
+@pytest.mark.parametrize("setup", ["not-json", "symlinked"])
+def test_read_five_hour_broken_warns(env: dict[str, str], setup: str) -> None:
+    """A broken or unsafe 5-hour reading gives a warning that names the limit."""
+    if setup == "not-json":
+        overwrite(five_hour(env, 99), "{")
+        needle = "unreadable"
+    else:
+        real = Path(env["CLAUDE_STATUS_DIR"] + "-real")
+        real.mkdir(mode=0o700)
+        os.symlink(real, readings(env, guard.FIVE_HOUR))
+        needle = "unsafe"
+    usage = guard.read_usage(env, NOW, guard.FIVE_HOUR)
+    assert usage.percent is None
+    assert usage.warning is not None
+    assert needle in usage.warning
+    assert "5-hour" in usage.warning
+    reading(env, 50)
+    out = hook(event(), env)[1]
+    assert decision(out) is None
+    assert "5-hour" in (context(out) or "")
+
+
+@pytest.mark.parametrize("order", [(SESSION, OTHER), (OTHER, SESSION)])
+def test_read_broken_reading_outweighs_out_of_date(
+    env: dict[str, str], order: tuple[str, str]
+) -> None:
+    """A broken 5-hour reading warns, whatever the order of an out-of-date one next to it."""
+    broken, old = order
+    overwrite(five_hour(env, 99, session=broken), "{")
+    five_hour(env, 99, resets_in=-1, session=old)
+    warning = guard.read_usage(env, NOW, guard.FIVE_HOUR).warning
+    assert warning is not None
+    assert "unreadable" in warning
+
+
+@pytest.mark.parametrize("tool", ["Agent", "Task", "Workflow"])
+def test_pre_five_hour_cutoff(env: dict[str, str], tool: str) -> None:
+    """At 95 % of the 5-hour quota new agents are refused; the reason says when it resets."""
+    reading(env, 50)
+    five_hour(env, 94.99)
+    assert hook(event(tool=tool), env) == (0, None, "")
+    five_hour(env, 95)
+    out = hook(event(tool=tool), env)[1]
+    assert decision(out) == "deny"
+    reason = out["hookSpecificOutput"]["permissionDecisionReason"]
+    assert "5-hour quota is at 95 %" in reason
+    assert "hard cutoff of 95 %" in reason
+    assert f"resets at {clock(NOW + 3_900)} (in 1 h 5 min)" in reason
+    assert "resume" in reason
+    assert "weekly quota" not in reason
+    assert "--five-hour" in reason
+
+
+def test_pre_five_hour_without_reset_time(env: dict[str, str]) -> None:
+    """Without a reset time the reason still asks to resume after the reset."""
+    reading(env, 50)
+    five_hour(env, 99, resets_in=None)
+    reason = hook(event(), env)[1]["hookSpecificOutput"]["permissionDecisionReason"]
+    assert "5-hour quota is at 99 %" in reason
+    assert "resets at" not in reason
+    assert "resume" in reason
+
+
+@pytest.mark.parametrize(("seconds", "text"), [(59, "in 1 min"), (3_600, "in 1 h"), (0, "now")])
+def test_until(seconds: float, text: str) -> None:
+    """The time to the reset is rounded up to whole minutes."""
+    assert guard.until(NOW + seconds, NOW) == text
+
+
+def test_pre_five_hour_only_reading(env: dict[str, str]) -> None:
+    """Without a weekly reading the 5-hour cutoff still applies; below it, the usual warning."""
+    five_hour(env, 96)
+    assert decision(hook(event(), env)[1]) == "deny"
+    five_hour(env, 20)
+    out = hook(event(), env)[1]
+    assert decision(out) is None
+    assert "no reading of the weekly quota" in (context(out) or "")
+
+
+def test_pre_five_hour_missing_is_silent(env: dict[str, str]) -> None:
+    """Without a 5-hour reading (no such limit) only the weekly cutoff applies, silently."""
+    reading(env, 50)
+    assert hook(event(), env)[1] is None
+    five_hour(env, 99, resets_in=-60)
+    assert hook(event(), env)[1] is None
+
+
+def test_pre_both_crossed(env: dict[str, str]) -> None:
+    """Both limits crossed: the reason names both and the weekly wind-down wins."""
+    reading(env, 99)
+    five_hour(env, 97)
+    reason = hook(event(), env)[1]["hookSpecificOutput"]["permissionDecisionReason"]
+    assert "weekly quota is at 99 %" in reason
+    assert "5-hour quota is at 97 %" in reason
+    assert guard.WIND_DOWN in reason
+    assert "resume" not in reason
+
+
+def test_pre_five_hour_soft_weekly_hard(env: dict[str, str]) -> None:
+    """Each limit keeps its own mode: a soft 5-hour limit doesn't soften the weekly one."""
+    cli(["set", "--five-hour", "80", "--soft", "--session", SESSION], env)
+    reading(env, 50)
+    five_hour(env, 85)
+    reason = hook(event(), env)[1]["hookSpecificOutput"]["permissionDecisionReason"]
+    assert "soft cutoff of 80 % (set for this session)" in reason
+    assert "running agents may finish" in reason
+    assert "wind down" not in reason.lower()
+    assert hook(event(tool="SendMessage"), env)[1] is None
+    reading(env, 98.5)
+    reason = hook(event(), env)[1]["hookSpecificOutput"]["permissionDecisionReason"]
+    assert guard.WIND_DOWN in reason
+
+
+def test_pre_five_hour_send_message(env: dict[str, str]) -> None:
+    """At the hard 5-hour cutoff SendMessage goes ahead with the reminder."""
+    reading(env, 50)
+    five_hour(env, 96)
+    out = hook(event(tool="SendMessage"), env)[1]
+    assert decision(out) is None
+    reminder = context(out) or ""
+    assert "5-hour quota is at 96 %" in reminder
+    assert "save their work and stop" in reminder
+
+
+def test_notice_five_hour_crossing(env: dict[str, str]) -> None:
+    """Each limit's crossing gets its own notice, once."""
+    reading(env, 50)
+    five_hour(env, 95.5)
+    notice = context(hook(event("PostToolUse"), env)[1])
+    assert notice is not None
+    assert "5-hour quota is at 95.5 %" in notice
+    assert f"resets at {clock(NOW + 3_900)}" in notice
+    assert hook(event("PostToolUse"), env)[1] is None
+    reading(env, 98)
+    notice = context(hook(event("PostToolUse"), env)[1])
+    assert notice is not None
+    assert "weekly quota is at 98 %" in notice
+    assert "5-hour" not in notice
+    assert hook(event("PostToolUse"), env)[1] is None
+    # A new 5-hour window, then a new crossing
+    five_hour(env, 2)
+    assert hook(event("PostToolUse"), env)[1] is None
+    five_hour(env, 96)
+    notice = context(hook(event("PostToolUse"), env)[1])
+    assert notice is not None
+    assert "5-hour quota is at 96 %" in notice
+
+
+def test_cli_five_hour(env: dict[str, str]) -> None:
+    """``set --five-hour`` sets the 5-hour cutoff; each ``set`` keeps what it doesn't name."""
+    code, out, err = cli(["set", "--five-hour", "90", "--session", SESSION], env)
+    assert (code, err) == (0, "")
+    assert "5-hour quota cutoff" in out
+    assert "90 %" in out
+    assert guard.read_limit(env, SESSION, guard.FIVE_HOUR) == guard.Limit(90.0, False, True)
+    assert guard.read_limit(env, SESSION) == guard.Limit(98.0, False, False)
+    code, out, _ = cli(["set", "96", "--session", SESSION], env)
+    assert code == 0
+    assert "Weekly quota cutoff" in out
+    assert guard.read_limit(env, SESSION) == guard.Limit(96.0, False, True)
+    assert guard.read_limit(env, SESSION, guard.FIVE_HOUR) == guard.Limit(90.0, False, True)
+    code, out, _ = cli(["set", "97", "--five-hour=92", "--soft", "--session", SESSION], env)
+    assert code == 0
+    assert guard.read_limit(env, SESSION) == guard.Limit(97.0, True, True)
+    assert guard.read_limit(env, SESSION, guard.FIVE_HOUR) == guard.Limit(92.0, True, True)
+    code, out, _ = cli(["clear", "--session", SESSION], env)
+    assert code == 0
+    assert "95 %" in out
+    assert guard.read_limit(env, SESSION, guard.FIVE_HOUR) == guard.Limit(95.0, False, False)
+
+
+def test_cli_set_keeps_unreadable_file_out(env: dict[str, str]) -> None:
+    """A broken limit file is replaced, not merged."""
+    folder = status(env) / "quota-limits"
+    folder.mkdir()
+    (folder / f"{SESSION}.json").write_text("[1]", encoding="utf-8")
+    assert cli(["set", "--five-hour", "91", "--session", SESSION], env)[0] == 0
+    assert guard.read_limit(env, SESSION, guard.FIVE_HOUR).cutoff == 91
+    assert guard.read_limit(env, SESSION) == guard.Limit(98.0, False, False)
+
+
+@pytest.mark.parametrize(
+    "content",
+    ['{"five_hour": 90}', '{"five_hour": {"cutoff": 120}}', '{"five_hour": {"soft": 1}}'],
+)
+def test_limit_five_hour_broken(env: dict[str, str], content: str) -> None:
+    """A broken 5-hour entry falls back to the 5-hour default."""
+    folder = status(env) / "quota-limits"
+    folder.mkdir()
+    (folder / f"{SESSION}.json").write_text(content, encoding="utf-8")
+    assert guard.read_limit(env, SESSION, guard.FIVE_HOUR) == guard.Limit(95.0, False, False)
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["set", "--session", SESSION],
+        ["set", "--five-hour", "--session", SESSION],
+        ["set", "--five-hour", "0", "--session", SESSION],
+        ["set", "--five-hour", "x", "--session", SESSION],
+        ["set", "--five-hour", "90", "--five-hour", "91", "--session", SESSION],
+        ["clear", "--five-hour", "90", "--session", SESSION],
+    ],
+)
+def test_cli_five_hour_usage_errors(env: dict[str, str], args: list[str]) -> None:
+    """Wrong use of ``--five-hour`` exits with 2 and writes nothing."""
+    code, _, err = cli(args, env)
+    assert code == 2
+    assert err
+    assert not (Path(env["CLAUDE_STATUS_DIR"]) / "quota-limits").exists()
+
+
+def test_cli_show_five_hour(env: dict[str, str]) -> None:
+    """``show`` prints both cutoffs and both readings."""
+    code, out, _ = cli(["show", "--session", SESSION], env)
+    assert code == 0
+    assert "5-hour cutoff: 95 % (hard, the kit's default)" in out
+    assert "5-hour quota: no current reading" in out
+    five_hour(env, 33)
+    code, out, _ = cli(["show", "--session", SESSION], env)
+    assert f"5-hour quota: 33 %, resets at {clock(NOW + 3_900)} (in 1 h 5 min)" in out
+    overwrite(five_hour(env, 33), "{")
+    code, out, _ = cli(["show", "--session", SESSION], env)
+    assert "5-hour quota: unknown" in out
+
+
 # Entry points and registration
 
 
@@ -868,3 +1165,6 @@ def test_statusline_writes_reading(tmp_path: Path, config: str | None) -> None:
         check=True,
     )
     assert guard.read_quota(env, time.time())[0] == 97.5
+    # The 5-hour reading goes to its own folder
+    usage = guard.read_usage(env, time.time(), guard.FIVE_HOUR)
+    assert (usage.percent, usage.resets_at, usage.warning) == (5.0, None, None)
