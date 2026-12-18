@@ -201,3 +201,17 @@ def profiles_mapping(tmp_path: Path) -> Path:
     path = tmp_path / "profiles-mapping.yaml"
     path.write_text(PROFILES_MAPPING, encoding="utf-8")
     return path
+
+
+@pytest.fixture
+def no_option_checks(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Turn off the git option checks (#159), for tests of the push and merge checks.
+
+    Those tests reach the push checks through ``git -c``, ``git push -o`` and
+    force pushes to local paths, which the option checks deny or ask about
+    first; ``test_profile_gate_git.py`` tests those verdicts.
+
+    Args:
+        monkeypatch: Pytest's monkeypatch.
+    """
+    monkeypatch.setattr(pg, "git_findings", lambda words, cwd: [])

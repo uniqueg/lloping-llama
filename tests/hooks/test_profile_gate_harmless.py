@@ -188,6 +188,8 @@ def test_pushes_after_harmless_commands_pass(repo: Path, config: Path, command: 
         pytest.param("X=$(git checkout -q -B main) git push origin HEAD", id="in-substitution"),
     ],
 )
+# config-alias and checkout-c are denied by the option checks (alias.*, -c) first
+@pytest.mark.usefixtures("no_option_checks")
 def test_pushes_after_branch_changers_ask(repo: Path, config: Path, command: str) -> None:
     """A command that can switch the branch or change push settings before the push counts."""
     result = run(command, repo, config)

@@ -76,6 +76,7 @@ from profile_gate_common import (
     command_name,
     option_values,
 )
+from profile_gate_git import git_findings
 from profile_gate_switch import branch_doubt, may_switch
 from profile_gate_syntax import (
     OPERATOR_CHARS,
@@ -286,6 +287,8 @@ LEADING_KEYWORDS = frozenset({"{", "!", "then", "do", "else", "elif", "time"})
 GROUP_PREFIXES = LEADING_KEYWORDS | {"begin", "and", "or", "not"}
 # Fish's conditional prefixes: the command after them may not run
 FISH_CONDITIONS = frozenset({"and", "or"})
+# Words after which a literal git starts a command, for literal_git_denials
+LITERAL_PREFIXES = KEYWORDS | GROUP_PREFIXES | {"command", "exec", "env", "nohup", "sudo"}
 # Git options whose separate value is a path, where the shell expands a leading ~
 GIT_PATH_OPTIONS = frozenset({"-C", "--git-dir", "--work-tree"})
 # Most commands that the ``for`` loops of a command line may add by unrolling
@@ -586,6 +589,17 @@ class Action:
 @dataclass(frozen=True)
 class Denied(Action):
     """An action that no profile allows (``gh api`` admin writes, #123).
+
+    Attributes:
+        reason: Why, shown to the user and the agent.
+    """
+
+    reason: str = ""
+
+
+@dataclass(frozen=True)
+class Asked(Action):
+    """An action that asks in every profile (risky git options, #159).
 
     Attributes:
         reason: Why, shown to the user and the agent.
@@ -2662,7 +2676,44 @@ def default_push_remote(git_opts: Sequence[str], ctx: Context) -> str:
 
 
 def git_actions(words: Sequence[str], ctx: Context, depth: int) -> list[Action]:
-    """Find gated actions in a git command.
+    """Find gated actions in a git command: risky options, pushes and aliases.
+
+    Risky options (``profile_gate_git``) are denied or asked about whatever
+    the repository; where they are found, a push whose target can't be told
+    asks instead of hiding their denial.
+
+    Args:
+        words: The words from ``git`` on.
+        ctx: The command's context.
+        depth: The nesting depth (shell strings, aliases).
+
+    Returns:
+        The gated actions.
+
+    Raises:
+        GateError: If a gated action's target can't be determined and the
+            command has no risky option.
+    """
+    risks: list[Action] = []
+    findings = git_findings(words, ctx.cwd)
+    for finding in findings:
+        kind = Denied if finding.verdict == "deny" else Asked
+        risks.append(kind("push", (), "git", reason=finding.reason))
+    try:
+        actions = repo_actions(words, ctx, depth)
+    except GateError as exc:
+        if not risks:
+            raise
+        actions = [Asked("push", (), "git", reason=str(exc))]
+    if any(a.force for a in actions):
+        # The push check names the repository: its denial says it better
+        forced = {f.reason for f in findings if f.force}
+        risks = [r for r in risks if not (isinstance(r, Denied) and r.reason in forced)]
+    return risks + actions
+
+
+def repo_actions(words: Sequence[str], ctx: Context, depth: int) -> list[Action]:
+    """Find the pushes in a git command, through its aliases.
 
     Args:
         words: The words from ``git`` on.
@@ -6236,6 +6287,35 @@ def first_ask(session: str, repo: str) -> bool:
     return True
 
 
+def literal_git_denials(command: str) -> list[str]:
+    """Find the denied git options of a line that the gate can't read as a whole.
+
+    Where a command of the line makes the gate ask (its target can't be
+    told), a denied option elsewhere in the line still denies: each git
+    command written out literally, at the start of a simple command or after
+    a keyword, a wrapper or assignments, is checked on its own.
+
+    Args:
+        command: The command line.
+
+    Returns:
+        The reasons of the denials, if any.
+    """
+    try:
+        commands = simple_commands(tokenize(split_heredocs(command)[0]))
+    except ValueError:
+        return []
+    denials: list[str] = []
+    for words in commands:
+        for j, word in enumerate(words):
+            before = words[j - 1] if j else ""
+            starts = not j or before in LITERAL_PREFIXES or assignment(before) is not None
+            if starts and command_name(word) == "git":
+                findings = git_findings(words[j:], None)
+                denials += [f.reason for f in findings if f.verdict == "deny"]
+    return denials
+
+
 def evaluate(command: str, cwd: Path | None, session: str, config: Path) -> Decision | None:
     """Decide on a Bash command.
 
@@ -6255,11 +6335,17 @@ def evaluate(command: str, cwd: Path | None, session: str, config: Path) -> Deci
             return None
         profiles = load_profiles(config)
     except GateError as exc:
+        denials = literal_git_denials(command)
+        if denials:
+            return Decision("deny", PREFIX + "; ".join(dict.fromkeys(denials)))
         return Decision("ask", PREFIX + str(exc))
     decisions: list[Decision] = []
     for action in actions:
         if isinstance(action, Denied):
             decisions.append(Decision("deny", PREFIX + action.reason))
+            continue
+        if isinstance(action, Asked):
+            decisions.append(Decision("ask", PREFIX + action.reason))
             continue
         if action.force:
             # Never, whatever the profile: force pushes rewrite shared history

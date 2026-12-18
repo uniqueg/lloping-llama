@@ -14,6 +14,9 @@ from conftest import git
 
 import profile_gate as pg
 
+# The option checks have their own tests (test_profile_gate_git.py)
+pytestmark = pytest.mark.usefixtures("no_option_checks")
+
 Result = tuple[str, str] | None
 
 # Remote and refspec of the pushes that must pass after other commands: a bare
