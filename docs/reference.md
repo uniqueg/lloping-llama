@@ -79,7 +79,8 @@ Executable          Needs      Does
 claude-statusline   bash, jq   status line: activity lamp, minutes since the last transcript
                                write, model, directory, 5-hour and 7-day usage with time to
                                reset; saves the status JSON to $CLAUDE_STATUS_DIR (default
-                               /tmp/claude-<uid>/statusline)
+                               /tmp/claude-<uid>/statusline) and the 7-day usage with a
+                               timestamp to quota-<profile>.json there, for the quota guard
 agent-sweep         Linux,     autonomous cleanup of the agent clone root: build outputs,
                     python3    finished clones (after a rescue of unpushed work), recorded
                     >= 3.12,   resources; run hourly by a systemd user timer
@@ -114,6 +115,10 @@ pr-reply            python3    pr-reply --repo <owner>/<repo> --pr <n> --list: o
                                secret-like paths) and sends it on stdin, so no gh call
                                uploads a file; permissions: see below the table; module in
                                lib/pr_reply.py
+quota-limit         python3    quota-limit set <percent> [--soft] | clear | show [--session
+                    >= 3.10    <id>]: the weekly quota cutoff of the current session
+                               ($CLAUDE_CODE_SESSION_ID) for the quota guard; see Hooks,
+                               "Weekly quota cutoff"; module in hooks/quota_guard.py
 claude-notify       bash, jq,  claude-notify "<message>": push notification via ntfy; the URL
                     curl       (and an optional token) come from ~/.config/claude-notify/config
                                (NTFY_URL=..., NTFY_TOKEN=...; override: CLAUDE_NOTIFY_CONFIG),
@@ -317,6 +322,52 @@ settings (`sandbox.filesystem.denyRead`, e.g. `~/**/.env` and `~/**/.env.*` with
 `claude-notify` reads plain `KEY=value` lines (surrounding quotes, CRLF and a missing final
 newline are tolerated), sends the message on stdin, so a message is never read as a file name,
 and passes the headers in a curl config on a file descriptor, so the token isn't in its argv.
+
+### Weekly quota cutoff
+
+```text
+Hook            Event                      Needs                 Does
+--------------  -------------------------  --------------------  ---------------------------------
+quota_guard.py  PreToolUse (Agent, Task,   python3 (3.10+); the  refuses new agents and workflows
+                Workflow, SendMessage);    status line           at or above the weekly quota
+                PostToolUse (all tools);   (claude-statusline)   cutoff; tells the session once
+                UserPromptSubmit                                 when it crosses the cutoff
+```
+
+Agents that keep starting near the end of the weekly quota can use it up, so that you can't send
+a last message. The guard enforces a cutoff instead of leaving it to a rule:
+
+- The cutoff is 98 % of the weekly quota, a hard limit. For one session, set an exact number with
+  `quota-limit set <percent>` (a hard limit) or `quota-limit set <percent> --soft`; `quota-limit
+  clear` goes back to the default and `quota-limit show` prints the cutoff and the current
+  reading. Claude runs these when you ask it to; the session comes from `CLAUDE_CODE_SESSION_ID`
+  (pass `--session <id>` from another terminal). The number applies as it is: no margin is added.
+- At or above the cutoff, `Agent`, `Task` and `Workflow` calls are denied with a reason. A soft
+  limit lets running agents finish (`SendMessage` to them goes ahead). A hard limit also denies
+  `SendMessage` (it can resume stopped agents) and tells the session to wind down now: start no
+  new work, save its state (the `wind-down` skill) and leave the rest for your last messages.
+- After a tool call or on your prompt, the session gets one line of context when it crosses the
+  cutoff, and again only after a new crossing (the usage fell below the cutoff, e.g. in a new
+  weekly window, or the limit changed between soft and hard). Each subagent gets its own notice,
+  where Claude Code passes its `agent_id`.
+
+The weekly percentage comes from the status line, which writes it with a timestamp to
+`quota-<profile>.json` in its status directory (`$CLAUDE_STATUS_DIR`, default
+`/tmp/claude-<uid>/statusline`); `<profile>` is the name of `$CLAUDE_CONFIG_DIR` without leading
+dots (`default` without it), so sessions of one profile share the reading, and two profiles with
+different accounts don't mix. Session limits go to `quota-limits/<session id>.json` and notice
+states to `quota-notices/` next to it. All of these live in a folder that Claude's sandbox can
+write to, so `quota-limit` needs no permission prompt.
+
+The guard never asks and never allows on its own: it denies or says nothing, so it adds no
+permission prompts and skips none. It fails open: without a current reading (the file is missing,
+older than 15 minutes, from before the weekly window reset, unreadable, or the status directory
+is a link or not yours), new agents start, with a one-line warning in Claude's context; an error
+in the hook lets the call through. Its commands in `hooks/hooks.json` end in `|| true`, so even a
+missing script never blocks. It runs after every tool call and costs a Python start each time
+(tens of milliseconds); it writes only when a session crosses the cutoff. The status line refreshes
+the reading only while a session shows it (`refreshInterval`); headless runs (`claude -p`) don't
+refresh it.
 
 ### PreCompact summary instructions
 
