@@ -80,7 +80,8 @@ claude-statusline   bash, jq   status line: activity lamp, minutes since the las
                                write, model, directory, 5-hour and 7-day usage with time to
                                reset; saves the status JSON to $CLAUDE_STATUS_DIR (default
                                /tmp/claude-<uid>/statusline) and the 7-day usage with a
-                               timestamp to quota-<profile>.json there, for the quota guard
+                               timestamp to quota-<profile>/<session>.json there, for the
+                               quota guard
 agent-sweep         Linux,     autonomous cleanup of the agent clone root: build outputs,
                     python3    finished clones (after a rescue of unpushed work), recorded
                     >= 3.12,   resources; run hourly by a systemd user timer
@@ -343,31 +344,40 @@ a last message. The guard enforces a cutoff instead of leaving it to a rule:
   reading. Claude runs these when you ask it to; the session comes from `CLAUDE_CODE_SESSION_ID`
   (pass `--session <id>` from another terminal). The number applies as it is: no margin is added.
 - At or above the cutoff, `Agent`, `Task` and `Workflow` calls are denied with a reason. A soft
-  limit lets running agents finish (`SendMessage` to them goes ahead). A hard limit also denies
-  `SendMessage` (it can resume stopped agents) and tells the session to wind down now: start no
-  new work, save its state (the `wind-down` skill) and leave the rest for your last messages.
+  limit lets running agents finish. A hard limit also tells the session to wind down now: start
+  no new work, tell running agents to save their work and stop, save its state (the `wind-down`
+  skill) and leave the rest for your last messages. `SendMessage` is never denied, because the
+  session needs it to stop its agents; at a hard cutoff it carries a reminder to use it only for
+  that, not to hand out new work.
 - After a tool call or on your prompt, the session gets one line of context when it crosses the
   cutoff, and again only after a new crossing (the usage fell below the cutoff, e.g. in a new
-  weekly window, or the limit changed between soft and hard). Each subagent gets its own notice,
-  where Claude Code passes its `agent_id`.
+  weekly window, or the limit changed between soft and hard). If Claude Code passes a subagent's
+  `agent_id` to the hook (not yet confirmed in a live session), each subagent gets its own notice;
+  otherwise subagents share the session's.
 
-The weekly percentage comes from the status line, which writes it with a timestamp to
-`quota-<profile>.json` in its status directory (`$CLAUDE_STATUS_DIR`, default
-`/tmp/claude-<uid>/statusline`); `<profile>` is the name of `$CLAUDE_CONFIG_DIR` without leading
-dots (`default` without it), so sessions of one profile share the reading, and two profiles with
-different accounts don't mix. Session limits go to `quota-limits/<session id>.json` and notice
+The weekly percentage comes from the status line, which writes each session's reading with a
+timestamp to `quota-<profile>/<session id>.json` in its status directory (`$CLAUDE_STATUS_DIR`,
+default `/tmp/claude-<uid>/statusline`); `<profile>` is the name of `$CLAUDE_CONFIG_DIR` without
+leading dots (`default` without it; keep it ASCII), so two profiles with different accounts
+don't mix. Within a weekly window the usage only rises, so the guard takes the highest current
+reading of the profile: an idle session that keeps showing an old, lower number can't hide a
+busy one's. Session limits go to `quota-limits/<session id>.json` and notice
 states to `quota-notices/` next to it. All of these live in a folder that Claude's sandbox can
 write to, so `quota-limit` needs no permission prompt.
 
-The guard never asks and never allows on its own: it denies or says nothing, so it adds no
-permission prompts and skips none. It fails open: without a current reading (the file is missing,
-older than 15 minutes, from before the weekly window reset, unreadable, or the status directory
-is a link or not yours), new agents start, with a one-line warning in Claude's context; an error
-in the hook lets the call through. Its commands in `hooks/hooks.json` end in `|| true`, so even a
-missing script never blocks. It runs after every tool call and costs a Python start each time
-(tens of milliseconds); it writes only when a session crosses the cutoff. The status line refreshes
-the reading only while a session shows it (`refreshInterval`); headless runs (`claude -p`) don't
-refresh it.
+Set `LLOPING_LLAMA_QUOTA_GUARD=off` in your settings' `env` to turn the guard off, e.g. for an
+account without a weekly limit in its status (then every new agent gets the "no reading"
+warning).
+
+The guard never asks and never allows on its own: it denies or only adds context, so it adds no
+permission prompts and skips none. It fails open: without a current reading (none written, all older
+than 15 minutes, from before the weekly window reset or unreadable, or the status directory is a
+link or not yours), new agents start and `SendMessage` goes ahead, with a one-line warning in
+Claude's context; an error in the hook lets the call through, with a warning too. Its commands in
+`hooks/hooks.json` end in `|| true`, so even a missing script never blocks. It runs after every tool
+call and costs a Python start each time (tens of milliseconds); it writes only when a session
+crosses the cutoff. The status line refreshes the reading only while a session shows it
+(`refreshInterval`); headless runs (`claude -p`) don't refresh it.
 
 ### PreCompact summary instructions
 

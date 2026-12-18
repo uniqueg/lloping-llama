@@ -7,25 +7,29 @@ user can't even send a last message. This hook enforces a cutoff instead of leav
 - ``PreToolUse`` on ``Agent``, ``Task``, ``Workflow`` and ``SendMessage``: at or above the
   cutoff, new agents and workflows are denied with a reason. The cutoff is 98 % by default, or
   the exact number set for the session with ``quota-limit set <n> [--soft]``. A soft limit lets
-  running agents finish (``SendMessage`` passes); a hard one (the default) also refuses
-  ``SendMessage`` and tells the session to wind down now.
+  running agents finish; a hard one (the default) also tells the session to wind down now.
+  ``SendMessage`` is never refused (the session needs it to stop its agents); at a hard cutoff
+  it carries a reminder not to hand out new work.
 - ``PostToolUse`` (every tool) and ``UserPromptSubmit``: one line of context when the session,
   or one of its subagents, crosses the cutoff; again only after a new crossing.
 
-The weekly percentage comes from the status line (``bin/claude-statusline``), which writes it with
-a timestamp to ``quota-<profile>.json`` in its status directory (``$CLAUDE_STATUS_DIR``, default
-``/tmp/claude-<uid>/statusline``); the profile is the name of ``$CLAUDE_CONFIG_DIR``. Session
+The weekly percentage comes from the status line (``bin/claude-statusline``), which writes each
+session's reading with a timestamp to ``quota-<profile>/<session id>.json`` in its status
+directory (``$CLAUDE_STATUS_DIR``, default ``/tmp/claude-<uid>/statusline``); the profile is the
+name of ``$CLAUDE_CONFIG_DIR``, and the highest current reading counts. Session
 limits live in ``quota-limits/<session id>.json`` and notice states in
 ``quota-notices/<session id>[.<agent id>].json`` next to it; ``quota-limit`` writes there from
 Claude's sandbox, so no command of this hook needs a permission prompt.
 
 The hook never answers "ask" or "allow" and fails open: a missing, stale (older than 15 minutes)
 or broken reading lets the call go ahead with a one-line warning, and so does any error, because
-a broken guard must not stop a session from working. Only the Python standard library is used.
+a broken guard must not stop a session from working. ``LLOPING_LLAMA_QUOTA_GUARD=off`` turns it
+off. Only the Python standard library is used.
 """
 
 from __future__ import annotations
 
+import contextlib
 import json
 import math
 import os
@@ -49,19 +53,30 @@ CLOCK_SKEW = 60
 #: Tools that start agents or workflows: refused at or above any cutoff.
 AGENT_TOOLS = frozenset({"Agent", "Task", "Workflow"})
 
-#: Tools refused only at or above a hard cutoff (they resume agents that were stopped).
-HARD_ONLY_TOOLS = frozenset({"SendMessage"})
+#: Tools never refused (the session needs them to tell its agents to stop), but reminded at a
+#: hard cutoff not to hand out new work.
+MESSAGE_TOOLS = frozenset({"SendMessage"})
 
 #: Session and agent ids that may name a file.
-_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
+_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 
 #: Characters that may stay in a profile name; others become ``_``.
 _UNSAFE_NAME = re.compile(r"[^A-Za-z0-9._-]")
+
+#: Values of ``LLOPING_LLAMA_QUOTA_GUARD`` that turn the guard off.
+OFF = frozenset({"off", "0", "false", "no"})
 
 #: State files are tiny; more than this is not read.
 MAX_BYTES = 64 * 1024
 
 PREFIX = "lloping-llama quota_guard: "
+
+#: What a session does at a hard cutoff.
+WIND_DOWN = (
+    "Wind down now: start no new work, tell running agents to save their work and stop, save "
+    "the session's state (the wind-down skill) and leave the rest of the quota for the user's "
+    "last messages."
+)
 
 USAGE = (
     "usage: quota-limit set <percent> [--soft] [--session ID]\n"
@@ -144,7 +159,7 @@ def valid_id(value: object) -> bool:
         value: The id.
 
     Returns:
-        True for 1 to 128 letters, digits, ``_`` and ``-``.
+        True for 1 to 64 letters, digits, ``_`` and ``-``.
     """
     return isinstance(value, str) and _ID.fullmatch(value) is not None
 
@@ -202,7 +217,8 @@ def write_json(path: Path, data: object) -> None:
             json.dump(data, handle)
         os.replace(tmp, path)
     except BaseException:
-        os.unlink(tmp)
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
         raise
 
 
@@ -235,24 +251,18 @@ def _number(value: object) -> float | None:
     return number if math.isfinite(number) else None
 
 
-def read_quota(env: Mapping[str, str], now: float) -> tuple[float | None, str | None]:
-    """Read the profile's current weekly percentage.
+def _reading(path: Path, now: float) -> tuple[float | None, str | None]:
+    """Read one session's quota reading.
 
     Args:
-        env: The environment.
+        path: The reading's file.
         now: The current time (seconds since the epoch).
 
     Returns:
-        The percentage and None, or None and a one-line reason why there is no current reading.
+        The percentage and None, or None and a one-line reason why the reading doesn't count.
     """
-    folder = status_dir(env)
-    if dir_state(folder) == "unsafe":
-        return None, f"the status directory {folder} is unsafe, so the weekly quota is unknown"
-    path = folder / f"quota-{profile_name(env)}.json"
     try:
         data = read_json(path)
-    except FileNotFoundError:
-        return None, f"no reading of the weekly quota yet ({path} is missing)"
     except (OSError, ValueError):
         return None, f"the weekly quota reading {path} is unreadable"
     if not isinstance(data, dict):
@@ -269,6 +279,49 @@ def read_quota(env: Mapping[str, str], now: float) -> tuple[float | None, str | 
     if resets is not None and float(resets) <= now:
         return None, "the weekly window has reset since the last quota reading"
     return percent, None
+
+
+def read_quota(env: Mapping[str, str], now: float) -> tuple[float | None, str | None]:
+    """Read the profile's current weekly percentage.
+
+    Each session's status line writes its own reading to ``quota-<profile>/<session>.json``.
+    Within a weekly window the usage only rises, so the highest current reading counts: an idle
+    session that keeps rewriting an old, lower reading can't hide a busy one's.
+
+    Args:
+        env: The environment.
+        now: The current time (seconds since the epoch).
+
+    Returns:
+        The percentage and None, or None and a one-line reason why there is no current reading.
+    """
+    folder = status_dir(env)
+    readings = folder / f"quota-{profile_name(env)}"
+    for path in (folder, readings):
+        if dir_state(path) == "unsafe":
+            return None, f"the status directory {path} is unsafe, so the weekly quota is unknown"
+    try:
+        entries = list(os.scandir(readings))
+    except OSError:
+        entries = []
+    best: float | None = None
+    warning = f"no reading of the weekly quota yet ({readings} has none)"
+    for entry in entries:
+        if not entry.name.endswith(".json"):
+            continue
+        try:
+            if now - entry.stat(follow_symlinks=False).st_mtime > STALE_AFTER:
+                # Cheap skip of old sessions' files, before they are opened
+                warning = "the last weekly quota reading is not current (status line not refreshed)"
+                continue
+        except OSError:
+            continue
+        percent, problem = _reading(Path(entry.path), now)
+        if percent is None:
+            warning = problem or warning
+        else:
+            best = percent if best is None else max(best, percent)
+    return (best, None) if best is not None else (None, warning)
 
 
 def read_limit(env: Mapping[str, str], session: object) -> Limit:
@@ -314,11 +367,7 @@ def refusal(percent: float, limit: Limit) -> str:
     tail = "Change the limit only if the user asks you to (`quota-limit set <n>`)."
     if limit.soft:
         return f"{head} No new agents or workflows; running agents may finish. {tail}"
-    return (
-        f"{head} No new agents, workflows or resumed agents. Wind down now: start no new work, "
-        "save the session's state (the wind-down skill) and leave the rest of the quota for the "
-        f"user's last messages. {tail}"
-    )
+    return f"{head} No new agents or workflows. {WIND_DOWN} {tail}"
 
 
 def notice(percent: float, limit: Limit) -> str:
@@ -338,10 +387,7 @@ def notice(percent: float, limit: Limit) -> str:
     )
     if limit.soft:
         return f"{head}; running agents may finish."
-    return (
-        f"{head}. Wind down now: start no new work, save the session's state (the wind-down "
-        "skill) and leave the rest of the quota for the user's last messages."
-    )
+    return f"{head}. {WIND_DOWN}"
 
 
 def _output(event_name: str, **fields: str) -> dict[str, Any]:
@@ -369,19 +415,26 @@ def _pre(event: dict[str, Any], env: Mapping[str, str], now: float) -> dict[str,
         A denial, a warning, or None to let the call go on as usual.
     """
     tool = event.get("tool_name")
-    if tool not in AGENT_TOOLS and tool not in HARD_ONLY_TOOLS:
+    if tool not in AGENT_TOOLS and tool not in MESSAGE_TOOLS:
         return None
     percent, warning = read_quota(env, now)
     if percent is None:
-        if tool in HARD_ONLY_TOOLS:
-            return None
         return _output(
             "PreToolUse",
             additionalContext=f"{PREFIX}{warning}; this call is not checked against the cutoff.",
         )
     limit = read_limit(env, event.get("session_id"))
-    if percent < limit.cutoff or (tool in HARD_ONLY_TOOLS and limit.soft):
+    if percent < limit.cutoff or (tool in MESSAGE_TOOLS and limit.soft):
         return None
+    if tool in MESSAGE_TOOLS:
+        return _output(
+            "PreToolUse",
+            additionalContext=(
+                f"{PREFIX}the weekly quota is at {fmt(percent)} %, at or above the hard cutoff "
+                f"of {fmt(limit.cutoff)} % ({limit.source}): use messages to agents only to "
+                "tell them to save their work and stop, never to give them new work."
+            ),
+        )
     return _output(
         "PreToolUse",
         permissionDecision="deny",
@@ -440,7 +493,7 @@ def evaluate(event: object, env: Mapping[str, str], now: float) -> dict[str, Any
     Returns:
         The hook output, or None for no output.
     """
-    if not isinstance(event, dict):
+    if not isinstance(event, dict) or env.get("LLOPING_LLAMA_QUOTA_GUARD", "").lower() in OFF:
         return None
     name = event.get("hook_event_name")
     if name == "PreToolUse":
@@ -469,6 +522,7 @@ def main(
     Returns:
         Always 0: the hook decides through its output and fails open.
     """
+    event: object = None
     try:
         try:
             event = json.load(stdin)
@@ -481,6 +535,10 @@ def main(
             json.dump(result, stdout)
     except Exception as error:  # noqa: BLE001 - fail open: a broken guard must not stop work
         print(f"quota_guard: let the call through after an error: {error!r}", file=stderr)
+        name = event.get("hook_event_name") if isinstance(event, dict) else None
+        if name in ("PreToolUse", "PostToolUse", "UserPromptSubmit"):
+            text = f"{PREFIX}an error in the guard let this call through unchecked: {error!r}"
+            json.dump(_output(str(name), additionalContext=text), stdout)
     return 0
 
 

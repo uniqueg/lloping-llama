@@ -28,8 +28,9 @@ for name in "$session.json" latest.json; do
     printf '%s\n' "$input" >"$tmp" && mv -f "$tmp" "$dir/$name"
 done
 # The weekly percentage with a timestamp, per profile (the name of
-# $CLAUDE_CONFIG_DIR without leading dots), for the quota guard hook
-# (hooks/quota_guard.py derives the same name)
+# $CLAUDE_CONFIG_DIR without leading dots; hooks/quota_guard.py derives the
+# same name, so keep it ASCII) and session, for the quota guard hook, which
+# takes the highest current reading of the profile
 now=$(date +%s)
 profile=${CLAUDE_CONFIG_DIR:-}
 while [[ $profile == */ ]]; do profile=${profile%/}; done
@@ -40,8 +41,10 @@ profile=${profile//[^A-Za-z0-9._-]/_}
 quota=$(jq -c --argjson now "$now" --arg s "$session" '
   .rate_limits.seven_day // {} | select((.used_percentage | type) == "number")
   | {used_percentage, resets_at, updated_at: $now, session_id: $s}' <<<"$input" 2>/dev/null)
-if [[ -n $quota ]] && tmp=$(mktemp "$dir/.tmp.XXXXXX"); then
-    printf '%s\n' "$quota" >"$tmp" && mv -f "$tmp" "$dir/quota-$profile.json"
+qdir=$dir/quota-$profile
+if [[ -n $quota ]] && mkdir -p "$qdir" && [[ -O $qdir && ! -L $qdir ]] \
+    && chmod 700 "$qdir" && tmp=$(mktemp "$qdir/.tmp.XXXXXX"); then
+    printf '%s\n' "$quota" >"$tmp" && mv -f "$tmp" "$qdir/${session//[^A-Za-z0-9_-]/_}.json"
 fi
 # The first status ever received, kept to check which fields exist
 if [[ ! -e $dir/raw.json ]] && tmp=$(mktemp "$dir/.tmp.XXXXXX"); then

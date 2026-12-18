@@ -14,8 +14,8 @@ and project work. It ships:
   to-dos, fixed-width tables.
 - **Hooks** that block Slack messages to channels, groups and anyone you haven't allowed, apply
   your repository profiles to pushes and merges, run semgrep and ast-grep before every `git push`,
-  keep file tools off `.env` files, and send a push notification when Claude waits for a
-  permission.
+  keep file tools off `.env` files, refuse new agents and workflows at the weekly quota cutoff,
+  and send a push notification when Claude waits for a permission.
 - **Global rules** to import into your user memory (see [Rules](rules.md)).
 - **A status line** that shows the model, the directory, activity and your usage limits.
 - **An overlay template**: the structure of a private repository for everything that is yours

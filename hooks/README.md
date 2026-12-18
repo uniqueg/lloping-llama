@@ -9,7 +9,7 @@ slack_send_guard.py   PreToolUse on slack_send_message and slack_schedule_messag
                       the people file, and auto-sent messages without the auto-send note
 exit_plan_guard.py    PreToolUse on ExitPlanMode: holds the plan, once per turn, while the
                       user's last message asks Claude a question or offers material
-quota_guard.py        PreToolUse on Agent, Task, Workflow and SendMessage: refuses new agents
+quota_guard.py        PreToolUse on Agent, Task and Workflow: refuses new agents
                       at or above the weekly quota cutoff (98 % or the session's
                       `quota-limit`); PostToolUse and UserPromptSubmit: tells the session once
                       when it crosses the cutoff; bin/quota-limit sets the session's cutoff

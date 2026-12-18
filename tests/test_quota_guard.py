@@ -67,15 +67,17 @@ def reading(
     percent: object,
     age: float = 60,
     resets_in: float | None = 86_400,
+    session: str = SESSION,
     **extra: object,
 ) -> Path:
-    """Write the profile's quota file as the status line does.
+    """Write a session's quota reading as the status line does, with a matching file time.
 
     Args:
         env: The environment.
         percent: The weekly percentage.
         age: Seconds since the reading.
         resets_in: Seconds until the weekly window resets (None: field left out).
+        session: The session whose status line writes it.
         extra: Fields that replace or add to the written ones.
 
     Returns:
@@ -85,9 +87,35 @@ def reading(
     if resets_in is not None:
         data["resets_at"] = NOW + resets_in
     data.update(extra)
-    path = status(env) / f"quota-{guard.profile_name(env)}.json"
+    folder = readings(env)
+    folder.mkdir(mode=0o700, exist_ok=True)
+    path = folder / f"{session}.json"
     path.write_text(json.dumps(data), encoding="utf-8")
+    os.utime(path, (NOW - age, NOW - age))
     return path
+
+
+def overwrite(path: Path, text: str) -> None:
+    """Replace a reading's content, keeping its file time.
+
+    Args:
+        path: The reading.
+        text: The new content.
+    """
+    path.write_text(text, encoding="utf-8")
+    os.utime(path, (NOW, NOW))
+
+
+def readings(env: dict[str, str]) -> Path:
+    """Return the profile's folder of readings (the status directory is created).
+
+    Args:
+        env: The environment.
+
+    Returns:
+        The folder.
+    """
+    return status(env) / f"quota-{guard.profile_name(env)}"
 
 
 def event(
@@ -239,6 +267,7 @@ def test_read_quota_without_reset_time(env: dict[str, str]) -> None:
         ("bad-reset", "unreadable"),
         ("directory", "unreadable"),
         ("symlinked-dir", "unsafe"),
+        ("symlinked-readings", "unsafe"),
         ("dir-is-file", "unsafe"),
     ],
 )
@@ -253,17 +282,15 @@ def test_read_quota_unusable(env: dict[str, str], setup: str, needle: str) -> No
     elif setup == "future":
         reading(env, 99, age=-guard.CLOCK_SKEW - 1)
     elif setup == "not-json":
-        reading(env, 99).write_text("{", encoding="utf-8")
+        overwrite(reading(env, 99), "{")
     elif setup == "list":
-        reading(env, 99).write_text("[]", encoding="utf-8")
+        overwrite(reading(env, 99), "[]")
     elif setup == "string-percent":
         reading(env, "99")
     elif setup == "bool-percent":
         reading(env, True)
     elif setup == "nan-percent":
-        reading(env, 99).write_text(
-            f'{{"used_percentage": NaN, "updated_at": {NOW}}}', encoding="utf-8"
-        )
+        overwrite(reading(env, 99), f'{{"used_percentage": NaN, "updated_at": {NOW}}}')
     elif setup == "negative":
         reading(env, -1)
     elif setup == "no-time":
@@ -271,14 +298,19 @@ def test_read_quota_unusable(env: dict[str, str], setup: str, needle: str) -> No
     elif setup == "bad-reset":
         reading(env, 99, resets_at="soon")
     elif setup == "directory":
-        (status(env) / f"quota-{guard.profile_name(env)}.json").mkdir()
+        reading(env, 99).unlink()
+        (readings(env) / f"{SESSION}.json").mkdir()
+        os.utime(readings(env) / f"{SESSION}.json", (NOW, NOW))
     elif setup == "symlinked-dir":
         real = Path(env["CLAUDE_STATUS_DIR"] + "-real")
         real.mkdir(mode=0o700)
         os.symlink(real, env["CLAUDE_STATUS_DIR"])
-        (real / f"quota-{guard.profile_name(env)}.json").write_text(
-            json.dumps({"used_percentage": 99, "updated_at": NOW}), encoding="utf-8"
-        )
+        reading(env, 99)
+    elif setup == "symlinked-readings":
+        real = Path(env["CLAUDE_STATUS_DIR"] + "-real")
+        real.mkdir(mode=0o700)
+        os.symlink(real, readings(env))
+        reading(env, 99)
     elif setup == "dir-is-file":
         Path(env["CLAUDE_STATUS_DIR"]).write_text("", encoding="utf-8")
     percent, warning = guard.read_quota(env, NOW)
@@ -358,7 +390,7 @@ def test_limit_broken_file(env: dict[str, str], content: str) -> None:
     assert guard.read_limit(env, SESSION) == guard.Limit(98.0, False, False)
 
 
-@pytest.mark.parametrize("session", [None, "", "../x", "a/b", "x" * 200, 5])
+@pytest.mark.parametrize("session", [None, "", "../x", "a/b", "x" * 65, 5])
 def test_limit_invalid_session(env: dict[str, str], session: object) -> None:
     """An invalid session id never names a file: the default applies."""
     assert guard.read_limit(env, session) == guard.Limit(98.0, False, False)
@@ -424,15 +456,52 @@ def test_pre_soft_limit(env: dict[str, str]) -> None:
     assert hook(event(tool="SendMessage"), env)[1] is None
 
 
-def test_pre_hard_limit_refuses_send_message(env: dict[str, str]) -> None:
-    """Under a hard limit, resuming agents with SendMessage is refused too."""
+def test_pre_send_message_never_refused(env: dict[str, str]) -> None:
+    """SendMessage is never denied: a reminder at a hard cutoff, a warning without a reading."""
     reading(env, 99)
-    assert decision(hook(event(tool="SendMessage"), env)[1]) == "deny"
+    out = hook(event(tool="SendMessage"), env)[1]
+    assert decision(out) is None
+    reminder = context(out)
+    assert reminder is not None
+    assert "save their work and stop" in reminder
     reading(env, 50)
     assert hook(event(tool="SendMessage"), env)[1] is None
-    # Without a reading, messages to agents pass without a warning
     reading(env, 99).unlink()
-    assert hook(event(tool="SendMessage"), env)[1] is None
+    out = hook(event(tool="SendMessage"), env)[1]
+    assert decision(out) is None
+    assert context(out) is not None
+
+
+def test_read_quota_highest_current_reading(env: dict[str, str]) -> None:
+    """With several sessions of one profile the highest current reading counts."""
+    reading(env, 98.5, session=SESSION)
+    reading(env, 60, session=OTHER, age=1)
+    assert guard.read_quota(env, NOW) == (98.5, None)
+    assert decision(hook(event(session=OTHER), env)[1]) == "deny"
+    # Old sessions' files and files from before the reset don't count; broken ones are skipped
+    reading(env, 99.9, session="old", age=guard.STALE_AFTER + 1)
+    reading(env, 99.8, session="before-reset", resets_in=-1)
+    (readings(env) / "broken.json").write_text("{", encoding="utf-8")
+    os.utime(readings(env) / "broken.json", (NOW, NOW))
+    (readings(env) / "notes.txt").write_text("", encoding="utf-8")
+    assert guard.read_quota(env, NOW) == (98.5, None)
+
+
+def test_read_quota_vanishing_file(env: dict[str, str], monkeypatch: pytest.MonkeyPatch) -> None:
+    """A file that disappears while the folder is listed is skipped."""
+    path = reading(env, 50)
+    real_scandir = os.scandir
+
+    def scandir(folder: Path) -> list[os.DirEntry[str]]:
+        entries = list(real_scandir(folder))
+        path.unlink()
+        return entries
+
+    monkeypatch.setattr(os, "scandir", scandir)
+    percent, warning = guard.read_quota(env, NOW)
+    assert percent is None
+    assert warning is not None
+    assert "no reading" in warning
 
 
 @pytest.mark.parametrize("setup", ["missing", "stale"])
@@ -465,7 +534,7 @@ def test_pre_never_asks_or_allows(env: dict[str, str]) -> None:
         reading(env, percent)
         for tool in ("Agent", "Workflow", "SendMessage", "Bash"):
             outputs.append(hook(event(tool=tool), env)[1])
-    status(env).joinpath(f"quota-{guard.profile_name(env)}.json").unlink()
+    reading(env, 1).unlink()
     outputs.append(hook(event(), env)[1])
     assert {decision(out) for out in outputs} <= {None, "deny"}
 
@@ -576,8 +645,23 @@ def test_main_fails_open(env: dict[str, str], monkeypatch: pytest.MonkeyPatch) -
 
     monkeypatch.setattr(guard, "evaluate", boom)
     code, out, err = hook(event(), env)
-    assert (code, out) == (0, None)
+    assert code == 0
+    assert decision(out) is None
+    assert "boom" in (context(out) or "")
     assert "boom" in err
+    code, out, _ = hook(event("Stop"), env)
+    assert (code, out) == (0, None)
+
+
+@pytest.mark.parametrize("value", ["off", "OFF", "0", "false", "no"])
+def test_guard_turned_off(env: dict[str, str], value: str) -> None:
+    """``LLOPING_LLAMA_QUOTA_GUARD=off`` turns the guard off."""
+    reading(env, 99.9)
+    env["LLOPING_LLAMA_QUOTA_GUARD"] = value
+    assert hook(event(), env)[1] is None
+    assert hook(event("PostToolUse"), env)[1] is None
+    env["LLOPING_LLAMA_QUOTA_GUARD"] = "on"
+    assert decision(hook(event(), env)[1]) == "deny"
 
 
 def test_main_uses_real_environment_and_clock(
@@ -747,7 +831,9 @@ def test_hooks_json_registration() -> None:
 
 
 @pytest.mark.skipif(shutil.which("jq") is None, reason="jq is needed by the status line")
-@pytest.mark.parametrize("config", [None, "/home/a/.claude-work/", "/home/a/my profile!"])
+@pytest.mark.parametrize(
+    "config", [None, "/home/a/.claude-work/", "/home/a/my profile!", "/", "/home/a/..."]
+)
 def test_statusline_writes_reading(tmp_path: Path, config: str | None) -> None:
     """The status line writes the weekly percentage where the guard reads it."""
     env = {"CLAUDE_STATUS_DIR": str(tmp_path / "status")}
@@ -769,7 +855,7 @@ def test_statusline_writes_reading(tmp_path: Path, config: str | None) -> None:
     )
     percent, warning = guard.read_quota(env, time.time())
     assert (percent, warning) == (97.5, None)
-    path = tmp_path / "status" / f"quota-{guard.profile_name(env)}.json"
+    path = tmp_path / "status" / f"quota-{guard.profile_name(env)}" / f"{SESSION}.json"
     assert json.loads(path.read_text(encoding="utf-8"))["session_id"] == SESSION
     # Without a weekly reading the file is left as it is
     payload["rate_limits"] = {"five_hour": {"used_percentage": 5}}
