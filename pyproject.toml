@@ -72,6 +72,7 @@ known-first-party = [
   "profile_gate_git",
   "profile_gate_switch",
   "profile_gate_syntax",
+  "quota_guard",
   "slack_send_guard",
 ]
 
