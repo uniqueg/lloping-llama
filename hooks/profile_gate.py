@@ -76,7 +76,7 @@ from profile_gate_common import (
     command_name,
     option_values,
 )
-from profile_gate_git import git_findings
+from profile_gate_git import git_findings, help_only
 from profile_gate_switch import branch_doubt, may_switch
 from profile_gate_syntax import (
     OPERATOR_CHARS,
@@ -2700,6 +2700,9 @@ def git_actions(words: Sequence[str], ctx: Context, depth: int) -> list[Action]:
         # Kind "push" only fills the field: evaluate decides Denied and Asked
         # by their class, whatever the repository
         risks.append(kind("push", (), "git", finding.force, reason=finding.reason))
+    if help_only(words):
+        # git prints the usage and acts on nothing
+        return risks
     try:
         actions = repo_actions(words, ctx, depth)
     except GateError as exc:

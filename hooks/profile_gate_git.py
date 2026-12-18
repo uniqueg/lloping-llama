@@ -75,6 +75,11 @@ PROGRAM_KEYS = (
     "core.pager",
     "core.sshcommand",
     "core.worktree",
+    "gc.recentobjectshook",
+    "gpg.ssh.defaultkeycommand",
+    "guitool.*.cmd",
+    "imap.tunnel",
+    "interactive.difffilter",
     "credential.*helper",
     "credential.helper",
     "diff.*.command",
@@ -93,6 +98,7 @@ PROGRAM_KEYS = (
     "protocol.*allow",
     "remote.*.receivepack",
     "remote.*.uploadpack",
+    "remote.*.vcs",
     "sendemail.*",
     "sequence.editor",
     "submodule.*.update",
@@ -341,7 +347,7 @@ FETCH = Spec(
         "recurse-submodules-default",
         "submodule-prefix",
     ),
-    known=_longs("update-head-ok", "update-shallow"),
+    known=_longs("recurse-submodules", "update-head-ok", "update-shallow"),
 )
 PULL = Spec(
     short_values="josX",
@@ -367,7 +373,7 @@ INIT = Spec(
         "template", "separate-git-dir", "object-format", "ref-format", "initial-branch"
     ),
 )
-WORKTREE = Spec(short_values="bB", long_values=_longs("reason", "orphan"))
+WORKTREE = Spec(short_values="bB", long_values=_longs("reason"), known=_longs("orphan"))
 FORMAT_PATCH = Spec(
     short_values="ov",
     long_values=_longs(
@@ -451,6 +457,8 @@ def git_findings(words: Sequence[str], cwd: Path | None) -> list[Finding]:
     if i >= len(words):
         return findings
     sub, args = words[i], list(words[i + 1 :])
+    if asks_for_help(sub, args):
+        return findings
     check = SUBCOMMANDS.get(sub)
     if check is not None:
         findings += check(args, base, with_c)
@@ -461,6 +469,43 @@ def git_findings(words: Sequence[str], cwd: Path | None) -> list[Finding]:
     if sub in RUNNERS:
         findings.append(Finding("ask", RUNNERS[sub]))
     return findings
+
+
+def help_only(words: Sequence[str]) -> bool:
+    """Tell whether a git command line only prints help (see ``asks_for_help``).
+
+    Args:
+        words: The words from ``git`` on.
+
+    Returns:
+        Whether the subcommand after the global options is a help form.
+    """
+    i = 1
+    while i < len(words) and words[i].startswith("-"):
+        i += 2 if words[i] in GLOBAL_VALUE_OPTIONS else 1
+    return i < len(words) and asks_for_help(words[i], words[i + 1 :])
+
+
+def asks_for_help(sub: str, args: Sequence[str]) -> bool:
+    """Tell whether a git command only prints help and runs nothing.
+
+    ``git help <sub>``, and a builtin given ``-h`` or ``--help`` as an option
+    (not as another option's value): git prints the usage and exits before
+    it acts. Aliases aren't builtins, so ``-h`` passed to one still counts.
+
+    Args:
+        sub: The subcommand.
+        args: The words after it.
+
+    Returns:
+        Whether the command is a help form.
+    """
+    if sub == "help":
+        return True
+    if sub not in BUILTINS:
+        return False
+    parsed = parse(args, HELP_SPECS.get(sub, Spec()))
+    return any(o.name in ("-h", "--help") for o in parsed.options)
 
 
 def join(base: Path | None, value: str) -> Path | None:
@@ -917,3 +962,24 @@ SUBCOMMANDS: dict[str, Check] = {
     "submodule": _submodule,
     "config": _config,
 } | {sub: _program_options_only(sub) for sub in PROGRAM_OPTIONS}
+# Which options of a subcommand take values, to tell -h the option from -h a value
+HELP_SPECS = {
+    "clone": CLONE,
+    "push": PUSH,
+    "send-pack": PUSH,
+    "archive": ARCHIVE,
+    "worktree": WORKTREE,
+    "format-patch": FORMAT_PATCH,
+    "rebase": REBASE,
+    "config": CONFIG,
+    "bundle": BUNDLE,
+} | {sub: spec for sub, (spec, _) in PROGRAM_OPTIONS.items()}
+# git's builtins that the gate checks or that it may see with -h; git never
+# lets an alias shadow one
+BUILTINS = (
+    frozenset(SUBCOMMANDS)
+    | EXT_COMMANDS
+    | frozenset(RUNNERS)
+    | {"branch", "checkout", "cherry-pick", "commit", "log", "merge", "reset", "revert"}
+    | {"show", "status", "switch", "tag"}
+)

@@ -645,3 +645,69 @@ def test_every_git_rule_of_the_settings_example_has_a_case() -> None:
         r for r in rules if r not in NOT_COVERED and r not in tested and key(r) not in families
     ]
     assert missing == []
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git worktree add -h",
+        "git clone -h",
+        "git format-patch -h",
+        "git archive -h",
+        "git bundle create -h",
+        "git push -h",
+        "git push --help",
+        "git push -f -h",
+        "git clone -u evil -h",
+        "git -C .. worktree add -h",
+        "git rebase -h",
+        "git config -h",
+        "git config --help",
+        "git difftool --help",
+        "git filter-branch -h",
+        "git help worktree",
+        "git help clone",
+        "git help -a",
+    ],
+)
+def test_help_never_objects(project: Path, config: Path, command: str) -> None:
+    """Help forms print usage and run nothing: no prompt, no denial (#159)."""
+    assert verdict(command, project, config) is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        # -h as an option's value: the command runs
+        "git clone -u evil -b -h url d",
+        "git push --force -o -h origin feature",
+        # global options still count
+        "git -c core.sshCommand=evil clone -h",
+    ],
+)
+def test_help_lookalikes_still_count(project: Path, config: Path, command: str) -> None:
+    """``-h`` that git reads as a value, or risky global options, still count."""
+    assert verdict(command, project, config) == "deny"
+
+
+@pytest.mark.parametrize(
+    ("command", "expected"),
+    [
+        # --orphan is a flag; the path after it is the worktree's
+        ("git worktree add --orphan /outside/gh-pages", "ask"),
+        ("git worktree add --orphan ../gh-pages", "ask"),
+        # --recurse-submodules is a flag of fetch and pull, not an abbreviation
+        ("git fetch --recurse-submodules --upload-pack=x origin", "deny"),
+        ("git pull --recurse-submodules --upload-pack=x origin main", "deny"),
+        # keys that run commands
+        ("git config gpg.ssh.defaultKeyCommand evil", "deny"),
+        ("git config interactive.diffFilter evil", "deny"),
+        ("git config imap.tunnel evil", "deny"),
+        ("git config gc.recentObjectsHook evil", "deny"),
+        ("git config guitool.x.cmd evil", "deny"),
+        ("git config remote.origin.vcs evil", "deny"),
+    ],
+)
+def test_review_findings(project: Path, config: Path, command: str, expected: str) -> None:
+    """Parser and key gaps found in review (#164)."""
+    assert verdict(command, project, config) == expected

@@ -326,7 +326,9 @@ deny     git config with --global, --system, --file or -f (reads too),
          credential helpers, *.program, diff.external, diff.*.textconv, diff.*.command,
          merge.*.driver, filter.*, include.path, includeIf.*, remote.*.uploadpack,
          remote.*.receivepack, protocol.*allow, submodule.*.update, trailer commands,
-         mergetool.*, difftool.*, sendemail.*, sequence.editor, browsers and man viewers
+         mergetool.*, difftool.*, sendemail.*, sequence.editor, browsers and man viewers,
+         gpg.ssh.defaultKeyCommand, interactive.diffFilter, imap.tunnel, guitool.*.cmd,
+         gc.recentObjectsHook, remote.*.vcs
          (the full list: PROGRAM_KEYS in hooks/profile_gate_git.py)
 deny     force pushes (--force, -f, --force-with-lease, --force-if-includes, --mirror,
          +refspec), also to a local path
@@ -356,6 +358,11 @@ subcommand's own `-c` (`git log -c`, `git switch -c`), `git rev-parse --git-dir`
 commands in the line (`echo 'git -c a=b'`, here-document bodies, commit messages). Git aliases are
 checked after git expands them. Where another command of the line makes the gate ask (e.g. a push
 whose branch it can't tell), the denied options of every `git` written out in the line still deny.
+
+Help passes: `git help <sub>`, and `-h` or `--help` given to a builtin as an option (`git worktree
+add -h`, `git clone -h`, `git push --help`), since git prints the usage and acts on nothing. A `-h`
+that git reads as another option's value (`git clone -b -h ...`) doesn't count, and the global
+options before the subcommand (`git -c ... clone -h`) still do.
 
 The text rules for git in your settings (`git -c *`, `git * -c *=*`, `git *--upload-pack*`, `git
 clone *-qu*`, `git* archive *-o*`, `git* worktree add *`, `git *--git-dir*`, `git clone *..*`, the
