@@ -29,7 +29,7 @@ check "statusline shows model, directory and usage" grep -q 'Opus · repo · 5h 
 check "statusline saves the session status" test -s "$work/status/s1.json"
 check "statusline saves latest.json" cmp -s "$work/status/s1.json" "$work/status/latest.json"
 check "statusline writes no quota reading without a weekly reading" \
-    test ! -e "$work/status/quota-default"
+    test -z "$(find "$work/status" -maxdepth 1 -name 'quota-*')"
 weekly='{"session_id":"s1","rate_limits":{"seven_day":{"used_percentage":97.5,"resets_at":4102444800}}}'
 CLAUDE_CONFIG_DIR=/x/.work CLAUDE_STATUS_DIR="$work/status" bash "$root/bin/claude-statusline" \
     <<<"$weekly" >/dev/null

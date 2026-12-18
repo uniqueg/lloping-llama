@@ -71,6 +71,9 @@ MAX_BYTES = 64 * 1024
 
 PREFIX = "lloping-llama quota_guard: "
 
+#: Why a reading that is too old (or ahead of the clock) doesn't count.
+NOT_CURRENT = "the last weekly quota reading is not current (status line not refreshed)"
+
 #: What a session does at a hard cutoff.
 WIND_DOWN = (
     "Wind down now: start no new work, tell running agents to save their work and stop, save "
@@ -275,7 +278,7 @@ def _reading(path: Path, now: float) -> tuple[float | None, str | None]:
         return None, f"the weekly quota reading {path} is unreadable"
     age = now - updated
     if age > STALE_AFTER or age < -CLOCK_SKEW:
-        return None, "the last weekly quota reading is not current (status line not refreshed)"
+        return None, NOT_CURRENT
     if resets is not None and float(resets) <= now:
         return None, "the weekly window has reset since the last quota reading"
     return percent, None
@@ -312,7 +315,7 @@ def read_quota(env: Mapping[str, str], now: float) -> tuple[float | None, str | 
         try:
             if now - entry.stat(follow_symlinks=False).st_mtime > STALE_AFTER:
                 # Cheap skip of old sessions' files, before they are opened
-                warning = "the last weekly quota reading is not current (status line not refreshed)"
+                warning = NOT_CURRENT
                 continue
         except OSError:
             continue

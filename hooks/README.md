@@ -11,7 +11,8 @@ exit_plan_guard.py    PreToolUse on ExitPlanMode: holds the plan, once per turn,
                       user's last message asks Claude a question or offers material
 quota_guard.py        PreToolUse on Agent, Task and Workflow: refuses new agents
                       at or above the weekly quota cutoff (98 % or the session's
-                      `quota-limit`); PostToolUse and UserPromptSubmit: tells the session once
+                      `quota-limit`); on SendMessage: never refuses, reminds at a hard
+                      cutoff to only stop agents; PostToolUse and UserPromptSubmit: tells the session once
                       when it crosses the cutoff; bin/quota-limit sets the session's cutoff
 precompact_instructions.py
                       PreCompact (manual and auto): prints compact-instructions.md as the
