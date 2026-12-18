@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Claude Code status line: shows the model, the directory and the usage of
 # the 5-hour and 7-day limits, and saves the status JSON so that Claude can
-# read its quota and pace its agents.
+# read its quota and pace its agents. The weekly usage also goes, with a
+# timestamp, to quota-<profile>/<session id>.json, which the quota guard hook
+# reads.
 #
 # Claude Code passes the session status as JSON on stdin. The script writes
 # it to $CLAUDE_STATUS_DIR/<session id>.json and latest.json (default
@@ -26,6 +28,29 @@ for name in "$session.json" latest.json; do
     tmp=$(mktemp "$dir/.tmp.XXXXXX") || break
     printf '%s\n' "$input" >"$tmp" && mv -f "$tmp" "$dir/$name"
 done
+# The weekly percentage with a timestamp, per profile (the name of
+# $CLAUDE_CONFIG_DIR without leading dots; hooks/quota_guard.py derives the
+# same name, so keep it ASCII) and session, for the quota guard hook, which
+# takes the highest current reading of the profile
+now=$(date +%s)
+profile=${CLAUDE_CONFIG_DIR:-}
+while [[ $profile == */ ]]; do profile=${profile%/}; done
+profile=${profile##*/}
+while [[ $profile == .* ]]; do profile=${profile#.}; done
+profile=${profile//[^A-Za-z0-9._-]/_}
+[[ -n $profile ]] || profile=default
+quota=$(jq -c --argjson now "$now" --arg s "$session" '
+  .rate_limits.seven_day // {} | select((.used_percentage | type) == "number")
+  | {used_percentage, resets_at, updated_at: $now, session_id: $s}' <<<"$input" 2>/dev/null)
+qdir=$dir/quota-$profile
+if [[ -n $quota ]] && mkdir -p "$qdir" && [[ -O $qdir && ! -L $qdir ]] \
+    && chmod 700 "$qdir" && tmp=$(mktemp "$qdir/.tmp.XXXXXX"); then
+    printf '%s\n' "$quota" >"$tmp" && mv -f "$tmp" "$qdir/${session//[^A-Za-z0-9_-]/_}.json"
+    # Now and then, remove readings older than a weekly window (8 days)
+    if ((RANDOM % 100 == 0)); then
+        find "$qdir" -maxdepth 1 -name '*.json' -mmin +11520 -delete 2>/dev/null
+    fi
+fi
 # The first status ever received, kept to check which fields exist
 if [[ ! -e $dir/raw.json ]] && tmp=$(mktemp "$dir/.tmp.XXXXXX"); then
     printf '%s\n' "$input" >"$tmp" && mv -f "$tmp" "$dir/raw.json"
@@ -55,7 +80,7 @@ fi
 
 # Usage per limit, with the time left until it resets (e.g., -1d2h38m,
 # -2h5m, -47m: leading zero units are left out)
-jq -r --argjson now "$(date +%s)" --arg lamp "$lamp" --arg last "$last" '
+jq -r --argjson now "$now" --arg lamp "$lamp" --arg last "$last" '
   def left(t):
     if t == null then ""
     else ([t - $now, 0] | max | floor / 60 | floor) as $m

@@ -73,7 +73,10 @@ The path is the marketplace's clone, which `/plugin marketplace update` keeps cu
 from a checkout, use `~/.local/share/lloping-llama/bin/claude-statusline`. If your
 Claude Code configuration lives elsewhere (`CLAUDE_CONFIG_DIR`), adjust the path. The script also
 saves the status JSON to `/tmp/claude-<uid>/statusline/` (or `$CLAUDE_STATUS_DIR`), so that Claude
-can read its own usage and pace its agents.
+can read its own usage and pace its agents, and the weekly usage to `quota-<profile>/` there,
+which the quota guard hook reads to refuse new agents at the cutoff (see
+[Reference](reference.md#weekly-quota-cutoff)). Without the status line the guard can't enforce
+the cutoff and only warns.
 
 ## Select the output style
 
