@@ -144,6 +144,11 @@ class Spec:
     short_optional: str = ""
 
 
+# A subcommand's check: its arguments, the directory it runs in (None if
+# unknown) and whether -C named it
+Check = Callable[[Sequence[str], Path | None, bool], list[Finding]]
+
+
 @dataclass(frozen=True)
 class Option:
     """One parsed option.
@@ -549,70 +554,16 @@ def _clone(args: Sequence[str], base: Path | None, with_c: bool) -> list[Finding
         "git clone",
     )
     for names, why in (
-        (("--reference", "--reference-if-able"), "borrows objects from another repository"),
-        (("--recurse-submodules", "--recursive"), "fetches every submodule's URL"),
+        (("--reference-if-able", "--reference"), "borrows objects from another repository"),
+        (("--recursive", "--recurse-submodules"), "fetches every submodule's URL"),
         (("--bundle-uri",), "fetches a bundle from another URL first"),
     ):
         if p.has(*names):
-            findings.append(Finding("ask", f"`git clone {names[0]}` {why}"))
+            findings.append(Finding("ask", f"`git clone {names[-1]}` {why}"))
     target = p.positionals[1] if len(p.positionals) > 1 else None
     if with_c or (target is not None and ".." in Path(target).parts):
         findings += path_findings(target or ".", base, "`git clone`")
     return findings
-
-
-def _fetch(args: Sequence[str], base: Path | None, with_c: bool) -> list[Finding]:
-    """Check ``git fetch`` (its ``-u`` is ``--update-head-ok``).
-
-    Args:
-        args: The words after the subcommand.
-        base: Unused.
-        with_c: Unused.
-
-    Returns:
-        The findings.
-    """
-    return _program_options(
-        parse(args, FETCH),
-        {("--upload-pack",): "runs the given program as the remote's upload-pack"},
-        "git fetch",
-    )
-
-
-def _pull(args: Sequence[str], base: Path | None, with_c: bool) -> list[Finding]:
-    """Check ``git pull``.
-
-    Args:
-        args: The words after the subcommand.
-        base: Unused.
-        with_c: Unused.
-
-    Returns:
-        The findings.
-    """
-    return _program_options(
-        parse(args, PULL),
-        {("--upload-pack",): "runs the given program as the remote's upload-pack"},
-        "git pull",
-    )
-
-
-def _ls_remote(args: Sequence[str], base: Path | None, with_c: bool) -> list[Finding]:
-    """Check ``git ls-remote``.
-
-    Args:
-        args: The words after the subcommand.
-        base: Unused.
-        with_c: Unused.
-
-    Returns:
-        The findings.
-    """
-    return _program_options(
-        parse(args, LS_REMOTE),
-        {("-u", "--upload-pack"): "runs the given program as the remote's upload-pack"},
-        "git ls-remote",
-    )
 
 
 def _push(args: Sequence[str], base: Path | None, with_c: bool) -> list[Finding]:
@@ -657,24 +608,6 @@ def _push(args: Sequence[str], base: Path | None, with_c: bool) -> list[Finding]
     return findings
 
 
-def _send_pack(args: Sequence[str], base: Path | None, with_c: bool) -> list[Finding]:
-    """Check ``git send-pack``.
-
-    Args:
-        args: The words after the subcommand.
-        base: Unused.
-        with_c: Unused.
-
-    Returns:
-        The findings.
-    """
-    return _program_options(
-        parse(args, PUSH),
-        {("--receive-pack", "--exec"): "runs the given program as the remote's receive-pack"},
-        "git send-pack",
-    )
-
-
 def _archive(args: Sequence[str], base: Path | None, with_c: bool) -> list[Finding]:
     """Check ``git archive``.
 
@@ -692,29 +625,6 @@ def _archive(args: Sequence[str], base: Path | None, with_c: bool) -> list[Findi
     )
     for value in p.values("-o", "--output"):
         findings += path_findings(value, base, "`git archive -o`")
-    return findings
-
-
-def _init(args: Sequence[str], base: Path | None, with_c: bool) -> list[Finding]:
-    """Check ``git init``: a new repository has no hooks, so only its options count.
-
-    Args:
-        args: The words after the subcommand.
-        base: Unused.
-        with_c: Unused.
-
-    Returns:
-        The findings.
-    """
-    p = parse(args, INIT)
-    findings = _program_options(
-        p,
-        {
-            ("--template",): "copies hooks from the template folder",
-            ("--separate-git-dir",): "puts the repository elsewhere",
-        },
-        "git init",
-    )
     return findings
 
 
@@ -839,8 +749,8 @@ CONFIG_VERBS = {
 def _config(args: Sequence[str], base: Path | None, with_c: bool) -> list[Finding]:
     """Check ``git config``: writes that apply elsewhere or run programs.
 
-    Reads pass, also of the global and system files; ``--file`` and ``-f``
-    are denied for every operation.
+    Local reads pass; ``--global``, ``--system``, ``--file`` and ``-f`` are
+    denied for every operation, as the settings' text rules did.
 
     Args:
         args: The words after the subcommand.
@@ -873,21 +783,25 @@ def _config(args: Sequence[str], base: Path | None, with_c: bool) -> list[Findin
         verb = "write"
     else:
         verb = "read"
-    if verb == "read":
-        return []
     if p.has("--global", "--system"):
+        # Reads too, as the settings' text rules did: agents need neither
         return [
             Finding(
                 "deny",
-                "`git config --global`/`--system` changes git for every repository: change "
-                "the repository's own config instead",
+                "`git config --global`/`--system` reads or changes git's settings for every "
+                "repository: use the repository's own config",
             )
         ]
+    if verb == "read":
+        return []
     if verb == "remove":
         return []
-    keys = words[-1:] if verb == "rename" else words[:1]
     if verb == "rename":
-        keys = [f"{k}.x" for k in keys] + [f"{k}.x.y" for k in keys]
+        # The new section name: its keys (section.key, section.sub.key) count
+        section = words[-1:]
+        keys = [f"{k}.x" for k in section] + [f"{k}.x.y" for k in section]
+    else:
+        keys = words[:1]
     if verb == "write" and not words:
         return [Finding("deny", "`git config --edit` opens an editor on the config")]
     risky = [k for k in keys if program_key(k)]
@@ -932,6 +846,44 @@ def _glob(pattern: str, key: str) -> bool:
     return re.fullmatch(regex, key) is not None
 
 
+UPLOAD_PACK = "runs the given program as the remote's upload-pack"
+RECEIVE_PACK = "runs the given program as the remote's receive-pack"
+# Subcommands whose only risky options run a program or set up a repository
+# elsewhere: their options spec, and option names (the last one is shown) with
+# what each does. ``fetch -u`` is ``--update-head-ok``, harmless
+PROGRAM_OPTIONS: dict[str, tuple[Spec, dict[tuple[str, ...], str]]] = {
+    "fetch": (FETCH, {("--upload-pack",): UPLOAD_PACK}),
+    "pull": (PULL, {("--upload-pack",): UPLOAD_PACK}),
+    "ls-remote": (LS_REMOTE, {("-u", "--upload-pack"): UPLOAD_PACK}),
+    "send-pack": (PUSH, {("--receive-pack", "--exec"): RECEIVE_PACK}),
+    # A new repository has no hooks, so only these options count
+    "init": (
+        INIT,
+        {
+            ("--template",): "copies hooks from the template folder",
+            ("--separate-git-dir",): "puts the repository elsewhere",
+        },
+    ),
+}
+
+
+def _program_options_only(sub: str) -> Check:
+    """Make the check of a subcommand listed in ``PROGRAM_OPTIONS``.
+
+    Args:
+        sub: The subcommand.
+
+    Returns:
+        A check that denies the subcommand's listed options.
+    """
+    spec, options = PROGRAM_OPTIONS[sub]
+
+    def check(args: Sequence[str], base: Path | None, with_c: bool) -> list[Finding]:
+        return _program_options(parse(args, spec), options, f"git {sub}")
+
+    return check
+
+
 def _program_options(
     parsed: Parsed, options: dict[tuple[str, ...], str], what: str
 ) -> list[Finding]:
@@ -939,7 +891,8 @@ def _program_options(
 
     Args:
         parsed: The parsed arguments.
-        options: Option names (first is shown) and what each does.
+        options: Option names (the last one, the long name by convention, is
+            shown) and what each does.
         what: The command, for the message.
 
     Returns:
@@ -952,16 +905,10 @@ def _program_options(
     ]
 
 
-Check = Callable[[Sequence[str], Path | None, bool], list[Finding]]
 SUBCOMMANDS: dict[str, Check] = {
     "clone": _clone,
-    "fetch": _fetch,
-    "pull": _pull,
-    "ls-remote": _ls_remote,
     "push": _push,
-    "send-pack": _send_pack,
     "archive": _archive,
-    "init": _init,
     "worktree": _worktree,
     "bundle": _bundle,
     "format-patch": _format_patch,
@@ -969,4 +916,4 @@ SUBCOMMANDS: dict[str, Check] = {
     "bisect": _bisect,
     "submodule": _submodule,
     "config": _config,
-}
+} | {sub: _program_options_only(sub) for sub in PROGRAM_OPTIONS}

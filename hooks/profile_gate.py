@@ -2695,10 +2695,11 @@ def git_actions(words: Sequence[str], ctx: Context, depth: int) -> list[Action]:
             command has no risky option.
     """
     risks: list[Action] = []
-    findings = git_findings(words, ctx.cwd)
-    for finding in findings:
+    for finding in git_findings(words, ctx.cwd):
         kind = Denied if finding.verdict == "deny" else Asked
-        risks.append(kind("push", (), "git", reason=finding.reason))
+        # Kind "push" only fills the field: evaluate decides Denied and Asked
+        # by their class, whatever the repository
+        risks.append(kind("push", (), "git", finding.force, reason=finding.reason))
     try:
         actions = repo_actions(words, ctx, depth)
     except GateError as exc:
@@ -2707,8 +2708,7 @@ def git_actions(words: Sequence[str], ctx: Context, depth: int) -> list[Action]:
         actions = [Asked("push", (), "git", reason=str(exc))]
     if any(a.force for a in actions):
         # The push check names the repository: its denial says it better
-        forced = {f.reason for f in findings if f.force}
-        risks = [r for r in risks if not (isinstance(r, Denied) and r.reason in forced)]
+        risks = [r for r in risks if not r.force]
     return risks + actions
 
 

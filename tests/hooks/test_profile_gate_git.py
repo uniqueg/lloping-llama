@@ -13,7 +13,9 @@ objection: every verdict comes from the option checks. No test calls GitHub.
 
 from __future__ import annotations
 
+import json
 import os
+import re
 from pathlib import Path
 
 import pytest
@@ -118,6 +120,8 @@ RULES = [
     ("git*sshCommand*", "git config set core.sshCommand evil", "deny"),
     ("git*config *--global*", "git config --global user.name x", "deny"),
     ("git*config *--global*", "git config --global --unset user.name", "deny"),
+    ("git*config *--global*", "git config --global --get core.hooksPath", "deny"),
+    ("git*config *--global*", "git config get --global user.email", "deny"),
     ("git*config *--system*", "git config --system core.editor x", "deny"),
     ("git*config *--file*", "git config --file /x a.b c", "deny"),
     ("git*config *--file*", "git config --file=/x --list", "deny"),
@@ -154,6 +158,27 @@ RULES = [
     ("git* config *helper*", "git config credential.helper evil", "deny"),
     ("git* config *askPass*", "git config core.askPass evil", "deny"),
     ("git* config *.program*", "git config gpg.ssh.program evil", "deny"),
+    # the settings example's spellings of the same families
+    ("git* clone -vu*", "git clone -vu evil url d", "deny"),
+    ("git* clone * -vu*", "git clone url d -vuevil", "deny"),
+    ("git* clone -nu*", "git clone -nu evil url d", "deny"),
+    ("git* clone * -nu*", "git clone url d -nu evil", "deny"),
+    ("git* clone -lc*", "git clone -lc a.b=c url d", "deny"),
+    ("git* clone * -lc*", "git clone url d -lca.b=c", "deny"),
+    ("git* clone -sc*", "git clone -sc a.b=c url d", "deny"),
+    ("git* clone * -sc*", "git clone url d -sc a.b=c", "deny"),
+    ("git* push -uvf*", "git push -uvf origin feature", "deny"),
+    ("git* push * -uvf*", "git push origin -uvf feature", "deny"),
+    ("git* push -vuf*", "git push -vuf origin feature", "deny"),
+    ("git* push * -vuf*", "git push origin -vuf feature", "deny"),
+    ("git* push -6f*", "git push -6f origin feature", "deny"),
+    ("git* push * -6f*", "git push origin -6f feature", "deny"),
+    ("git* config *--global*", "git -C . config --global user.name x", "deny"),
+    ("git* config *--system*", "git -C . config --system user.name x", "deny"),
+    ("git* config *--file*", "git -C . config --file /x a.b c", "deny"),
+    ("git* config *askpass*", "git config core.askpass evil", "deny"),
+    ("git* config -f *", "git -C . config -f /x a.b c", "deny"),
+    ("git* config * -f *", "git config --add -f /x a.b c", "deny"),
     # ask rules
     ("git clone *--u*", "git clone --u=evil url d", "deny"),
     ("git clone *--co*", "git clone --co a.b=c url d", "deny"),
@@ -250,10 +275,7 @@ def test_every_rule_still_catches_its_command(
         # git *--template*, *--config*, *--exec-path*: other subcommands' options
         "git commit --template=msg.txt",
         "git log --grep=--config",
-        # git*config *--global*: reads, and local writes of plain keys
-        "git config --global --get user.name",
-        "git config --global --get-regexp 'url\\..*'",
-        "git config get --global user.email",
+        # git config: local reads and writes of plain keys
         "git config --show-origin --list",
         "git config user.email a@b",
         "git config --local commit.gpgsign false",
@@ -285,8 +307,6 @@ def test_false_positives_of_the_text_rules_pass(project: Path, config: Path, com
         # git -C * init *: a new repository has no hooks; its risky options are denied
         "git -C /elsewhere init -q",
         "git init -q /elsewhere/x",
-        # git config *--global*: reads change nothing
-        "git config --global --get core.hooksPath",
         # git * -c *=*, git *--config*: the text of other commands in the line
         "echo 'git -c a=b' | grep -c x=",
         "printf '%s\\n' 'git push --force' > notes.txt",
@@ -307,14 +327,18 @@ def test_loosened_on_purpose(project: Path, config: Path, command: str) -> None:
 )
 def test_denials_survive_a_line_that_asks(project: Path, config: Path, command: str) -> None:
     """A denied option elsewhere in a line wins over another command's doubt."""
-    assert verdict(command, project, config) == "deny"
+    decision = pg.evaluate(command, project, "s1", config)
+    assert decision is not None
+    assert decision.verdict == "deny"
+    assert "`git -c` sets configuration" in decision.reason
 
 
 def test_literal_git_denials() -> None:
     """Only git at the start of a simple command counts; unreadable lines find nothing."""
     assert pg.literal_git_denials("echo git -c a=b") == []
-    assert pg.literal_git_denials("A=1 git -c a=b log")
-    assert pg.literal_git_denials("sudo git -c a=b log")
+    for command in ("A=1 git -c a=b log", "sudo git -c a=b log", "do git -c a=b log"):
+        (reason,) = pg.literal_git_denials(command)
+        assert reason.startswith("`git -c` sets configuration"), command
     assert pg.literal_git_denials("echo 'unbalanced") == []
     assert pg.literal_git_denials("git worktree add /elsewhere") == []
 
@@ -578,8 +602,11 @@ def test_gate_errors_without_findings_still_raise(
     ctx = pg.Context(project)
     with pytest.raises(GateError):
         pg.git_actions(["git", "status"], ctx, 0)
-    actions = pg.git_actions(["git", "-c", "a.b=c", "status"], ctx, 0)
-    assert [type(a).__name__ for a in actions] == ["Denied", "Asked"]
+    denied, asked = pg.git_actions(["git", "-c", "a.b=c", "status"], ctx, 0)
+    assert isinstance(denied, pg.Denied)
+    assert denied.reason.startswith("`git -c` sets configuration")
+    assert isinstance(asked, pg.Asked)
+    assert asked.reason == "unclear"
 
 
 def test_main_reports_asks(project: Path, config: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -591,3 +618,30 @@ def test_main_reports_asks(project: Path, config: Path, monkeypatch: pytest.Monk
     )
     assert '"permissionDecision": "ask"' in out
     assert "outside the folders" in out
+
+
+# Git rules of the settings example that the gate doesn't cover (they stay)
+NOT_COVERED = {"git* push * -d *", "git* push *--del*", "git* push -d *"}
+
+
+def test_every_git_rule_of_the_settings_example_has_a_case() -> None:
+    """Each git Bash rule of templates/settings.example.json is in RULES, or a family member is.
+
+    A rule family shares its text up to the option (``git* push -uf*`` and
+    ``git push *-uf*``); a new rule outside every family fails here.
+    """
+    settings = Path(__file__).resolve().parents[2] / "templates" / "settings.example.json"
+    permissions = json.loads(settings.read_text(encoding="utf-8"))["permissions"]
+    rules = [
+        r[5:-1] for kind in ("ask", "deny") for r in permissions[kind] if r.startswith("Bash(git")
+    ]
+    tested = {rule for rule, _, _ in RULES}
+
+    def key(rule: str) -> str:
+        return re.sub(r"^git\*? (?:\* )?|[ *'\"]", "", rule)
+
+    families = {key(r) for r in tested}
+    missing = [
+        r for r in rules if r not in NOT_COVERED and r not in tested and key(r) not in families
+    ]
+    assert missing == []
