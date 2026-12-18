@@ -322,9 +322,23 @@ def _number(value: object) -> float | None:
     return number if math.isfinite(number) else None
 
 
-def _reading(
-    path: Path, now: float, quota: Quota
-) -> tuple[float | None, float | None, str | None, bool]:
+class Reading(NamedTuple):
+    """One session's reading of a limit, or why it doesn't count.
+
+    Attributes:
+        percent: The percentage, or None if the reading doesn't count.
+        resets_at: When its window resets, or None.
+        problem: Why it doesn't count (one line), or None.
+        broken: True if it is unreadable; False if it is only out of date.
+    """
+
+    percent: float | None
+    resets_at: float | None = None
+    problem: str | None = None
+    broken: bool = False
+
+
+def _reading(path: Path, now: float, quota: Quota) -> Reading:
     """Read one session's reading of a limit.
 
     Args:
@@ -333,16 +347,15 @@ def _reading(
         quota: The limit.
 
     Returns:
-        The percentage and its reset time, or None for both and a one-line reason why the
-        reading doesn't count, with True if the reading is only out of date (not broken).
+        The reading.
     """
-    broken = f"the {quota.label} quota reading {path} is unreadable"
+    broken = Reading(None, None, f"the {quota.label} quota reading {path} is unreadable", True)
     try:
         data = read_json(path)
     except (OSError, ValueError):
-        return None, None, broken, False
+        return broken
     if not isinstance(data, dict):
-        return None, None, broken, False
+        return broken
     percent = _number(data.get("used_percentage"))
     updated = _number(data.get("updated_at"))
     resets = data.get("resets_at")
@@ -353,13 +366,15 @@ def _reading(
         or updated is None
         or (resets is not None and reset_at is None)
     ):
-        return None, None, broken, False
+        return broken
     age = now - updated
     if age > STALE_AFTER or age < -CLOCK_SKEW:
-        return None, None, NOT_CURRENT.format(label=quota.label), True
+        return Reading(None, problem=NOT_CURRENT.format(label=quota.label))
     if reset_at is not None and reset_at <= now:
-        return None, None, f"the {quota.label} window has reset since the last quota reading", True
-    return percent, reset_at, None, False
+        return Reading(
+            None, problem=f"the {quota.label} window has reset since the last quota reading"
+        )
+    return Reading(percent, reset_at)
 
 
 def read_usage(env: Mapping[str, str], now: float, quota: Quota) -> Usage:
@@ -391,47 +406,33 @@ def read_usage(env: Mapping[str, str], now: float, quota: Quota) -> Usage:
         entries = list(os.scandir(readings))
     except OSError:
         entries = []
-    found: list[tuple[float, float | None]] = []
-    # Why there is no current reading: broken readings outweigh out-of-date ones
-    broken: str | None = None
-    out_of_date = f"no reading of the {quota.label} quota yet ({readings} has none)"
+    found: list[Reading] = []
+    problems: list[Reading] = []
     for entry in entries:
         if not entry.name.endswith(".json"):
             continue
         try:
             if now - entry.stat(follow_symlinks=False).st_mtime > STALE_AFTER:
                 # Cheap skip of old sessions' files, before they are opened
-                out_of_date = NOT_CURRENT.format(label=quota.label)
+                problems.append(Reading(None, problem=NOT_CURRENT.format(label=quota.label)))
                 continue
         except OSError:
             continue
-        percent, resets, problem, only_old = _reading(Path(entry.path), now, quota)
-        if percent is None:
-            if only_old:
-                out_of_date = problem or out_of_date
-            else:
-                broken = problem
-        else:
-            found.append((percent, resets))
+        reading = _reading(Path(entry.path), now, quota)
+        (problems if reading.percent is None else found).append(reading)
     if found:
-        return Usage(*max(found, key=lambda pair: pair[0]), None)
-    if broken is not None:
-        return Usage(None, None, broken)
-    return Usage(None, None, None if quota.optional else out_of_date)
-
-
-def read_quota(env: Mapping[str, str], now: float) -> tuple[float | None, str | None]:
-    """Read the profile's current weekly percentage.
-
-    Args:
-        env: The environment.
-        now: The current time (seconds since the epoch).
-
-    Returns:
-        The percentage and None, or None and a one-line reason why there is no current reading.
-    """
-    usage = read_usage(env, now, WEEKLY)
-    return usage.percent, usage.warning
+        best = max(found, key=lambda reading: reading.percent or 0.0)
+        return Usage(best.percent, best.resets_at, None)
+    # Why there is no current reading: a broken reading outweighs out-of-date ones, which are
+    # normal for an optional limit
+    for reading in problems:
+        if reading.broken:
+            return Usage(None, None, reading.problem)
+    if quota.optional:
+        return Usage(None, None, None)
+    if problems:
+        return Usage(None, None, problems[-1].problem)
+    return Usage(None, None, f"no reading of the {quota.label} quota yet ({readings} has none)")
 
 
 def _limit_file(env: Mapping[str, str], session: object) -> dict[str, Any]:
@@ -510,7 +511,11 @@ def reset_text(resets_at: float | None, now: float) -> str:
     """
     if resets_at is None:
         return ""
-    return f" at {time.strftime('%H:%M', time.localtime(resets_at))} ({until(resets_at, now)})"
+    try:
+        clock = time.strftime("%H:%M", time.localtime(resets_at))
+    except (OverflowError, OSError, ValueError):  # beyond the platform's clock
+        return f" ({until(resets_at, now)})"
+    return f" at {clock} ({until(resets_at, now)})"
 
 
 def crossings(
@@ -667,6 +672,18 @@ def _pre(event: dict[str, Any], env: Mapping[str, str], now: float) -> dict[str,
     )
 
 
+def _state_key(quota: Quota) -> str:
+    """Return the key of a limit's state in a notice file.
+
+    Args:
+        quota: The limit.
+
+    Returns:
+        ``state`` for the weekly limit (the key from before the 5-hour limit), else its key.
+    """
+    return "state" if quota is WEEKLY else quota.key
+
+
 def _notice(event: dict[str, Any], env: Mapping[str, str], now: float) -> dict[str, Any] | None:
     """Decide on a PostToolUse or UserPromptSubmit event: notice once per crossing of a limit.
 
@@ -720,18 +737,6 @@ def _notice(event: dict[str, Any], env: Mapping[str, str], now: float) -> dict[s
     if not new:
         return None
     return _output(str(event["hook_event_name"]), additionalContext=notice(new, now))
-
-
-def _state_key(quota: Quota) -> str:
-    """Return the key of a limit's state in a notice file.
-
-    Args:
-        quota: The limit.
-
-    Returns:
-        ``state`` for the weekly limit (the key from before the 5-hour limit), else its key.
-    """
-    return "state" if quota is WEEKLY else quota.key
 
 
 def evaluate(event: object, env: Mapping[str, str], now: float) -> dict[str, Any] | None:

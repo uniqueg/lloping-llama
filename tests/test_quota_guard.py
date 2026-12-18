@@ -121,6 +121,20 @@ def readings(env: dict[str, str], quota: guard.Quota = guard.WEEKLY) -> Path:
     return status(env) / f"{quota.folder}-{guard.profile_name(env)}"
 
 
+def weekly(env: dict[str, str], now: float) -> tuple[float | None, str | None]:
+    """Read the weekly usage.
+
+    Args:
+        env: The environment.
+        now: The clock.
+
+    Returns:
+        The percentage and the warning.
+    """
+    usage = guard.read_usage(env, now, guard.WEEKLY)
+    return usage.percent, usage.warning
+
+
 def five_hour(
     env: dict[str, str],
     percent: object,
@@ -266,13 +280,13 @@ def test_status_dir_default_and_override() -> None:
 def test_read_quota_fresh(env: dict[str, str]) -> None:
     """A fresh reading gives the percentage and no warning."""
     reading(env, 42.5)
-    assert guard.read_quota(env, NOW) == (42.5, None)
+    assert weekly(env, NOW) == (42.5, None)
 
 
 def test_read_quota_without_reset_time(env: dict[str, str]) -> None:
     """A reading without a reset time still counts."""
     reading(env, 50, resets_in=None)
-    assert guard.read_quota(env, NOW) == (50.0, None)
+    assert weekly(env, NOW) == (50.0, None)
 
 
 @pytest.mark.parametrize(
@@ -338,7 +352,7 @@ def test_read_quota_unusable(env: dict[str, str], setup: str, needle: str) -> No
         reading(env, 99)
     elif setup == "dir-is-file":
         Path(env["CLAUDE_STATUS_DIR"]).write_text("", encoding="utf-8")
-    percent, warning = guard.read_quota(env, NOW)
+    percent, warning = weekly(env, NOW)
     assert percent is None
     assert warning is not None
     assert needle in warning
@@ -350,7 +364,7 @@ def test_read_quota_other_owner(env: dict[str, str], monkeypatch: pytest.MonkeyP
     reading(env, 99)
     other = os.getuid() + 1
     monkeypatch.setattr(os, "getuid", lambda: other)
-    percent, warning = guard.read_quota(env, NOW)
+    percent, warning = weekly(env, NOW)
     assert percent is None
     assert warning is not None
     assert "unsafe" in warning
@@ -501,7 +515,7 @@ def test_read_quota_highest_current_reading(env: dict[str, str]) -> None:
     """With several sessions of one profile the highest current reading counts."""
     reading(env, 98.5, session=SESSION)
     reading(env, 60, session=OTHER, age=1)
-    assert guard.read_quota(env, NOW) == (98.5, None)
+    assert weekly(env, NOW) == (98.5, None)
     assert decision(hook(event(session=OTHER), env)[1]) == "deny"
     # Old sessions' files and files from before the reset don't count; broken ones are skipped
     reading(env, 99.9, session="old", age=guard.STALE_AFTER + 1)
@@ -509,7 +523,7 @@ def test_read_quota_highest_current_reading(env: dict[str, str]) -> None:
     (readings(env) / "broken.json").write_text("{", encoding="utf-8")
     os.utime(readings(env) / "broken.json", (NOW, NOW))
     (readings(env) / "notes.txt").write_text("", encoding="utf-8")
-    assert guard.read_quota(env, NOW) == (98.5, None)
+    assert weekly(env, NOW) == (98.5, None)
 
 
 def test_read_quota_vanishing_file(env: dict[str, str], monkeypatch: pytest.MonkeyPatch) -> None:
@@ -523,7 +537,7 @@ def test_read_quota_vanishing_file(env: dict[str, str], monkeypatch: pytest.Monk
         return entries
 
     monkeypatch.setattr(os, "scandir", scandir)
-    percent, warning = guard.read_quota(env, NOW)
+    percent, warning = weekly(env, NOW)
     assert percent is None
     assert warning is not None
     assert "no reading" in warning
@@ -824,7 +838,18 @@ def test_read_five_hour_reading(env: dict[str, str]) -> None:
     five_hour(env, 60.5)
     assert guard.read_usage(env, NOW, guard.FIVE_HOUR) == (60.5, NOW + 3_900, None)
     assert guard.read_usage(env, NOW, guard.WEEKLY) == (40.0, NOW + 86_400, None)
-    assert guard.read_quota(env, NOW) == (40.0, None)
+    assert weekly(env, NOW) == (40.0, None)
+
+
+def test_reset_far_ahead_still_refuses(env: dict[str, str]) -> None:
+    """A reset time beyond the platform's clock still refuses, without a time of day."""
+    reading(env, 50)
+    five_hour(env, 96, resets_in=1e20)
+    out = hook(event(), env)[1]
+    assert decision(out) == "deny"
+    reason = out["hookSpecificOutput"]["permissionDecisionReason"]
+    assert "resets (in " in reason
+    assert cli(["show", "--session", SESSION], env)[0] == 0
 
 
 @pytest.mark.parametrize("setup", ["missing", "stale", "reset", "future"])
@@ -963,6 +988,22 @@ def test_pre_five_hour_send_message(env: dict[str, str]) -> None:
     reminder = context(out) or ""
     assert "5-hour quota is at 96 %" in reminder
     assert "save their work and stop" in reminder
+
+
+def test_notice_legacy_state_file(env: dict[str, str]) -> None:
+    """A notice file from before the 5-hour limit keeps its weekly state: no repeat notice."""
+    reading(env, 99)
+    folder = status(env) / "quota-notices"
+    folder.mkdir()
+    (folder / f"{SESSION}.json").write_text(
+        json.dumps({"state": "above-hard", "percent": 98.5, "updated_at": NOW - 60}),
+        encoding="utf-8",
+    )
+    assert hook(event("PostToolUse"), env)[1] is None
+    five_hour(env, 97)
+    notice = context(hook(event("PostToolUse"), env)[1])
+    assert notice is not None
+    assert "weekly" not in notice.split(".")[0]
 
 
 def test_notice_five_hour_crossing(env: dict[str, str]) -> None:
@@ -1150,7 +1191,7 @@ def test_statusline_writes_reading(tmp_path: Path, config: str | None) -> None:
         text=True,
         check=True,
     )
-    percent, warning = guard.read_quota(env, time.time())
+    percent, warning = weekly(env, time.time())
     assert (percent, warning) == (97.5, None)
     path = tmp_path / "status" / f"quota-{guard.profile_name(env)}" / f"{SESSION}.json"
     assert json.loads(path.read_text(encoding="utf-8"))["session_id"] == SESSION
@@ -1164,7 +1205,7 @@ def test_statusline_writes_reading(tmp_path: Path, config: str | None) -> None:
         text=True,
         check=True,
     )
-    assert guard.read_quota(env, time.time())[0] == 97.5
+    assert weekly(env, time.time())[0] == 97.5
     # The 5-hour reading goes to its own folder
     usage = guard.read_usage(env, time.time(), guard.FIVE_HOUR)
     assert (usage.percent, usage.resets_at, usage.warning) == (5.0, None, None)

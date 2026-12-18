@@ -51,7 +51,7 @@ save_reading() {
     if [[ -n $reading ]] && mkdir -p "$qdir" && [[ -O $qdir && ! -L $qdir ]] \
         && chmod 700 "$qdir" && tmp=$(mktemp "$qdir/.tmp.XXXXXX"); then
         printf '%s\n' "$reading" >"$tmp" && mv -f "$tmp" "$qdir/${session//[^A-Za-z0-9_-]/_}.json"
-        # Now and then, remove readings older than a weekly window (8 days)
+        # Now and then, remove readings older than 8 days (a weekly window)
         if ((RANDOM % 100 == 0)); then
             find "$qdir" -maxdepth 1 -name '*.json' -mmin +11520 -delete 2>/dev/null
         fi
