@@ -7,8 +7,9 @@ repository each one targets and answers `deny` or `ask` where the profile doesn'
 or where a merge touches [guarded paths](#guarded-paths). In every profile it also denies the `gh
 api` calls agents never make: merges, deletes, and writes of settings, secrets, access, keys and
 webhooks, GraphQL mutations outside an allow-list, and body files outside a few folders (see [Hard
-denies](#hard-denies)). See [GitLab](#gitlab) for `glab` and
-GitLab remotes.
+denies](#hard-denies)), and it denies or asks before git options that run a program, change
+configuration that applies elsewhere, force a push or write outside the allowed folders (see [Git
+options](#git-options)). See [GitLab](#gitlab) for `glab` and GitLab remotes.
 
 It never answers `allow`. An action the profile allows is left to your other permission rules
 (settings, auto mode, your global rules), so the gate can only add restrictions.
@@ -40,7 +41,10 @@ profiles file. Set the variable in your user settings (`~/.claude/settings.json`
 
 `PROFILE_GATE_FILE_ROOTS` is optional: it names the folders, besides Claude Code's temporary
 folder, that `gh api` body files may come from (see [Hard denies](#hard-denies)). Set it to the
-folder of your agents' clones if they keep reply files there.
+folder of your agents' clones if they keep reply files there. `PROFILE_GATE_WRITE_ROOTS`, also
+optional, names the folders that git may write to without asking, besides the project and the
+temporary folders (see [Git options](#git-options)); set it to the folders your sandbox lets agents
+write to, e.g. `~/agent-clones`.
 
 The hook needs `python3` with PyYAML, or [uv](https://docs.astral.sh/uv/), which fetches PyYAML on
 the first run. Without either, it asks before every gated action and says why; without `python3`,
@@ -90,6 +94,8 @@ merge   gh pr merge (also --auto);
 deny    gh api merges, deletes, and writes of settings, secrets, access, keys and
         webhooks; GraphQL mutations outside an allow-list; body files outside the
         allowed folders (see Hard denies)
+git     git options that run a program, change configuration elsewhere, force a push
+        or write outside the allowed folders (see Git options)
 ```
 
 Everything else passes: other `git`, `gh` and `glab` commands, reads through `gh api` (with body
@@ -295,6 +301,77 @@ through `gh api` asked like `gh pr merge`, a `DELETE` of a feature branch or a f
 GraphQL mutations other than the merging and ref-changing ones passed. A body file passed
 wherever it was, and `--input` was never checked as a path.
 
+## Git options
+
+The gate reads git's real options, as git parses them: the global options before the subcommand
+(`-C`, `-c`, `--git-dir`, ...), then the subcommand's own, with clusters of short flags (`-qu` is
+`-q -u`), values attached or in the next word (`-ufoo`, `--opt=value`, `--opt value`), unique
+abbreviations of long options (`--upl` is `--upload-pack`; an ambiguous one counts as every option
+it may mean) and `--`, after which nothing is an option. It denies or asks, in every profile:
+
+```text
+Verdict  git commands and options
+-------  --------------------------------------------------------------------------------
+deny     global -c and --config-env (any key: keys can name programs), --exec-path
+deny     clone -u/--upload-pack, -c/--config, --template, --separate-git-dir;
+         fetch, pull and ls-remote --upload-pack (ls-remote also -u);
+         push and send-pack --receive-pack/--exec; archive --exec;
+         init --template, --separate-git-dir
+deny     git config writes to --global or --system (also removals), any use of --file/-f,
+         --edit, and local writes of keys that run programs or read other files:
+         alias.*, core.hooksPath, core.fsmonitor, core.sshCommand, core.editor,
+         core.pager, pager.*, core.askPass, core.gitProxy, core.worktree,
+         credential helpers, *.program, diff.external, diff.*.textconv, diff.*.command,
+         merge.*.driver, filter.*, include.path, includeIf.*, remote.*.uploadpack,
+         remote.*.receivepack, protocol.*allow, submodule.*.update, trailer commands,
+         mergetool.*, difftool.*, sendemail.*, sequence.editor, browsers and man viewers
+deny     force pushes (--force, -f, --force-with-lease, --force-if-includes, --mirror,
+         +refspec), also to a local path
+ask      clone --reference(-if-able), --recurse-submodules/--recursive, --bundle-uri;
+         ext:: URLs in clone, fetch, pull, push, ls-remote, remote and submodule;
+         push -o/--push-option (GitLab's merge_request.* options create and merge MRs);
+         rebase --exec/-x, bisect run, submodule foreach, difftool, mergetool,
+         filter-branch
+ask      writes outside the allowed folders: worktree add and move, archive -o/--output,
+         format-patch -o/--output-directory/--output, bundle create, --git-dir and
+         --work-tree, and a clone target given behind -C or with a .. part
+```
+
+The allowed folders are the project (`CLAUDE_PROJECT_DIR`), Claude Code's temporary folder
+`/tmp/claude-<uid>`, `/tmp` (an unsandboxed command's `$TMPDIR`) and the entries of
+`PROFILE_GATE_WRITE_ROOTS`: a `:`-separated list of absolute paths or paths under `~/`, e.g.
+`~/agent-clones:~/shared` (relative entries are ignored). A path must lie in one of them both as
+written and with symbolic links resolved. Relative paths start from the command's directory and its
+`-C` options. Variables the gate knows are expanded first; a path that starts with an unexpanded
+`$TMPDIR` counts as Claude Code's temporary folder; a path with another unknown variable, a command
+substitution or a glob asks. Reads of git config pass, also of the global and system files, and so
+do local writes of other keys (`git config user.email ...`) and removals of local keys.
+
+What only looks like such an option passes: a folder named `claude-plugins-quota2` (`-qu`), a
+subcommand's own `-c` (`git log -c`, `git switch -c`), `git rev-parse --git-dir`, `commit
+--template`, `fetch -u` (`--update-head-ok`), `..` in a clone's source, and the words of other
+commands in the line (`echo 'git -c a=b'`, here-document bodies, commit messages). Git aliases are
+checked after git expands them. Where another command of the line makes the gate ask (e.g. a push
+whose branch it can't tell), the denied options of every `git` written out in the line still deny.
+
+The text rules for git in your settings (`git -c *`, `git * -c *=*`, `git *--upload-pack*`,
+`git clone *-qu*`, `git* archive *-o*`, `git* worktree add *`, `git *--git-dir*`, `git clone
+*..*`, the `git*config *--global*` family, the force-push families and the like, in the [base
+settings](rules.md#base-settings) and an overlay built on them) can go once this gate (0.18.0 or
+later) is installed and `PROFILE_GATE_WRITE_ROOTS` names your agents' folders; keep rules that name
+your own paths or branches (e.g. a deny of `git -C <your kit> reset *`). Not covered, so keep those
+lines: environment variables that make git run a program (`GIT_SSH_COMMAND`, `GIT_SSH`,
+`GIT_ASKPASS`, `GIT_EXTERNAL_DIFF`, `GIT_PROXY_COMMAND`, `GIT_CONFIG_*`), remote branch
+deletions (`git push -d`) and git options after `gh repo clone … --`.
+
+Where the gate is looser than those rules: `git -C <dir> init` and `git init <dir>` pass (a new
+repository has no hooks, and `--template` and `--separate-git-dir` are denied), reads of the global
+and system config pass, and so does text that only looks like an option (see above). `git
+--exec-path` is denied also without a value, as before.
+
+Changed in 0.18.0: before, the gate checked no git option other than those of a force push, which
+it denied only on pushes to a repository with a profile.
+
 ## Verdicts
 
 ```text
@@ -309,6 +386,7 @@ contributor                deny: push to your fork      deny: the maintainers me
 merge_asks (any profile)   -                            ask: <who> merges guarded paths
 protected branch (any)     deny: never push there       -
 hard deny (any)            deny: never through gh api   deny: merge with gh pr merge
+git option (any)           deny or ask: see Git options
 unknown repository         ask once per session: record its profile in profiles.yaml
 ```
 
@@ -623,7 +701,8 @@ force-push"). Push options (`-o <option>`) never count as force. A push argument
 expand (a variable it doesn't know, a command substitution, a brace expansion, a glob character) may
 turn into a force push, so such a push asks. An ANSI-C string is decoded first, so `$'+x'` is a
 force push and denied; one with an escape the gate doesn't read asks. Pushes to local paths are not
-gated. Deleting a branch (`git push origin :x`, `--delete`) isn't a force push; deleting a protected
+gated, except that a force push is denied there too (since 0.18.0, see [Git
+options](#git-options)). Deleting a branch (`git push origin :x`, `--delete`) isn't a force push; deleting a protected
 branch is denied (see [Protected branches](#protected-branches)). This backs up the force-push deny
 rules of your settings, which match only the command forms they spell out.
 
@@ -970,10 +1049,16 @@ profile_gate_common.py  the error type, action kinds, shell and git vocabulary t
 profile_gate_syntax.py  operator splitting, quote nesting in substitutions, here-document readers
 profile_gate_switch.py  branch changers: commands that make a later push of the current branch ask
 profile_gate_api.py     gh api and glab api endpoints, methods and gated-route matching
+profile_gate_git.py     git option parsing and the risky options (see Git options)
 ```
 
 At runtime, the modules import nothing from `profile_gate.py` (`profile_gate_switch.py` imports its
 `Shell` type for type checking only), and only `profile_gate_switch.py` and
-`profile_gate_api.py` import `profile_gate_common.py`. The tests (`tests/hooks/`) use local git
-repositories and a stub `gh` first in `PATH`, and never call the real `gh`, `glab` or `ssh`.
+`profile_gate_api.py` import `profile_gate_common.py`; `profile_gate_git.py` imports none of
+them. The tests (`tests/hooks/`) use local git repositories and a stub `gh` first in `PATH`, and
+never call the real `gh`, `glab` or `ssh`.
+
+`tests/replay_profile_gate.py` replays the git commands of Claude Code transcripts through two
+versions of the gate and the text rules of a settings file, and reports how the asks and denies
+change (`--help` lists its options); run it before a change of the git checks or of the rules.
 See [Contributing](contributing.md) for the checks.
