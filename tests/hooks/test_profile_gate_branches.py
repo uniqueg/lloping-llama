@@ -305,6 +305,7 @@ def test_detached_head_asks(make_repo: Callable[..., Path], config: Path) -> Non
     assert run("git push origin HEAD:refs/heads/fix-1", repo, config) is None
 
 
+@pytest.mark.usefixtures("no_option_checks")  # it reaches the push check via -c, -o or -f
 def test_stored_and_command_line_push_refspecs(
     make_repo: Callable[..., Path], config: Path
 ) -> None:
@@ -320,6 +321,7 @@ def test_stored_and_command_line_push_refspecs(
     assert run("git push origin other", repo, config) is None
 
 
+@pytest.mark.usefixtures("no_option_checks")  # it reaches the push check via -c, -o or -f
 @pytest.mark.parametrize(
     ("stored", "expected"),
     [
@@ -349,6 +351,7 @@ def test_refspecs_mapped_through_remote_push(
     assert verdict(result) == expected, stored
 
 
+@pytest.mark.usefixtures("no_option_checks")  # it reaches the push check via -c, -o or -f
 @pytest.mark.parametrize("mode", ["upstream", "tracking", "UPSTREAM"])
 def test_push_default_upstream_renames(
     make_repo: Callable[..., Path], config: Path, mode: str
@@ -401,6 +404,7 @@ def test_remote_names_with_a_slash(make_repo: Callable[..., Path], config: Path)
     assert "never force-push" in result[1]
 
 
+@pytest.mark.usefixtures("no_option_checks")  # it reaches the push check via -c, -o or -f
 def test_fork_upstream_doesnt_count(make_repo: Callable[..., Path], config: Path) -> None:
     """A bare push to the fork ignores the upstream of another remote (simple, current)."""
     repo = make_repo(origin=ORIGIN, upstream="git@github.com:other-org/service.git")
@@ -528,6 +532,7 @@ def test_current_branch_in_a_git_alias_after_other_commands_asks(
     assert verdict(run("git ship", repo, config)) == "ask"
 
 
+@pytest.mark.usefixtures("no_option_checks")  # it reaches the push check via -c, -o or -f
 @pytest.mark.parametrize(
     "command",
     [

@@ -260,7 +260,12 @@ profile-gate  PreToolUse (Bash)   bash; python3 with PyYAML  denies or asks befo
                                                              deletes, settings, secrets, access,
                                                              keys and webhooks, GraphQL mutations
                                                              outside an allow-list and body files
-                                                             outside allowed folders; opt-in
+                                                             outside allowed folders; denies or
+                                                             asks before git options that run a
+                                                             program, change config elsewhere,
+                                                             force a push or write outside the
+                                                             allowed folders
+                                                             (PROFILE_GATE_WRITE_ROOTS); opt-in
                                                              via LLOPING_LLAMA_PROFILES
 ```
 

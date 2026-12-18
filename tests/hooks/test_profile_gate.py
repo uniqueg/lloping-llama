@@ -163,6 +163,7 @@ def test_push_detached_head(make_repo: Callable[..., Path], profiles_list: Path)
     assert run("git push", repo, profiles_list) is not None
 
 
+@pytest.mark.usefixtures("no_option_checks")  # it reaches the push check via -c, -o or -f
 def test_push_options_and_repo(make_repo: Callable[..., Path], profiles_list: Path) -> None:
     """Options with values are skipped; --repo names the target."""
     repo = make_repo(
@@ -1040,6 +1041,7 @@ def test_force_pushes_are_denied(
     assert "never force-push" in result[1], command
 
 
+@pytest.mark.usefixtures("no_option_checks")  # it reaches the push check via -c, -o or -f
 @pytest.mark.parametrize(
     "command",
     [
@@ -1185,6 +1187,7 @@ def test_body_is_code(line: str, expected: bool) -> None:
 # Local remotes and variables
 
 
+@pytest.mark.usefixtures("no_option_checks")  # it reaches the push check via -c, -o or -f
 @pytest.mark.parametrize(
     ("command", "expected"),
     [
@@ -1234,6 +1237,7 @@ def test_set_url_of_an_existing_remote_counts(
     assert result[0] == "deny"
 
 
+@pytest.mark.usefixtures("no_option_checks")  # it reaches the push check via -c, -o or -f
 @pytest.mark.parametrize(
     "command",
     [
@@ -1270,6 +1274,7 @@ def test_unclosed_arithmetic_is_kept(tmp_path: Path, profiles_list: Path) -> Non
     assert result == ("ask", "profile-gate: cannot parse the command")
 
 
+@pytest.mark.usefixtures("no_option_checks")  # it reaches the push check via -c, -o or -f
 def test_alias_defined_in_the_same_command_asks(
     make_repo: Callable[..., Path], profiles_list: Path
 ) -> None:

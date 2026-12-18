@@ -194,6 +194,12 @@ It asks and allows:
   `gh repo clone … --`, `rebase --exec`/`-x`, `bisect run`,
   `difftool`, `mergetool`, `filter-branch`, `submodule foreach`). Memory and plan files, and
   ordinary project files, don't ask.
+
+  The profile gate (releases after 0.17.1) reads git's real options and covers the git lines of both
+  lists, without their false alarms (a folder named `x-quota`, `git log -c`); see [Git
+  options](profile-gate.md#git-options) for which lines can go once it is turned on
+  (`LLOPING_LLAMA_PROFILES`, with `PROFILE_GATE_WRITE_ROOTS` naming your agents' folders) and which
+  stay (`GIT_*` variables, `git push -d`, options after `gh repo clone … --`).
 - `allow`: read-only `gh` commands (`issue view/list`, `pr view/list/diff/checks`,
   `run list/view`, `release list/view`, `repo view`), and the issue search that the check of
   [docs elsewhere](reviewers.md#docs-elsewhere-that-pin-a-release) prints.

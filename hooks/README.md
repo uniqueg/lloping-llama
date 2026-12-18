@@ -29,7 +29,11 @@ deny-env      deny-env-files.sh                   docs/reference.md#hooks
 notify        ../bin/claude-notify                docs/reference.md#bin
 ```
 
-The shell hooks are tested in `tests/smoke.sh`.
+The profile gate also denies or asks before risky git options (programs, configuration, force
+pushes, writes outside the allowed folders). Once it is turned on (`LLOPING_LLAMA_PROFILES`, with
+`PROFILE_GATE_WRITE_ROOTS` naming your agents' folders), most text rules for git in your settings
+can go; `docs/profile-gate.md#git-options` lists which, and which stay. The shell hooks are tested
+in `tests/smoke.sh`.
 
 Every hook script is checked in CI (shell scripts with shellcheck; Python scripts with ruff,
 mypy and pytest at 100% coverage, `tests/`) and gets a full review (adversarial and quality
