@@ -7,7 +7,7 @@ transcripts (``<config dir>/projects/**/*.jsonl``) in a date range, and
 decides each one twice:
 
 - before: the old gate, plus the ``ask`` and ``deny`` Bash rules for git of a
-  settings file (matched as ``test_settings_example`` models Claude Code's
+  settings file (matched as ``claude_rules`` models Claude Code's
   matching, with here-document bodies taken out);
 - after: the new gate, plus the rules that ``--keep`` names.
 
@@ -47,7 +47,7 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from test_settings_example import _bash_matches, _subcommands
+from claude_rules import bash_matches, subcommands
 
 GIT_WORD = re.compile(r"\bgit\b")
 # Strings that look like secrets: tokens of GitHub, GitLab, Slack, AWS,
@@ -166,10 +166,10 @@ def rule_verdict(
     Returns:
         ``deny``, ``ask`` or None, and the rules that matched.
     """
-    subs = _subcommands(text)
+    subs = subcommands(text)
     for kind in ("deny", "ask"):
         patterns = [p for p in rules[kind] if keep is None or p in keep]
-        hits = sorted({p for p in patterns for s in subs if _bash_matches(p, s)})
+        hits = sorted({p for p in patterns for s in subs if bash_matches(p, s)})
         if hits:
             return kind, "rule " + ", ".join(f"`{h}`" for h in hits)
     return None, ""

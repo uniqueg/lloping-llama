@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from claude_rules import bash_matches, subcommands
 
 SETTINGS_FILE = Path(__file__).resolve().parents[1] / "templates/settings.example.json"
 HOME = "/home/alice"
@@ -36,9 +37,6 @@ RULE_KINDS = ("allow", "ask", "deny")
 SPECIFIER_KINDS = {"Bash": "command", "Read": "path", "Edit": "path", "WebFetch": "domain"}
 
 # Shell operators that separate subcommands; the redirection 2>&1 is not one
-_REDIRECT_FD = re.compile(r"\d*>&\d+")
-_SEPARATORS = re.compile(r"\s*(?:&&|\|\||\|&|;|\||&|\n)\s*")
-_ASSIGNMENT = re.compile(r"^(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)+")
 _RULE = re.compile(r"^(?P<tool>[A-Za-z][A-Za-z0-9_]*)(?:\((?P<spec>.*)\))?$", re.DOTALL)
 
 
@@ -70,38 +68,6 @@ def _rules(kind: str, tool: str | None = None) -> list[str]:
     return [r[len(prefix) : -1] for r in rules if r.startswith(prefix) and r.endswith(")")]
 
 
-def _bash_matches(pattern: str, command: str) -> bool:
-    """Tell whether a Bash rule pattern matches one simple command.
-
-    Args:
-        pattern: The text inside ``Bash(...)``.
-        command: A command without shell operators.
-
-    Returns:
-        Whether the pattern matches the whole command.
-    """
-    if pattern.endswith(":*"):
-        pattern = pattern[:-2] + " *"
-    regex = ".*".join(re.escape(part) for part in pattern.split("*"))
-    if re.fullmatch(regex, command, flags=re.DOTALL):
-        return True
-    bare = pattern.count("*") == 1 and pattern.endswith(" *")
-    return bare and command == pattern[:-2]
-
-
-def _subcommands(command: str) -> list[str]:
-    """Split a command line into its subcommands, without leading assignments.
-
-    Args:
-        command: A command line, possibly with ``&&``, ``|``, ``;`` and so on.
-
-    Returns:
-        The non-empty subcommands.
-    """
-    parts = _SEPARATORS.split(_REDIRECT_FD.sub("", command))
-    return [_ASSIGNMENT.sub("", p.strip()) for p in parts if p.strip()]
-
-
 def _bash_hit(kind: str, command: str) -> bool:
     """Tell whether a deny or ask rule stops any subcommand of a command line.
 
@@ -113,7 +79,7 @@ def _bash_hit(kind: str, command: str) -> bool:
         Whether a Bash rule of that list matches a subcommand.
     """
     patterns = _rules(kind, "Bash")
-    return any(_bash_matches(p, sub) for sub in _subcommands(command) for p in patterns)
+    return any(bash_matches(p, sub) for sub in subcommands(command) for p in patterns)
 
 
 def _bash_allowed(command: str) -> bool:
@@ -126,7 +92,7 @@ def _bash_allowed(command: str) -> bool:
         Whether each subcommand matches a Bash allow rule.
     """
     patterns = _rules("allow", "Bash")
-    return all(any(_bash_matches(p, sub) for p in patterns) for sub in _subcommands(command))
+    return all(any(bash_matches(p, sub) for p in patterns) for sub in subcommands(command))
 
 
 def _path_regex(pattern: str) -> str:
@@ -287,14 +253,14 @@ def test_no_personal_or_host_specific_entries() -> None:
 
 def test_bash_matcher_model() -> None:
     """The Bash matcher follows the documented wildcard and compound rules."""
-    assert _bash_matches("git push *", "git push")
-    assert _bash_matches("ls:*", "ls -la")
-    assert _bash_matches("git * main", "git push origin main")
-    assert not _bash_matches("git log * main", "git log main")
-    assert not _bash_matches("* --help *", "npm --help")
-    assert not _bash_matches("ls *", "lsof")
-    assert _subcommands("FOO=1 BAR=2 rm -rf x && ls | wc -l") == ["rm -rf x", "ls", "wc -l"]
-    assert _subcommands("git clone a b 2>&1 | tail -3") == ["git clone a b", "tail -3"]
+    assert bash_matches("git push *", "git push")
+    assert bash_matches("ls:*", "ls -la")
+    assert bash_matches("git * main", "git push origin main")
+    assert not bash_matches("git log * main", "git log main")
+    assert not bash_matches("* --help *", "npm --help")
+    assert not bash_matches("ls *", "lsof")
+    assert subcommands("FOO=1 BAR=2 rm -rf x && ls | wc -l") == ["rm -rf x", "ls", "wc -l"]
+    assert subcommands("git clone a b 2>&1 | tail -3") == ["git clone a b", "tail -3"]
 
 
 def test_path_matcher_model() -> None:
