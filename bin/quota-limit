@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Entry point of the ``quota-limit`` command (Python 3.10+, stdlib only).
 
-Sets, clears or shows the weekly quota cutoff of the current Claude Code session; the hook
-``hooks/quota_guard.py`` enforces it.
+Sets, clears or shows the weekly and 5-hour quota cutoffs of the current Claude Code session;
+the hook ``hooks/quota_guard.py`` enforces them.
 """
 
 import os

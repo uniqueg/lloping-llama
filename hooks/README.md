@@ -10,10 +10,11 @@ slack_send_guard.py   PreToolUse on slack_send_message and slack_schedule_messag
 exit_plan_guard.py    PreToolUse on ExitPlanMode: holds the plan, once per turn, while the
                       user's last message asks Claude a question or offers material
 quota_guard.py        PreToolUse on Agent, Task and Workflow: refuses new agents
-                      at or above the weekly quota cutoff (98 % or the session's
-                      `quota-limit`); on SendMessage: never refuses, reminds at a hard
-                      cutoff to only stop agents; PostToolUse and UserPromptSubmit: tells the session once
-                      when it crosses the cutoff; bin/quota-limit sets the session's cutoff
+                      at or above the weekly quota cutoff (98 %) or the 5-hour one (95 %),
+                      or the session's `quota-limit`; on SendMessage: never refuses, reminds
+                      at a hard cutoff to only stop agents; PostToolUse and UserPromptSubmit:
+                      tells the session once when it crosses a cutoff; bin/quota-limit sets
+                      the session's cutoffs
 precompact_instructions.py
                       PreCompact (manual and auto): prints compact-instructions.md as the
                       instructions for the compaction summary; never blocks
@@ -22,8 +23,8 @@ precompact_instructions.py
 The Slack guard needs `LLOPING_LLAMA_OVERLAY` (or `LLOPING_LLAMA_PEOPLE`) in the environment; see the
 docs page "Messages". The ExitPlanMode guard needs nothing but `python3`; see
 `docs/reference.md#hooks` for its rules and measurement. The quota guard needs `python3` and
-the status line (`bin/claude-statusline`), which saves the weekly usage it reads; see
-`docs/reference.md#weekly-quota-cutoff`. The PreCompact hook needs only `python3`; edit its text
+the status line (`bin/claude-statusline`), which saves the weekly and 5-hour usage it reads; see
+`docs/reference.md#quota-cutoffs`. The PreCompact hook needs only `python3`; edit its text
 in `compact-instructions.md`.
 
 ```text
