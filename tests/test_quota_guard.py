@@ -1030,6 +1030,85 @@ def test_notice_five_hour_crossing(env: dict[str, str]) -> None:
     assert "5-hour quota is at 96 %" in notice
 
 
+def test_notice_five_hour_after_weekly_hard_keeps_wind_down(env: dict[str, str]) -> None:
+    """A 5-hour crossing after the hard weekly one keeps the weekly wind-down advice."""
+    reading(env, 98.5)
+    five_hour(env, 50)
+    notice = context(hook(event("PostToolUse"), env)[1])
+    assert notice is not None
+    assert guard.WIND_DOWN in notice
+    five_hour(env, 96)
+    notice = context(hook(event("PostToolUse"), env)[1])
+    assert notice is not None
+    assert "5-hour quota is at 96 %" in notice
+    assert "weekly quota" not in notice
+    assert guard.WIND_DOWN in notice
+    assert "resume after the reset" not in notice
+    assert "instead of cleaning up for the week" not in notice
+
+
+def test_notice_soft_five_hour_after_weekly_hard(env: dict[str, str]) -> None:
+    """A soft 5-hour crossing doesn't let agents finish while the weekly cutoff is hard."""
+    cli(["set", "--five-hour", "80", "--soft", "--session", SESSION], env)
+    reading(env, 98.5)
+    five_hour(env, 50)
+    assert context(hook(event("PostToolUse"), env)[1]) is not None
+    five_hour(env, 85)
+    notice = context(hook(event("PostToolUse"), env)[1])
+    assert notice is not None
+    assert "soft cutoff of 80 %" in notice
+    assert "running agents may finish" not in notice
+    assert guard.WIND_DOWN in notice
+
+
+def test_notice_five_hour_new_window(env: dict[str, str]) -> None:
+    """A crossing in the next 5-hour window gets a notice without a reading below in between."""
+    reading(env, 50)
+    five_hour(env, 96)
+    assert context(hook(event("PostToolUse"), env)[1]) is not None
+    five_hour(env, 97, resets_in=3_930)  # same window, reset time a little off
+    assert hook(event("PostToolUse"), env)[1] is None
+    five_hour(env, 97, resets_in=3_900 + 18_000)
+    notice = context(hook(event("PostToolUse"), env)[1])
+    assert notice is not None
+    assert "5-hour quota is at 97 %" in notice
+    assert hook(event("PostToolUse"), env)[1] is None
+    # A reading without a reset time counts as the same window
+    five_hour(env, 98, resets_in=None)
+    assert hook(event("PostToolUse"), env)[1] is None
+
+
+def test_notice_five_hour_state_without_window(env: dict[str, str]) -> None:
+    """A 5-hour state from an older hook (no window) is kept; its window is stored from now on."""
+    reading(env, 50)
+    five_hour(env, 97)
+    folder = status(env) / "quota-notices"
+    folder.mkdir()
+    path = folder / f"{SESSION}.json"
+    path.write_text(
+        json.dumps({"state": "below", "five_hour": "above-hard", "updated_at": NOW - 60}),
+        encoding="utf-8",
+    )
+    assert hook(event("PostToolUse"), env)[1] is None
+    assert json.loads(path.read_text(encoding="utf-8"))["five_hour_resets_at"] == NOW + 3_900
+    five_hour(env, 97, resets_in=3_900 + 18_000)
+    assert "5-hour quota is at 97 %" in (context(hook(event("PostToolUse"), env)[1]) or "")
+
+
+@pytest.mark.parametrize("stored", [None, ["broken"], {"state": "above-hard"}])
+def test_notice_five_hour_unusable_state(env: dict[str, str], stored: object) -> None:
+    """A missing or unusable 5-hour state counts as below: the notice comes."""
+    reading(env, 50)
+    five_hour(env, 97)
+    folder = status(env) / "quota-notices"
+    folder.mkdir()
+    data: dict[str, object] = {"state": "below", "five_hour_resets_at": "soon"}
+    if stored is not None:
+        data["five_hour"] = stored
+    (folder / f"{SESSION}.json").write_text(json.dumps(data), encoding="utf-8")
+    assert "5-hour quota is at 97 %" in (context(hook(event("PostToolUse"), env)[1]) or "")
+
+
 def test_cli_five_hour(env: dict[str, str]) -> None:
     """``set --five-hour`` sets the 5-hour cutoff; each ``set`` keeps what it doesn't name."""
     code, out, err = cli(["set", "--five-hour", "90", "--session", SESSION], env)

@@ -359,9 +359,11 @@ guard enforces a cutoff for each limit instead of leaving it to a rule:
   not to hand out new work.
 - After a tool call or on your prompt, the session gets one line of context when it crosses a
   cutoff, and again only after a new crossing of that limit (the usage fell below the cutoff,
-  e.g. in a new window, or the limit changed between soft and hard). If Claude Code passes a
-  subagent's `agent_id` to the hook (not yet confirmed in a live session), each subagent gets its
-  own notice; otherwise subagents share the session's.
+  e.g. in a new window, the limit changed between soft and hard, or a 5-hour reading at or
+  above the cutoff comes from a new window). The line names the newly crossed limits; its advice
+  follows every limit above its cutoff, so a 5-hour crossing after the hard weekly one keeps the
+  weekly wind-down. If Claude Code passes a subagent's `agent_id` to the hook (not yet confirmed
+  in a live session), each subagent gets its own notice; otherwise subagents share the session's.
 
 The percentages come from the status line, which writes each session's readings with a
 timestamp to `quota-<profile>/<session id>.json` (weekly) and `quota5h-<profile>/<session

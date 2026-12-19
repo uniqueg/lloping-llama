@@ -607,18 +607,20 @@ def refusal(crossed: list[Crossing], now: float) -> str:
     )
 
 
-def notice(crossed: list[Crossing], now: float) -> str:
+def notice(new: list[Crossing], current: list[Crossing], now: float) -> str:
     """Build the notice for a session that crossed cutoffs.
 
     Args:
-        crossed: The newly crossed limits (at least one).
+        new: The newly crossed limits (at least one), which the notice describes.
+        current: All limits at or above their cutoff now (``new`` included), which set the
+            advice: a hard weekly cutoff crossed earlier still means winding down for the week.
         now: The current time.
 
     Returns:
         The notice.
     """
-    what = "; ".join(describe(crossing, now) for crossing in crossed)
-    return f"{PREFIX}{what}. New agents and workflows are refused from now on{advice(crossed, now)}"
+    what = "; ".join(describe(crossing, now) for crossing in new)
+    return f"{PREFIX}{what}. New agents and workflows are refused from now on{advice(current, now)}"
 
 
 def _output(event_name: str, **fields: str) -> dict[str, Any]:
@@ -684,12 +686,43 @@ def _state_key(quota: Quota) -> str:
     return "state" if quota is WEEKLY else quota.key
 
 
+def _window_key(quota: Quota) -> str:
+    """Return the key of a limit's window (its reset time) in a notice file.
+
+    Args:
+        quota: The limit (not the weekly one, whose window isn't stored).
+
+    Returns:
+        E.g. ``five_hour_resets_at``.
+    """
+    return f"{quota.key}_resets_at"
+
+
+def same_window(stored: float | None, current: float | None) -> bool:
+    """Tell whether two reset times belong to the same window.
+
+    A new 5-hour window starts only after the old one reset, so its reset time is hours
+    later; reset times within the clock skew count as the same window.
+
+    Args:
+        stored: The reset time stored with the notice state, or None if unknown.
+        current: The current reading's reset time, or None if unknown.
+
+    Returns:
+        False only if both are known and differ by more than the clock skew.
+    """
+    return stored is None or current is None or abs(current - stored) <= CLOCK_SKEW
+
+
 def _notice(event: dict[str, Any], env: Mapping[str, str], now: float) -> dict[str, Any] | None:
     """Decide on a PostToolUse or UserPromptSubmit event: notice once per crossing of a limit.
 
     The notice state keeps one state per limit: ``state`` for the weekly one (as before the
-    5-hour limit), ``five_hour`` for the 5-hour one. A limit without a current reading keeps
-    its previous state.
+    5-hour limit), ``five_hour`` for the 5-hour one, with ``five_hour_resets_at``, the reset
+    time of its last reading: a reading above the cutoff in another window is a new crossing,
+    even without a reading below in between. A limit without a current reading keeps its
+    previous state. The notice describes the new crossings; its advice follows all limits
+    above their cutoff.
 
     Args:
         event: The hook input.
@@ -711,9 +744,15 @@ def _notice(event: dict[str, Any], env: Mapping[str, str], now: float) -> dict[s
     except (OSError, ValueError):
         data = {}
     previous = data if isinstance(data, dict) else {}
-    states = {quota.key: previous.get(_state_key(quota), "below") for quota in QUOTAS}
+    record: dict[str, Any] = {}
+    for quota in QUOTAS:
+        state = previous.get(_state_key(quota))
+        record[_state_key(quota)] = state if isinstance(state, str) else "below"
+        if quota is not WEEKLY:
+            record[_window_key(quota)] = _number(previous.get(_window_key(quota)))
+    before = dict(record)
     new: list[Crossing] = []
-    changed = False
+    current: list[Crossing] = []
     for quota in QUOTAS:
         usage = read_usage(env, now, quota)
         if usage.percent is None:
@@ -721,22 +760,26 @@ def _notice(event: dict[str, Any], env: Mapping[str, str], now: float) -> dict[s
         limit = read_limit(env, session, quota)
         above = usage.percent >= limit.cutoff
         state = f"above-{limit.mode}" if above else "below"
-        if state == states[quota.key]:
-            continue
-        states[quota.key], changed = state, True
+        crossed = state != record[_state_key(quota)]
+        record[_state_key(quota)] = state
+        if quota is not WEEKLY and usage.resets_at is not None:
+            crossed = crossed or not same_window(record[_window_key(quota)], usage.resets_at)
+            record[_window_key(quota)] = usage.resets_at
         if above:
-            new.append(Crossing(quota, usage.percent, limit, usage.resets_at))
-    if not changed:
+            crossing = Crossing(quota, usage.percent, limit, usage.resets_at)
+            current.append(crossing)
+            if crossed:
+                new.append(crossing)
+    if record == before:
         return None
     try:
         ensure_dir(folder)
-        record = {_state_key(quota): states[quota.key] for quota in QUOTAS}
         write_json(path, {**record, "updated_at": now})
     except OSError:
         pass  # the notice still goes out; it may repeat
     if not new:
         return None
-    return _output(str(event["hook_event_name"]), additionalContext=notice(new, now))
+    return _output(str(event["hook_event_name"]), additionalContext=notice(new, current, now))
 
 
 def evaluate(event: object, env: Mapping[str, str], now: float) -> dict[str, Any] | None:
