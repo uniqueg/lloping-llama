@@ -59,7 +59,8 @@ class Entry:
         pinned_at: Time of the pin; None for pins made before it was
             recorded (their age is then taken from ``updated``).
         resources: Resources the agent created.
-        history: State changes as ``{"ts", "state"}`` records.
+        history: State changes as ``{"ts", "state"}`` records, and pin
+            releases by the sweeper as ``{"ts", "pin", "reason"}`` records.
     """
 
     id: str

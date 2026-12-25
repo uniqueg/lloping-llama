@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import collections
+import dataclasses
 import datetime as dt
 import fcntl
 import json
@@ -27,7 +28,7 @@ from agent_sweeper.execute import FOREIGN, Executor, Outcome, update_state
 from agent_sweeper.facts import ProcScan, Runner, collect, docker_mounts, read_state, scan_proc
 from agent_sweeper.report import Kept
 from agent_sweeper.rules import KEPT_REASON, SECRETS_REASON, SECRETS_UNKNOWN, Action, World, plan
-from agent_sweeper.util import run
+from agent_sweeper.util import disk_percent, run
 
 LOG_MAX_BYTES = 5 * 1024 * 1024
 #: FAILED lines in the summary; the rest is in sweep.log.
@@ -225,10 +226,10 @@ def sweep(
     """
     world, gh = collect(cfg, online=online, proc_scan=proc_scan, disk_pct=disk_pct, runner=runner)
     actions = plan(world)
-    kept = report.kept_dirs(world, actions)
     state = read_state(cfg)
     is_online = gh.enabled
     if cfg.dry_run:
+        kept = report.kept_dirs(world, actions)
         known = [p for p in known_foreign(state) if Path(p).exists()]
         actions += report.todo_actions(world, kept, known, state, cfg.todo, cfg.todo_project)
         outcomes = [Outcome(a, "skipped" if a.kind == "skip" else "planned") for a in actions]
@@ -249,7 +250,11 @@ def sweep(
 
     executor = Executor(cfg, in_use, runner)
     outcomes = executor.execute(actions)
+    kept = report.kept_dirs(world, actions, executor.deleted)
     foreign, new_foreign = track_foreign(cfg, state, outcomes)
+    # The disk to-do and the report show the usage after the deletions.
+    after = disk_percent(cfg.disk_path) if disk_pct is None else disk_pct
+    world = dataclasses.replace(world, disk_pct=after)
     todos = report.todo_actions(world, kept, foreign, state, cfg.todo, cfg.todo_project)
     outcomes += executor.execute(todos)
     append_log(cfg.ledger_dir / "sweep.log", outcomes)
@@ -289,8 +294,7 @@ def track_foreign(
     Returns:
         All such paths that exist now, and those found for the first time.
     """
-    prefix = FOREIGN + " ("
-    found = sorted({o.detail[len(prefix) : -1] for o in outcomes if o.detail.startswith(prefix)})
+    found = sorted({o.foreign for o in outcomes if o.foreign})
     known = known_foreign(state)
     current = sorted({p for p in [*known, *found] if os.path.lexists(p)})
     if current != known:

@@ -1126,4 +1126,4 @@ def test_delete_foreign_owned_tree_is_skipped(root: Path, monkeypatch: pytest.Mo
     assert out.status == "skipped"
     assert out.detail.startswith(execute.FOREIGN + f" ({clone / '.cache'}/")
     assert out.detail.endswith(")")
-    assert execute.foreign_path(PermissionError(13, "Permission denied", "/x")) is None
+    assert out.foreign.startswith(f"{clone / '.cache'}/")

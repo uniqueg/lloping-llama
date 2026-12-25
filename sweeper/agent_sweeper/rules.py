@@ -270,7 +270,7 @@ class Action:
     extra: dict[str, Any] = field(default_factory=dict)
 
 
-def _age(seconds: float) -> str:
+def fmt_age(seconds: float) -> str:
     """Format a duration for reasons.
 
     Args:
@@ -356,23 +356,23 @@ def clone_verdict(clone: CloneFacts, now: float) -> tuple[str, str]:
     if clone.git.linked_worktrees:
         return "keep", f"has {len(clone.git.linked_worktrees)} linked worktree(s)"
     if idle < config.CLONE_MIN_IDLE:
-        return "keep", f"changed {_age(idle)} ago"
+        return "keep", f"changed {fmt_age(idle)} ago"
     fresh_rescue = clone.rescued_at is not None and clone.rescued_at >= clone.last_change
     if clone.git.safe:
         done, why = work_done(clone)
         if done or idle >= config.DELETE_AFTER:
-            why = why if done else f"pushed, idle {_age(idle)}"
+            why = why if done else f"pushed, idle {fmt_age(idle)}"
             if config.BUNDLE_SAFE_CLONES and not fresh_rescue:
                 return "rescue-and-delete", f"safe; {why}"
             return "delete", f"safe; {why}"
-        return "keep", f"pushed; {why}; idle {_age(idle)}"
+        return "keep", f"pushed; {why}; idle {fmt_age(idle)}"
     unsafe = clone.git.unsafe_reason()
     if idle >= config.DELETE_AFTER:
         verdict = "delete" if fresh_rescue else "rescue-and-delete"
-        return verdict, f"unsafe ({unsafe}); idle {_age(idle)}"
+        return verdict, f"unsafe ({unsafe}); idle {fmt_age(idle)}"
     if idle >= config.RESCUE_AFTER and not fresh_rescue:
-        return "rescue", f"unsafe ({unsafe}); idle {_age(idle)}"
-    return "keep", f"unsafe ({unsafe}); idle {_age(idle)}"
+        return "rescue", f"unsafe ({unsafe}); idle {fmt_age(idle)}"
+    return "keep", f"unsafe ({unsafe}); idle {fmt_age(idle)}"
 
 
 def rescue_extra(clone: CloneFacts) -> dict[str, Any]:
@@ -434,7 +434,7 @@ def plan_clone(clone: CloneFacts, world: World) -> list[Action]:
     if clone.kind == "nogit":
         actions.append(Action("skip", clone.name, clone.path, NOGIT_REASON))
     else:
-        released = clone.kind != "nogit" and pin_expired(clone, world.now)
+        released = pin_expired(clone, world.now)
         if released and clone.ledger is not None:
             idle = world.now - build_activity(clone, world.now)
             actions.append(
@@ -442,7 +442,7 @@ def plan_clone(clone: CloneFacts, world: World) -> list[Action]:
                     "release-pin",
                     clone.name,
                     clone.path,
-                    f"pin expired; clone idle {_age(idle)}",
+                    f"pin expired; clone idle {fmt_age(idle)}",
                     0,
                     {"pinned_at": clone.ledger.pinned_at, "updated": clone.ledger.updated},
                 )
@@ -493,7 +493,11 @@ def plan_clone(clone: CloneFacts, world: World) -> list[Action]:
                         "safe": bool(clone.git and clone.git.safe),
                         "fingerprint": clone.git.fingerprint if clone.git else "",
                         "last_change": clone.last_change,
-                        **({"after_pin_release": True} if released else {}),
+                        **(
+                            {"after_pin_release": True, "ledger_updated": clone.ledger.updated}
+                            if released and clone.ledger is not None
+                            else {}
+                        ),
                     },
                 )
             )
@@ -515,9 +519,9 @@ def plan_clone(clone: CloneFacts, world: World) -> list[Action]:
         if state in config.FINISHED_STATES:
             why = f"ledger state {state}"
         elif pressure and idle >= config.PRESSURE_IDLE:
-            why = f"disk at {world.disk_pct:.0f}%, idle {_age(idle)}"
+            why = f"disk at {world.disk_pct:.0f}%, idle {fmt_age(idle)}"
         elif idle >= config.BUILD_IDLE:
-            why = f"idle {_age(idle)}"
+            why = f"idle {fmt_age(idle)}"
         else:
             continue
         actions.append(Action("delete-build-output", clone.name, out.path, why, out.size))
@@ -558,7 +562,7 @@ def _resource_actions(
         elif entry.state in ("cleaned", "merged"):
             why = f"ledger state {entry.state}"
         elif world.now - max(clone.last_change, entry.updated) >= config.RESOURCE_IDLE:
-            why = f"idle {_age(world.now - max(clone.last_change, entry.updated))}"
+            why = f"idle {fmt_age(world.now - max(clone.last_change, entry.updated))}"
         else:
             actions.append(Action("skip", entry.clone, target, "resource: still active"))
             continue
@@ -629,7 +633,7 @@ def plan(world: World) -> list[Action]:
 
     for rescue in world.rescues:
         if world.now - rescue.created >= config.RESCUE_KEEP:
-            age = _age(world.now - rescue.created)
+            age = fmt_age(world.now - rescue.created)
             actions.append(
                 Action("prune-rescue", rescue.clone, rescue.path, f"rescue {age} old", rescue.size)
             )

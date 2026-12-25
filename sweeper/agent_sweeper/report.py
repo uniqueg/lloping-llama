@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from agent_sweeper import config
-from agent_sweeper.rules import NOGIT_REASON, Action, World, _age
+from agent_sweeper.rules import NOGIT_REASON, Action, World, fmt_age
 
 GB = 1024**3
 #: Kept dirs listed in the summary and in the disk to-do.
@@ -50,24 +50,27 @@ class Kept:
     nogit: bool
 
 
-def kept_dirs(world: World, actions: list[Action]) -> list[Kept]:
-    """List the clone directories that the planned actions keep.
+def kept_dirs(world: World, actions: list[Action], deleted: set[str] | None = None) -> list[Kept]:
+    """List the clone directories that a sweep keeps.
 
     Args:
         world: Facts of the sweep.
         actions: Planned actions.
+        deleted: Clones that were deleted (after a real run); None takes
+            the planned deletions (dry run).
 
     Returns:
         Kept directories, largest first.
     """
-    deleted = {a.clone for a in actions if a.kind == "delete-clone"}
+    if deleted is None:
+        deleted = {a.clone for a in actions if a.kind == "delete-clone"}
     freed: dict[str, int] = {}
     reasons: dict[str, str] = {}
     for a in actions:
         if a.kind == "delete-build-output":
             freed[a.clone] = freed.get(a.clone, 0) + a.bytes
-        elif a.kind == "skip" and a.clone not in reasons:
-            reasons[a.clone] = a.reason
+        elif a.kind in ("skip", "delete-clone") and a.clone not in reasons:
+            reasons[a.clone] = a.reason if a.kind == "skip" else f"deletion skipped: {a.reason}"
     kept = []
     for clone in world.clones:
         if clone.name in deleted:
@@ -112,7 +115,7 @@ def table(kept: list[Kept]) -> str:
     """
     lines = [f"{'GB':>7}  {'idle':>7}  {'path':<60} why kept"]
     for k in kept:
-        lines.append(f"{k.size / GB:>7.2f}  {_age(k.idle):>7}  {k.path:<60} {k.reason}")
+        lines.append(f"{k.size / GB:>7.2f}  {fmt_age(k.idle):>7}  {k.path:<60} {k.reason}")
     return "\n".join(lines) + "\n"
 
 
@@ -133,7 +136,7 @@ def kept_report(world: World, kept: list[Kept]) -> str:
         f"Kept by the agent sweeper at {when}: {len(kept)} dirs, {total / GB:.1f} GB; "
         f"disk {world.disk_pct:.0f}%",
         f"Directories without git are never deleted automatically; {len(stale)} of them are "
-        f"untouched for {_age(config.NOGIT_REVIEW_AFTER)} or more and wait for review by hand.",
+        f"untouched for {fmt_age(config.NOGIT_REVIEW_AFTER)} or more and wait for review by hand.",
         "",
     ]
     return "\n".join(head) + table(kept)
@@ -200,7 +203,7 @@ def review_todo(
     parts = []
     if stale:
         parts.append(
-            f"## Directories without git, untouched for {_age(config.NOGIT_REVIEW_AFTER)} "
+            f"## Directories without git, untouched for {fmt_age(config.NOGIT_REVIEW_AFTER)} "
             f"or more ({size / GB:.1f} GB)\n\n```text\n{table(stale)}```\n"
         )
     if foreign:
@@ -253,14 +256,17 @@ def disk_todo(
 
     Returns:
         A ``todo`` action, or None if the disk is not that full or one was
-        added within the last day.
+        added within the last day, or within the last week with the same
+        largest dirs.
     """
     if world.disk_pct <= config.DISK_TODO:
         return None
-    if not _due(_last(state, "disk"), world.now, config.NOTIFY_INTERVAL):
+    top = kept[:TOP_KEPT]
+    record = _last(state, "disk")
+    same = record.get("paths") == [k.path for k in top]
+    if not _due(record, world.now, config.TODO_INTERVAL if same else config.TODO_DISK_INTERVAL):
         return None
     day = dt.datetime.fromtimestamp(world.now).strftime("%Y%m%d")
-    top = kept[:TOP_KEPT]
     total = sum(k.size for k in kept)
     return Action(
         "todo",

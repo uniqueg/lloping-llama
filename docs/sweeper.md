@@ -130,7 +130,7 @@ systemd-analyze verify --user ~/.config/systemd/user/agent-sweep.service ~/.conf
 UNIT_PATH=$(sed -n 's/^Environment=PATH=//p' ~/.config/systemd/user/agent-sweep.service | sed "s|%h|$HOME|g")
 env PATH="$UNIT_PATH" python3 -c 'import sys; sys.exit(sys.version_info < (3, 12))'
 env PATH="$UNIT_PATH" sh -c 'command -v git'
-env PATH="$UNIT_PATH" sh -c 'for t in gh docker kind k3d kubectl; do command -v "$t" || echo "not on the unit PATH: $t"; done'
+env PATH="$UNIT_PATH" sh -c 'for t in gh docker kind k3d kubectl todo-store; do command -v "$t" || echo "not on the unit PATH: $t"; done'
 AGENT_CLONES=$CLONE_ROOT "$PLUGIN_DIR/bin/agent-sweep" --dry-run \
   --cache "$HOME/.cache/agent-sweep-dry-run-gh.json" --plan-out "$HOME/.cache/agent-sweep-plan.txt"
 grep -q '; online$' ~/.cache/agent-sweep-plan.txt
@@ -339,16 +339,20 @@ them):
 
 - **Review** (`agent-sweep-review-<YYYYMMDD>`): directories without git untouched for 14 days
   (`NOGIT_REVIEW_AFTER`), with path, size, age and why they are kept, and paths that another
-  user's files keep from being deleted. It comes when the list names a path no earlier review
-  to-do named, at most once in 7 days (`TODO_INTERVAL`). The sweeper never deletes these itself.
-- **Disk** (`agent-sweep-disk-<YYYYMMDD>`): disk use above 90 % (`DISK_TODO`) after the sweep,
-  with the 15 largest kept dirs and why they are kept; at most once a day.
+  user's files keep from being deleted. It comes when the list names a path the previous review
+  to-do did not name, at most once in 7 days (`TODO_INTERVAL`). The sweeper never deletes these
+  itself.
+- **Disk** (`agent-sweep-disk-<YYYYMMDD>`): disk use above 90 % (`DISK_TODO`) after the sweep's
+  deletions, with the 15 largest kept dirs and why they are kept; at most once a day
+  (`TODO_DISK_INTERVAL`) when that list changed, else once in 7 days.
 
 Each is one call `<command> todo add <id> --project <key> --title ... --why ... --time ...
 --unblocks ... --details @<file> --read ... --text-file <file> --do ...`, the interface of
-`todo-store` (see [Overlay](overlay.md#the-to-do-store-optional)). The sweeper records the to-do in
-`state.json` also when the command fails, so a broken command cannot add one every hour; an ID
-that exists already counts as added. Without the command, the same lists are in `kept.txt`.
+`todo-store` (see [Overlay](overlay.md#the-to-do-store-optional)). The sweeper records the time
+of every attempt in `state.json`, so a broken command cannot add one every hour, and the paths only
+once the to-do was added (an ID that exists already counts as added), so after a failure the same
+list comes again at the next interval; the failure is in `sweep.log`. Without the command, the
+same lists are in `kept.txt`.
 
 ## Outputs
 
@@ -360,9 +364,10 @@ All in `<root>/.ledger/`:
   the clones kept for secret-like files and `.trash/*-kept` entries to review by hand, paths with
   another user's files (the first time only), the 15 largest kept dirs, and the first five
   failures with their whole error, including the failing path (the rest are in `sweep.log`).
-- `kept.txt`: every clone dir the sweep keeps, largest first, with its size after this sweep's
-  deletions, the time since its last change and why it is kept (pinned, unsafe work, nested
-  repositories, secret-like files, no git repository, ...). A dry run appends it to the plan.
+- `kept.txt`: every clone dir still there after the sweep, largest first, with its size after
+  this sweep's deletions, the time since its last change and why it is kept (pinned, unsafe work,
+  nested repositories, secret-like files, no git repository, a deletion skipped at the last check,
+  ...). A dry run appends the planned version to the plan.
 - `gh-cache.json`: gh answers (1 hour for open PRs, 30 days for final ones while a PR head is still
   the branch tip, compare results for good).
 - `state.json`: the time of the last disk notification, the last to-do of each kind (time and

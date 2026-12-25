@@ -21,7 +21,7 @@ from agent_sweeper.config import Config, is_build_output
 from agent_sweeper.execute import Executor, Outcome
 from agent_sweeper.ledger import Entry, Ledger
 from agent_sweeper.rules import Action, BuildOutput, CloneFacts, GitFacts, World
-from agent_sweeper.util import Result
+from agent_sweeper.util import ForeignFilesError, Result
 
 from .conftest import FakeRunner, age
 
@@ -494,45 +494,172 @@ def test_sweep_end_to_end(space_root: Path, monkeypatch: pytest.MonkeyPatch) -> 
     assert len(calls) == 2
 
 
-def test_sweep_foreign_files_reported_once(
-    space_root: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Another user's files are listed once, kept in the state, then dropped.
+def foreign_run(root: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, dict[str, Any], Config]:
+    """Prepare a root whose cache holds another user's files.
 
     Args:
-        space_root: Fixture root.
+        root: Fixture root (``space_root``).
         monkeypatch: Pytest fixture.
+
+    Returns:
+        The blocked path, the sweep arguments and a real-run config.
     """
-    root = space_root
     blocked = root / "tool-1" / ".cache" / "trivy"
     blocked.mkdir()
     age(root / "tool-1", 3 * D)
 
     def foreign(path: object) -> None:
-        raise PermissionError(13, "Permission denied (owner uid 0, not this user)", str(blocked))
+        raise ForeignFilesError(13, "Permission denied (owner uid 0, not this user)", str(blocked))
 
     monkeypatch.setattr(execute, "rmtree", foreign)
-    cfg = Config(root=root, fetch=False, notify=None, todo=None)
     run = {"online": False, "proc_scan": lambda: [], "disk_pct": 50.0,
            "runner": FakeRunner({"docker": OK})}  # fmt: skip
-    first = sweep.sweep(cfg, **run)  # type: ignore[arg-type]
+    return blocked, run, Config(root=root, fetch=False, notify=None, todo=None)
+
+
+def test_sweep_foreign_files_reported_once(
+    space_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Another user's files are listed once, then only counted.
+
+    Args:
+        space_root: Fixture root.
+        monkeypatch: Pytest fixture.
+    """
+    blocked, run, cfg = foreign_run(space_root, monkeypatch)
+    first = sweep.sweep(cfg, **run)
     assert "another user's files, remove by hand (listed once" in first
     assert str(blocked) in first and "FAILED" not in first
-    state = json.loads((root / ".ledger" / "state.json").read_text())
+    state = json.loads((space_root / ".ledger" / "state.json").read_text())
     assert state["foreign"] == [str(blocked)]
-    second = sweep.sweep(cfg, **run)  # type: ignore[arg-type]
+    second = sweep.sweep(cfg, **run)
     assert "listed once" not in second
     assert "delete-build-output [skipped: another user's" in second
-    # Dry runs plan the review to-do with the known paths.
-    dry = Config(root=root, dry_run=True, notify=None, todo="fake-todo")
-    plan_file = root.parent / "plan.txt"
-    sweep.sweep(dry, plan_out=plan_file, **run)  # type: ignore[arg-type]
-    assert "todo" in plan_file.read_text() and "why kept" in plan_file.read_text()
+
+
+def test_foreign_files_in_review_todo(space_root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Known paths with another user's files go into the review to-do.
+
+    Args:
+        space_root: Fixture root.
+        monkeypatch: Pytest fixture.
+    """
+    blocked, run, cfg = foreign_run(space_root, monkeypatch)
+    sweep.sweep(cfg, **run)
+    texts: list[str] = []
+
+    def store(cmd: list[str], timeout: float, **kw: object) -> Result:
+        if cmd[0] == "fake-todo":
+            texts.append(Path(cmd[cmd.index("--text-file") + 1]).read_text())
+            return OK
+        return FakeRunner({"docker": OK})(cmd, timeout, **kw)
+
+    real = Config(root=space_root, fetch=False, notify=None, todo="fake-todo")
+    sweep.sweep(real, **{**run, "runner": store})
+    assert len(texts) == 1 and str(blocked) in texts[0] and "polyasite-data" in texts[0]
+
+
+def test_foreign_files_dry_run_and_cleanup(
+    space_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A dry run plans the review to-do; removed paths leave the state.
+
+    Args:
+        space_root: Fixture root.
+        monkeypatch: Pytest fixture.
+    """
+    blocked, run, cfg = foreign_run(space_root, monkeypatch)
+    sweep.sweep(cfg, **run)
+    dry = Config(root=space_root, dry_run=True, notify=None, todo="fake-todo")
+    plan_file = space_root.parent / "plan.txt"
+    sweep.sweep(dry, plan_out=plan_file, **run)
+    lines = plan_file.read_text().splitlines()
+    planned = [line for line in lines if line.startswith("todo ") and "by hand" in line]
+    assert len(planned) == 1 and "dirs to review by hand" in planned[0]
     blocked.rmdir()
     monkeypatch.undo()
-    sweep.sweep(cfg, **run)  # type: ignore[arg-type]
-    assert "foreign" in json.loads((root / ".ledger" / "state.json").read_text())
-    assert json.loads((root / ".ledger" / "state.json").read_text())["foreign"] == []
+    sweep.sweep(cfg, **run)
+    assert json.loads((space_root / ".ledger" / "state.json").read_text())["foreign"] == []
+
+
+def test_kept_includes_clone_whose_deletion_was_skipped() -> None:
+    """A clone whose planned deletion did not happen is still reported."""
+    world, actions = kept_world()
+    kept = report.kept_dirs(world, actions, deleted=set())
+    gone = [k for k in kept if k.name == "gone"]
+    assert gone and gone[0].reason.startswith("deletion skipped: safe;")
+
+
+def test_released_clone_repinned_before_delete(root: Path) -> None:
+    """A clone pinned again after the release is not deleted.
+
+    Args:
+        root: Clone root.
+    """
+    (root / "c").mkdir()
+    led = Ledger(root)
+    executor = Executor(Config(root=root, notify=None, todo=None), lambda p: False)
+    act = Action("delete-clone", "c", str(root / "c"), "x",
+                 extra={"after_pin_release": True, "ledger_updated": 6.0})  # fmt: skip
+    assert executor._repinned(act) == "ledger entry gone since the pin release"
+    led.save(pinned(pinned_at=7.0, updated=7.0))
+    assert executor._repinned(act) == "pinned again since the release"
+    led.save(pinned(pinned=False, updated=8.0))
+    assert executor._repinned(act) == "ledger entry changed since the release"
+    led.save(pinned(pinned=False, updated=6.0))
+    assert executor._repinned(act) is None
+    # do_delete_clone stops there (a plain dir: git checks are faked away).
+    runner = FakeRunner({"git": Result(0, "", "")})
+    led.save(pinned(pinned=True, updated=9.0))
+    full = Executor(Config(root=root, notify=None, todo=None), lambda p: False, runner)
+    full.released.add("c")
+    act.extra.update({"fingerprint": None, "last_change": None})  # skip those checks
+    out = full.execute([act])[0]
+    assert (out.status, out.detail) == ("skipped", "pinned again since the release")
+    assert (root / "c").is_dir()
+
+
+def test_already_unpinned_entry_changed(root: Path) -> None:
+    """An entry unpinned and changed since planning is not released.
+
+    Args:
+        root: Clone root.
+    """
+    Ledger(root).save(pinned(pinned=False, updated=9.0))
+    executor = Executor(Config(root=root, notify=None, todo=None), lambda p: False)
+    act = Action("release-pin", "c", str(root / "c"), "x", extra={"pinned_at": 5.0, "updated": 6.0})
+    assert executor.execute([act])[0].detail == "entry changed since planning"
+    assert executor.released == set()
+
+
+def test_failed_todo_keeps_old_paths(root: Path) -> None:
+    """After a failed call the paths are not marked as seen.
+
+    Args:
+        root: Clone root.
+    """
+    (root / ".ledger").mkdir()
+    (root / ".ledger" / "state.json").write_text(
+        '{"todos": {"review": {"at": 1, "paths": ["/r/old"]}}}'
+    )
+    runner = FakeRunner({"todo-store": Result(1, "", "boom")})
+    executor = Executor(Config(root=root, notify=None, todo=None), lambda p: False, runner)
+    assert executor.execute([todo_action(paths=["/r/new"])])[0].status == "failed"
+    record = json.loads((root / ".ledger" / "state.json").read_text())["todos"]["review"]
+    assert record["paths"] == ["/r/old"] and record["at"] > 1
+
+
+def test_disk_todo_same_list_weekly() -> None:
+    """With the same largest dirs, the disk to-do comes weekly, else daily."""
+    world, actions = kept_world(disk_pct=95.0)
+    kept = report.kept_dirs(world, actions)
+    top = [k.path for k in kept[: report.TOP_KEPT]]
+    same = {"todos": {"disk": {"at": NOW - 2 * D, "paths": top}}}
+    changed = {"todos": {"disk": {"at": NOW - 2 * D, "paths": ["/r/other"]}}}
+    old = {"todos": {"disk": {"at": NOW - 8 * D, "paths": top}}}
+    assert report.disk_todo(world, kept, same, "t", "") is None
+    assert report.disk_todo(world, kept, changed, "t", "") is not None
+    assert report.disk_todo(world, kept, old, "t", "") is not None
 
 
 def test_state_helpers(root: Path) -> None:

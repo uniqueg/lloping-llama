@@ -56,6 +56,9 @@ DISK_TODO = 90.0
 #: Minimum time between two review to-dos, and they come only when the
 #: list holds paths no earlier review to-do named.
 TODO_INTERVAL = 7 * DAY
+#: Minimum time between two disk to-dos whose list of largest kept dirs
+#: changed; with the same list, ``TODO_INTERVAL`` applies.
+TODO_DISK_INTERVAL = 1 * DAY
 #: Rescue copies are kept this long.
 RESCUE_KEEP = 90 * DAY
 #: Recorded resources of an idle clone are removed after this long.
