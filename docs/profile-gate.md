@@ -9,7 +9,10 @@ api` calls agents never make: merges, deletes, and writes of settings, secrets, 
 webhooks, GraphQL mutations outside an allow-list, and body files outside a few folders (see [Hard
 denies](#hard-denies)), and it denies or asks before git options that run a program, change
 configuration that applies elsewhere, force a push or write outside the allowed folders (see [Git
-options](#git-options)). See [GitLab](#gitlab) for `glab` and GitLab remotes.
+options](#git-options)). Three [guards](#guards) deny slips that cost other sessions their work or
+reach the wrong cluster: deletes of the shared temporary folder as a whole, cluster tools in
+subagents without a kubeconfig of their own, and `gh` writes whose body file is missing or blank.
+See [GitLab](#gitlab) for `glab` and GitLab remotes.
 
 It never answers `allow`. An action the profile allows is left to your other permission rules
 (settings, auto mode, your global rules), so the gate can only add restrictions.
@@ -98,11 +101,16 @@ deny    gh api merges, deletes, and writes of settings, secrets, access, keys an
         allowed folders (see Hard denies)
 git     git options that run a program, change configuration elsewhere, force a push
         or write outside the allowed folders (see Git options)
+guard   rm, find -delete and xargs rm of the shared temporary folder as a whole;
+        kubectl, helm, oc and k3d calls that can reach a cluster, in subagents,
+        without a kubeconfig of their own; gh issue|pr create|edit|comment and
+        gh api with a missing or blank body file (see Guards)
 ```
 
 Everything else passes: other `git`, `gh` and `glab` commands, reads through `gh api` (with body
 files only from the allowed folders, see [Hard denies](#hard-denies)) and `glab api`, and
-commands without `git`, `gh` or `glab`. Names and other words are read as the shell joins them:
+commands without `git`, `gh` or `glab` (apart from the [guards](#guards)). Names and other
+words are read as the shell joins them:
 with quotes and backslashes removed (`g""it`, `g\it`), line continuations joined (outside
 single quotes and comments), ANSI-C strings decoded (`$'\x67it'`, also in `trap` and `bash -c`
 strings, substitutions and refspecs), bash's `$"..."` read as a double-quoted string, and zsh's
@@ -384,6 +392,75 @@ a value, as before.
 
 Changed after 0.17.1 (#159): before, the gate checked no git option other than those of a force
 push, which it denied only on pushes to a repository with a profile.
+
+## Guards
+
+Three checks deny, in every profile and before the profile checks, slips that cost other sessions
+their work or reach the wrong place. They never ask, so they add no prompts; each reason names the
+fix. Like the rest of the gate they read the commands agents write, with wrappers (`env`, `sudo`,
+`timeout`, `xargs`, ...) and `VAR=value` prefixes taken off; commands in substitutions, `bash -c`
+strings and here-document bodies aren't read, and a word they can't expand passes.
+
+```text
+Guard            Denied                                     Passes
+---------------  -----------------------------------------  -------------------------------------
+shared temp      rm, find ... -delete (or -exec rm) and     a named entry below it:
+folder           ... | xargs rm whose target is the         rm -rf $TMPDIR/review-97-x1y2,
+                 folder itself or a glob directly in it:    rm -f /tmp/claude-1000/body.md,
+                 rm -rf $TMPDIR/tmp*, rm -rf "$TMPDIR"/*,   also with globs below it
+                 rm -rf $TMPDIR, rm -rf /tmp/claude-*,      ($TMPDIR/review-97-x1y2/*) and
+                 rm -f $TMPDIR/task-17-*.md, cd $TMPDIR &&  brace expansions of names
+                 rm -rf tmp*, rm -rf $TMPDIR/{a,}           ($TMPDIR/{a,b}.json); paths
+                                                            elsewhere; find without -delete
+cluster tools    in a subagent session (the hook input      KUBECONFIG=<file> kubectl ...,
+(subagents)      has agent_id): kubectl, helm, oc and k3d   env KUBECONFIG=<file> helm ...,
+                 calls that can reach a cluster, without    export KUBECONFIG=<file> or a
+                 a kubeconfig of their own                  source earlier in the line,
+                                                            --kubeconfig <file> (helm also
+                                                            --kube-config); local calls (see
+                                                            below); make targets; every
+                                                            command of a main session
+body files       gh issue|pr create|edit|comment with       a file with text, however short
+                 --body-file (-F), gh api with -F|--field   (@dependabot rebase); inline
+                 body=@<file>, where the file is missing,   --body; stdin (-F -); a path with a
+                 not a regular file, empty or only          variable or glob; a file the line
+                 whitespace                                 names again (written by an earlier
+                                                            command, > body.md)
+```
+
+The shared temporary folder is `$TMPDIR` (also `${TMPDIR}`, `${TMPDIR:-...}`, `$TMP`, `$TEMP`,
+`$TEMPDIR`), Claude Code's `/tmp/claude-<uid>`, `/tmp`, `/private/tmp` and the hook's own
+`$TMPDIR`; a relative path counts from the command's directory where the hook's working directory
+or a `cd` earlier in the line is that folder. Every session and agent keeps its scratch files
+there, so a cleanup such as `rm -rf $TMPDIR/tmp*` may delete another session's work. Create one
+uniquely named folder (`mktemp -d "$TMPDIR/<task>-XXXX"`) and delete only that, by its full name.
+For `xargs rm`, the pipeline counts: it is denied where an earlier command of the pipeline names
+the folder itself or a glob in it (`find $TMPDIR -name 'tmp*' | xargs rm -rf`). A glob counts
+whatever its fixed part (`$TMPDIR/task-17-*.md` too): name the files, or keep them in a folder of
+their own.
+
+Each Bash call starts a new shell, so a `KUBECONFIG` exported in an earlier call is gone, and a
+cluster tool would use the user's default kubeconfig and reach a real cluster. In subagents, set
+it on every command that can reach a cluster: `KUBECONFIG=<clone>/.kubeconfig kubectl ...`. An
+empty value (`KUBECONFIG= kubectl`, `--kubeconfig=`), `unset KUBECONFIG` and `env -i` count as
+none; a `source` or `.` earlier in the line may set it and counts as one. Calls that never read
+the kubeconfig pass: help (`-h`, `--help`, the bare tool), `kubectl|oc version --client`, `k3d
+version`, and the helm subcommands `template`, `lint`, `dependency` (`dep`), `package`, `show`,
+`create`, `repo`, `search`, `pull`, `push`, `registry`, `plugin`, `verify`, `env`, `completion`
+and `version`, unless `--validate`, `--is-upgrade` or `--dry-run=server` makes them reach the
+cluster; so do `kubectl completion|help|kustomize|plugin` and `oc completion|help`. `kubectl
+create --dry-run=client` still asks the API server for its resources, so it needs the kubeconfig.
+A variable right after the tool may hold the options (`K="--kubeconfig <file> -n x"; oc $K get
+pods`) and passes; `command -v kubectl` only looks the name up. Main sessions are unchanged.
+
+A `gh` read inside the sandbox has no login: it fails and leaves an empty file, which a later `gh
+issue edit --body-file` would post as the new body. A short body is real text (a review reply "Fixed
+in abc1234.", "@dependabot rebase"), so only an empty or blank file is denied. The body file check
+reads the file when the hook runs, so a file the same line writes first (`gh issue view ... > b.md;
+gh issue edit --body-file b.md`) can't be checked and passes; write and check the body in one call,
+post it in the next.
+
+New after 0.17.1 (#170).
 
 ## Verdicts
 
@@ -1063,15 +1140,18 @@ profile_gate_syntax.py  operator splitting, quote nesting in substitutions, here
 profile_gate_switch.py  branch changers: commands that make a later push of the current branch ask
 profile_gate_api.py     gh api and glab api endpoints, methods and gated-route matching
 profile_gate_git.py     git option parsing and the risky options (see Git options)
+profile_gate_guards.py  the guards' checks of rm, find, cluster tools and body files (see Guards)
 ```
 
 At runtime, the modules import nothing from `profile_gate.py` (`profile_gate_switch.py` imports its
-`Shell` type for type checking only), and only `profile_gate_switch.py` and
-`profile_gate_api.py` import `profile_gate_common.py`; `profile_gate_git.py` imports none of
-them. The tests (`tests/hooks/`) use local git repositories and a stub `gh` first in `PATH`, and
-never call the real `gh`, `glab` or `ssh`.
+`Shell` type for type checking only), and only `profile_gate_switch.py` and `profile_gate_api.py`
+import `profile_gate_common.py`; `profile_gate_git.py` imports none of them; nor does
+`profile_gate_guards.py`. The tests (`tests/hooks/`) use local git repositories and a stub `gh`
+first in `PATH`, and never call the real `gh`, `glab` or `ssh`.
 
 `tests/replay_profile_gate.py` replays the git commands of Claude Code transcripts through two
 versions of the gate and the text rules of a settings file, and reports how the asks and denies
 change (`--help` lists its options); run it before a change of the git checks or of the rules.
+With `--all-commands` it replays every Bash command, each with the subagent ID it ran under, for
+changes of the guards.
 See [Contributing](contributing.md) for the checks.
