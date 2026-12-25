@@ -6,7 +6,9 @@ root small without ever asking anything:
 - `agent-ledger` records which agent owns which clone and which resources (kind clusters,
   containers, ports, namespaces) it created.
 - `agent-sweep` runs hourly from a systemd user timer. It applies fixed rules, makes unclear cases
-  safe (keeps them, or rescues the work before deleting) and logs every decision.
+  safe (keeps them, or rescues the work before deleting) and logs every decision. What it keeps
+  is reported with size, age and reason; what only you can decide (old directories without git,
+  another user's files, a nearly full disk) becomes a to-do if you give it a to-do command.
 
 Both are in the plugin's `bin/` (on the Bash tool's PATH while the plugin is enabled). They need
 Python 3.12 or later as `python3`; `agent-sweep` also needs Linux (it reads `/proc`) and `git`.
@@ -33,9 +35,15 @@ Nothing is installed with pip. `gh`, `docker`, `kind`, `k3d` and `kubectl` are u
   hour after the time in their name, and only if nothing uses them.
 - **Read-only trees are deleted too.** Go's module cache and some tool caches make their files and
   dirs read-only; a delete adds owner read, write and search permission to the dirs inside the tree
-  it removes when it has to, never outside. Files that another user owns (e.g. a cache a container
-  wrote as `nobody`) can't be changed: that delete fails, and `last-sweep.txt` names the full path
-  and its owner, for you to remove by hand.
+  it removes when it has to, never outside. Dirs that another user owns (e.g. a cache a container
+  wrote as `root`) can't be changed: that delete is skipped (not failed), `last-sweep.txt` names
+  the full path once, and it goes into the review to-do (see [To-dos](#to-dos)) for you to remove
+  by hand. Later sweeps only count it until it is gone.
+- **Directories without git are never deleted**, whatever their name or age: they may hold data.
+  Only their unambiguous caches go (see [Rules](#rules), under Build outputs). Those untouched for
+  14 days are listed for you in `kept.txt` and in the review to-do.
+- **Symlinks are never followed**: a build output is removed with its symlinks, never what they
+  point to, and a target whose resolved parent lies outside the clone root is skipped.
 - **Clones in use are never touched**: a process has its working directory, root, executable or an
   open file under the clone, a running container mounts it, or its ledger entry is `running` and
   the clone changed in the last 2 hours.
@@ -66,6 +74,13 @@ notification command    $AGENT_SWEEP_NOTIFY      (none)           called with on
                                                                   a shell command line (no shell runs),
                                                                   e.g. notify-send -u critical (quote
                                                                   the whole assignment in the unit)
+to-do command           $AGENT_SWEEP_TODO        (none)           a command that takes `todo add` like
+                                                                  todo-store (see below), e.g.
+                                                                  todo-store; split like a shell
+                                                                  command line; without it no to-dos,
+                                                                  the lists are still in kept.txt
+to-do project           $AGENT_SWEEP_TODO_       "" (several)     project key the to-dos carry
+                        PROJECT
 gh login                $GH_CONFIG_DIR           gh's default     used for PR and compare lookups
 ```
 
@@ -131,13 +146,14 @@ The dry run takes a few minutes on many clones and prints a summary that starts 
 `Agent sweeper DRY RUN (nothing changed)`. If the block stops at `grep`, the run was `OFFLINE`
 (GitHub unreachable or gh not logged in): fix that and run the block again.
 
-Edit `~/.config/systemd/user/agent-sweep.service` to set `AGENT_SWEEP_NOTIFY`, `GH_CONFIG_DIR` or
-the `PATH` (git, gh, docker, kind/k3d and kubectl must be on it), then `systemctl --user
-daemon-reload`.
+Edit `~/.config/systemd/user/agent-sweep.service` to set `AGENT_SWEEP_NOTIFY`,
+`AGENT_SWEEP_TODO`, `AGENT_SWEEP_TODO_PROJECT`, `GH_CONFIG_DIR` or the `PATH` (git, gh, docker,
+kind/k3d, kubectl and the to-do command must be on it), then `systemctl --user daemon-reload`.
 
 Read the whole plan (`cat ~/.cache/agent-sweep-plan.txt`) and pin every clone an agent will still
 reuse (`agent-ledger pin <clone>`; it also works for clones without a ledger entry) **before**
-step 2.
+step 2. A pin lasts while the clone is in use: it expires once it is 7 days old and the clone has
+had no activity for 7 days.
 
 **2. Enable the timer.** Real sweeps start now: the first may run at once, then hourly.
 
@@ -179,7 +195,9 @@ docker run --label agent-ledger=example-repo-42 ...
 ```
 
 State changes: `agent-ledger set-state example-repo-42 ready` (PR ready), `handed-over`, `merged`.
-Clones an agent will reuse: `agent-ledger pin example-repo-42` (undo with `--off`).
+Clones an agent will reuse: `agent-ledger pin example-repo-42` (undo with `--off`). The pin
+expires once it is 7 days old and the clone has had no activity for 7 days (`PIN_EXPIRE`); pin
+again to renew it.
 `agent-ledger show` lists all entries, `agent-ledger show <clone>` prints one.
 
 ## Rules
@@ -193,11 +211,12 @@ remote-tracking ones (tags and notes count). The sweeper never counts its own fe
 fetch tags, which would land in `refs/tags`), and restores the parent's mtime after deleting a
 build output.
 
-**Build outputs.** `target/ node_modules/ .venv*/ .tox .nox .mypy_cache .pytest_cache .ruff_cache
+**Build outputs.** `target/ node_modules/ .venv*/ venv/ __pycache__/ .tox .nox .mypy_cache .pytest_cache .ruff_cache
 dist/ build/ site/ .next/ coverage/ htmlcov/ .nyc_output/ playwright-report/ test-results/
 ms-playwright/ .uv-cache/ .npm-cache/ .pnpm-store/ .turbo/ .cache/ .tools/ .uvc/ .pc-cache/` at any
 depth. In git clones also every Python virtual environment (a dir with a `pyvenv.cfg` file, e.g.
-`.envs/docs`) whatever its name, kept like an ambiguous name unless git ignores it. Nothing inside
+`.envs/docs`) whatever its name, kept like an ambiguous name unless git ignores it (`venv` is
+ambiguous too: it may be a source package). Nothing inside
 a virtual environment is removed on its own (e.g. `site-packages/coverage`): it goes as a whole or
 not at all. Deleted only when the clone has had no activity for 24 hours (`BUILD_IDLE`), at once
 for the ledger state `merged`, and above 85 % disk use once it has had no activity for 2 hours
@@ -215,9 +234,15 @@ tracks files inside, if `git ls-files` fails, or if the name is ambiguous (`buil
 `target`, `coverage`, `test-results`, ...) and git does not ignore the dir, as it may hold new
 source files (it then also makes the tree dirty). A build output dir with a `.git` entry anywhere
 below it (e.g. an editable install under `.venv/src`) is kept and marks the clone as nested, so the
-clone is kept too; uv's cache dirs and empty `.git` marker files don't count. In directories
-without git only the unambiguous caches go (`node_modules`, `.venv*`, tool caches), never
-`build/`, `dist/` or `site/`; a virtual environment with another name is walked like source there.
+clone is kept too; uv's cache dirs, pre-commit's hook repositories (`.cache/pre-commit`) and empty
+`.git` marker files don't count. In directories
+without git only the unambiguous caches go (`node_modules`, `.venv*`, `__pycache__`, tool caches),
+never `build/`, `dist/` or `site/`; a virtual environment named `venv` goes too, one with another
+name is walked like source there. Build outputs go in every idle clone, pinned, nested or kept for
+any other reason too.
+
+Changed after 0.17.1 (#175): `venv/` and `__pycache__/` count as build outputs, and pre-commit's
+hook repositories no longer keep `.cache` and its clone.
 
 Changed in 0.17.0 (issue #144): before, disk use above 85 % removed build outputs of clones
 that changed minutes before, so agents lost their venvs and uv caches every hour while they
@@ -244,7 +269,18 @@ branch's current tip still contains it. A local tip inside a PR head that is not
 **Work done.** Ledger state `merged`, or every work branch (non-default branch) has a merged or
 closed PR, or is merged into a remote default branch and deleted there.
 
-**Delete clone.** Idle at least 2 hours, not pinned, no live linked worktrees, no nested
+**Pins.** A pin keeps a clone from deletion (its build outputs still go). It expires once it is
+older than 7 days (`PIN_EXPIRE`; pins made before the pin time was recorded count from the entry's
+last update) and the clone has had no activity for 7 days (the activity that keeps build outputs).
+The sweep then releases it in the ledger (`pinned` false, a `{"pin": "released"}` record in the
+history; the entry's `updated` time stays), and the clone follows the other rules in the same
+sweep. A deletion waits if the release does not happen (e.g. the clone was pinned again since
+planning).
+
+Changed after 0.17.1 (#175): before, a pin never expired, so clones that agents pinned and never
+unpinned were kept forever.
+
+**Delete clone.** Idle at least 2 hours, not pinned (or the pin expired), no live linked worktrees, no nested
 repositories or submodules (their work is not covered by the checks, so such clones are kept), and
 either safe and done, or untouched for 14 days. Safe clones are deleted without a rescue (all their
 commits are on a remote; `BUNDLE_SAFE_CLONES = True` adds a bundle first). Unsafe clones always get
@@ -292,9 +328,27 @@ an entry follow the same rules from git, gh and mtimes.
 
 **Disk.** Above 85 %: the build outputs of every clone without activity for 2 hours go
 (`PRESSURE_IDLE`; the sweep runs hourly, and an agent at work writes into its clone far more
-often). The same applies above 92 %. Above 92 %: one notification via
-`$AGENT_SWEEP_NOTIFY` (if set), at most once a day (also after a failed attempt), without
-repository names.
+often). The same applies above 92 %. Above 90 %: the disk to-do (see [To-dos](#to-dos)). Above
+92 %: one notification via `$AGENT_SWEEP_NOTIFY` (if set), at most once a day (also after a failed
+attempt), without repository names.
+
+## To-dos
+
+With `$AGENT_SWEEP_TODO` set, a real sweep adds at most two kinds of to-dos (a dry run only plans
+them):
+
+- **Review** (`agent-sweep-review-<YYYYMMDD>`): directories without git untouched for 14 days
+  (`NOGIT_REVIEW_AFTER`), with path, size, age and why they are kept, and paths that another
+  user's files keep from being deleted. It comes when the list names a path no earlier review
+  to-do named, at most once in 7 days (`TODO_INTERVAL`). The sweeper never deletes these itself.
+- **Disk** (`agent-sweep-disk-<YYYYMMDD>`): disk use above 90 % (`DISK_TODO`) after the sweep,
+  with the 15 largest kept dirs and why they are kept; at most once a day.
+
+Each is one call `<command> todo add <id> --project <key> --title ... --why ... --time ...
+--unblocks ... --details @<file> --read ... --text-file <file> --do ...`, the interface of
+`todo-store` (see [Overlay](overlay.md#the-to-do-store-optional)). The sweeper records the to-do in
+`state.json` also when the command fails, so a broken command cannot add one every hour; an ID
+that exists already counts as added. Without the command, the same lists are in `kept.txt`.
 
 ## Outputs
 
@@ -303,12 +357,16 @@ All in `<root>/.ledger/`:
 - `sweep.log`: one JSON line per decision (`ts action clone target reason bytes status detail`;
   dry runs do not log), rotated at 5 MB.
 - `last-sweep.txt`: a one-screen summary (freed GB, rescues, totals per action and skip reason),
-  the clones kept for secret-like files and `.trash/*-kept` entries to review by hand, and the
-  first five failures with their whole error, including the failing path (the rest are in
-  `sweep.log`).
+  the clones kept for secret-like files and `.trash/*-kept` entries to review by hand, paths with
+  another user's files (the first time only), the 15 largest kept dirs, and the first five
+  failures with their whole error, including the failing path (the rest are in `sweep.log`).
+- `kept.txt`: every clone dir the sweep keeps, largest first, with its size after this sweep's
+  deletions, the time since its last change and why it is kept (pinned, unsafe work, nested
+  repositories, secret-like files, no git repository, ...). A dry run appends it to the plan.
 - `gh-cache.json`: gh answers (1 hour for open PRs, 30 days for final ones while a PR head is still
   the branch tip, compare results for good).
-- `state.json`: the time of the last disk notification.
+- `state.json`: the time of the last disk notification, the last to-do of each kind (time and
+  paths) and the known paths with another user's files.
 
 ## Restore a rescue
 

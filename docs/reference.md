@@ -84,8 +84,9 @@ claude-statusline   bash, jq   status line: activity lamp, minutes since the las
                                <session>.json there, for the quota guard
 agent-sweep         Linux,     autonomous cleanup of the agent clone root: build outputs,
                     python3    finished clones (after a rescue of unpushed work), recorded
-                    >= 3.12,   resources; run hourly by a systemd user timer
-                    git
+                    >= 3.12,   resources; reports what it keeps and hands old dirs without
+                    git        git and a full disk to a todo-store command; run hourly by a
+                               systemd user timer
 agent-ledger        POSIX,     records which agent owns which clone and resources
                     python3
                     >= 3.12
