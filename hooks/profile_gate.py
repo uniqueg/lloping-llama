@@ -77,6 +77,14 @@ from profile_gate_common import (
     option_values,
 )
 from profile_gate_git import git_findings, help_only
+from profile_gate_guards import (
+    body_file_denial,
+    is_temp_root,
+    is_temp_root_word,
+    kube_denial,
+    shared_target,
+    temp_denial,
+)
 from profile_gate_switch import branch_doubt, may_switch
 from profile_gate_syntax import (
     OPERATOR_CHARS,
@@ -6319,6 +6327,164 @@ def literal_git_denials(command: str) -> list[str]:
     return denials
 
 
+# Words that may start a command the guards check (#170): the hook's quick filter
+GUARDED_NAMES = re.compile(r"\b(rm|find|xargs|kubectl|helm|oc|k3d|gh)\b")
+# gh issue and pr commands that send a body file, and their options that take a value
+GH_BODY_COMMANDS = frozenset({"create", "edit", "comment"})
+GH_BODY_VALUE_OPTIONS = frozenset(
+    {
+        "-F",
+        "--body-file",
+        "-b",
+        "--body",
+        "-t",
+        "--title",
+        "-a",
+        "--assignee",
+        "-l",
+        "--label",
+        "-m",
+        "--milestone",
+        "-p",
+        "--project",
+        "-R",
+        "--repo",
+        "-T",
+        "--template",
+        "-B",
+        "--base",
+        "-H",
+        "--head",
+        "-r",
+        "--reviewer",
+        "--add-assignee",
+        "--remove-assignee",
+        "--add-label",
+        "--remove-label",
+        "--add-project",
+        "--remove-project",
+        "--add-reviewer",
+        "--remove-reviewer",
+        "--recover",
+        "--type",
+    }
+)
+
+
+def gh_body_files(words: Sequence[str]) -> tuple[str, list[str]]:
+    """Find the body files of a gh write.
+
+    Args:
+        words: The words from ``gh`` on.
+
+    Returns:
+        The call (e.g. ``gh issue edit``) and the files that ``gh issue|pr
+        create|edit|comment`` reads with ``--body-file`` (``-F``), or that
+        ``gh api`` sends as ``-F body=@<file>`` (``--field``); no files for
+        other commands.
+    """
+    try:
+        head, rest = command_head(words)
+    except GateError:
+        return "gh", []
+    what = " ".join(["gh", *head])
+    if head[:1] in (["issue"], ["pr"]) and head[1:2] and head[1] in GH_BODY_COMMANDS:
+        options, _ = split_cobra(rest, GH_BODY_VALUE_OPTIONS)
+        return what, option_values(options, "-F", "--body-file")
+    if head[:1] == ["api"]:
+        options, _ = split_cobra(head[1:] + rest, GH_API_VALUE_OPTIONS)
+        fields = [v.partition("=") for v in option_values(options, "-F", "--field")]
+        return "gh api", [v[1:] for k, _, v in fields if k == "body" and v.startswith("@")]
+    return what, []
+
+
+def looks_up(words: Sequence[str]) -> bool:
+    """Tell whether a simple command only looks names up (``command -v``).
+
+    Args:
+        words: The words of the command.
+
+    Returns:
+        Whether, after keywords and assignments, it is ``command -v`` or
+        ``command -V``, which run nothing.
+    """
+    for i, word in enumerate(words):
+        if word in KEYWORDS or assignment(word):
+            continue
+        return command_name(word) == "command" and words[i + 1 : i + 2] in (["-v"], ["-V"])
+    return False
+
+
+def guard_denials(command: str, cwd: Path | None, agent: bool) -> list[str]:
+    """Check a command line against the guards of #170 (``profile_gate_guards``).
+
+    Every simple command is checked with its wrappers and assignments taken
+    off; a ``cd`` sets the directory of the commands after it, an ``export
+    KUBECONFIG=...`` (or a ``source``, which may hold one) the kubeconfig.
+    Commands in substitutions, ``bash -c`` strings and here-document bodies
+    aren't read.
+
+    Args:
+        command: The command line.
+        cwd: The working directory.
+        agent: Whether a subagent runs the command (the hook input has an
+            ``agent_id``); only then are cluster tools checked.
+
+    Returns:
+        The reasons of the denials, if any.
+    """
+    if not GUARDED_NAMES.search(command):
+        return []
+    try:
+        items = command_items(tokenize(split_heredocs(command)[0]))
+    except ValueError:
+        return []
+    reasons: list[str] = []
+    in_root = is_temp_root(cwd)
+    exported = piped = False
+    before = "\n"
+    for item in items:
+        if isinstance(item, str):
+            if item.startswith(COMMENT):
+                continue
+            if item not in PIPES - {"&"} and not (item == "\n" and before in ("|", "|&")):
+                piped = False
+            before = item
+            continue
+        if not item or item[0] in ("(", ")", COMMENT):
+            continue
+        ctx = Context(cwd)
+        if looks_up(item):
+            continue
+        words = strip_wrappers(list(item), ctx)
+        if not words:
+            continue
+        name, args = command_name(words[0]), words[1:]
+        if name in ("cd", "pushd"):
+            target = [a for a in args if a not in ("-L", "-P", "--")][:1]
+            cwd = change_dir(cwd, args)
+            in_root = is_temp_root_word(target[0]) if target else False
+            in_root = in_root or is_temp_root(cwd)
+        elif name in ("export", "unset"):
+            for arg in args:
+                key, eq, value = arg.partition("=")
+                if key == "KUBECONFIG":
+                    exported = name == "export" and bool(eq and value)
+        elif name in ("source", "."):
+            # The file may export KUBECONFIG (an env file of the clone)
+            exported = True
+        reasons += filter(None, [temp_denial(name, args, in_root, piped, XARGS_INPUT)])
+        piped = piped or any(shared_target(a, in_root) for a in args)
+        if agent:
+            inherited = exported and not ctx.env_unset and "KUBECONFIG" not in ctx.env
+            prefixed = bool(ctx.env.get("KUBECONFIG")) or inherited
+            reasons += filter(None, [kube_denial(name, args, prefixed)])
+        if name == "gh":
+            what, files = gh_body_files(words)
+            reasons += filter(None, (body_file_denial(what, f, cwd, command) for f in files))
+    return reasons
+
+
 def evaluate(command: str, cwd: Path | None, session: str, config: Path) -> Decision | None:
     """Decide on a Bash command.
 
@@ -6435,11 +6601,17 @@ def main(stdin: str, environ: Mapping[str, str]) -> str:
         if payload.get("tool_name") != "Bash":
             return ""
         command = payload.get("tool_input", {}).get("command", "")
-        if not isinstance(command, str) or not may_gate(command):
+        if not isinstance(command, str):
             return ""
         cwd = Path(payload.get("cwd") or os.getcwd())
-        session = str(payload.get("session_id") or "")
-        decision = evaluate(command, cwd, session, Path(config).expanduser())
+        denials = guard_denials(command, cwd, bool(payload.get("agent_id")))
+        if denials:
+            decision: Decision | None = Decision("deny", PREFIX + "; ".join(dict.fromkeys(denials)))
+        elif not may_gate(command):
+            return ""
+        else:
+            session = str(payload.get("session_id") or "")
+            decision = evaluate(command, cwd, session, Path(config).expanduser())
     except Exception as exc:  # noqa: BLE001 - any failure must end in "ask", never in a crash
         decision = Decision("ask", f"{PREFIX}internal error: {exc!r}")
     if decision is None:

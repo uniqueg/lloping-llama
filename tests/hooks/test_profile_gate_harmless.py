@@ -407,6 +407,9 @@ def test_api_calls_that_cant_reach_a_gated_route_pass(
     tmp_path: Path, config: Path, command: str
 ) -> None:
     """Reads, and writes whose endpoint can't be a gated route, pass with variables."""
+    for name in ("reply.md", "c.md"):
+        # Real body files: the guards deny missing or empty ones (#170)
+        (tmp_path / name).write_text("A body of some length.\n", encoding="utf-8")
     assert run(command, tmp_path, config) is None, command
 
 
