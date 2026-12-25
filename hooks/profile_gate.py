@@ -6331,44 +6331,22 @@ def literal_git_denials(command: str) -> list[str]:
 GUARDED_NAMES = re.compile(r"\b(rm|find|xargs|kubectl|helm|oc|k3d|gh)\b")
 # gh issue and pr commands that send a body file, and their options that take a value
 GH_BODY_COMMANDS = frozenset({"create", "edit", "comment"})
-GH_BODY_VALUE_OPTIONS = frozenset(
-    {
-        "-F",
-        "--body-file",
-        "-b",
-        "--body",
-        "-t",
-        "--title",
-        "-a",
-        "--assignee",
-        "-l",
-        "--label",
-        "-m",
-        "--milestone",
-        "-p",
-        "--project",
-        "-R",
-        "--repo",
-        "-T",
-        "--template",
-        "-B",
-        "--base",
-        "-H",
-        "--head",
-        "-r",
-        "--reviewer",
-        "--add-assignee",
-        "--remove-assignee",
-        "--add-label",
-        "--remove-label",
-        "--add-project",
-        "--remove-project",
-        "--add-reviewer",
-        "--remove-reviewer",
-        "--recover",
-        "--type",
-    }
-)
+GH_BODY_VALUE_OPTIONS = GH_PR_EDIT_VALUE_OPTIONS | {
+    "-a",
+    "--assignee",
+    "-l",
+    "--label",
+    "-p",
+    "--project",
+    "-T",
+    "--template",
+    "-H",
+    "--head",
+    "-r",
+    "--reviewer",
+    "--recover",
+    "--type",
+}
 
 
 def gh_body_files(words: Sequence[str]) -> tuple[str, list[str]]:
@@ -6418,6 +6396,11 @@ def looks_up(words: Sequence[str]) -> bool:
 def guard_denials(command: str, cwd: Path | None, agent: bool) -> list[str]:
     """Check a command line against the guards of #170 (``profile_gate_guards``).
 
+    The walk over the line stays here, because it needs the gate's shell
+    reader (``tokenize``, ``command_items``, ``strip_wrappers``); the checks
+    of single commands are in ``profile_gate_guards``, which imports nothing
+    from the gate.
+
     Every simple command is checked with its wrappers and assignments taken
     off; a ``cd`` sets the directory of the commands after it, an ``export
     KUBECONFIG=...`` (or a ``source``, which may hold one) the kubeconfig.
@@ -6436,13 +6419,16 @@ def guard_denials(command: str, cwd: Path | None, agent: bool) -> list[str]:
     if not GUARDED_NAMES.search(command):
         return []
     try:
-        items = command_items(tokenize(split_heredocs(command)[0]))
+        tokens = tokenize(split_heredocs(command)[0])
     except ValueError:
         return []
+    items = command_items(tokens)
     reasons: list[str] = []
     in_root = is_temp_root(cwd)
     exported = piped = False
     before = "\n"
+    # What a subshell's cd and export change ends with it
+    saved: list[tuple[Path | None, bool, bool]] = []
     for item in items:
         if isinstance(item, str):
             if item.startswith(COMMENT):
@@ -6451,6 +6437,10 @@ def guard_denials(command: str, cwd: Path | None, agent: bool) -> list[str]:
                 piped = False
             before = item
             continue
+        if item == ["("]:
+            saved.append((cwd, in_root, exported))
+        elif item == [")"] and saved:
+            cwd, in_root, exported = saved.pop()
         if not item or item[0] in ("(", ")", COMMENT):
             continue
         ctx = Context(cwd)
@@ -6463,8 +6453,10 @@ def guard_denials(command: str, cwd: Path | None, agent: bool) -> list[str]:
         if name in ("cd", "pushd"):
             target = [a for a in args if a not in ("-L", "-P", "--")][:1]
             cwd = change_dir(cwd, args)
-            in_root = is_temp_root_word(target[0]) if target else False
-            in_root = in_root or is_temp_root(cwd)
+            # cd $TMPDIR leaves cwd unknown (a variable); the word still tells
+            in_root = (bool(target) and is_temp_root_word(target[0])) or is_temp_root(cwd)
+        elif name == "popd":
+            cwd, in_root = None, False
         elif name in ("export", "unset"):
             for arg in args:
                 key, eq, value = arg.partition("=")
@@ -6473,15 +6465,16 @@ def guard_denials(command: str, cwd: Path | None, agent: bool) -> list[str]:
         elif name in ("source", "."):
             # The file may export KUBECONFIG (an env file of the clone)
             exported = True
-        reasons += filter(None, [temp_denial(name, args, in_root, piped, XARGS_INPUT)])
-        piped = piped or any(shared_target(a, in_root) for a in args)
+        reasons += filter(None, [temp_denial(name, args, in_root, piped, XARGS_INPUT, cwd)])
+        piped = piped or any(shared_target(a, in_root, cwd) for a in args)
         if agent:
             inherited = exported and not ctx.env_unset and "KUBECONFIG" not in ctx.env
             prefixed = bool(ctx.env.get("KUBECONFIG")) or inherited
             reasons += filter(None, [kube_denial(name, args, prefixed)])
-        if name == "gh":
+        if name == "gh" and "<(" not in command:
+            # A process substitution (--body-file <(...)) reads no file
             what, files = gh_body_files(words)
-            reasons += filter(None, (body_file_denial(what, f, cwd, command) for f in files))
+            reasons += filter(None, (body_file_denial(what, f, cwd, tokens) for f in files))
     return reasons
 
 
@@ -6604,7 +6597,10 @@ def main(stdin: str, environ: Mapping[str, str]) -> str:
         if not isinstance(command, str):
             return ""
         cwd = Path(payload.get("cwd") or os.getcwd())
-        denials = guard_denials(command, cwd, bool(payload.get("agent_id")))
+        try:
+            denials = guard_denials(command, cwd, bool(payload.get("agent_id")))
+        except Exception:  # noqa: BLE001 - a guard's failure must never ask: no guard decision
+            denials = []
         if denials:
             decision: Decision | None = Decision("deny", PREFIX + "; ".join(dict.fromkeys(denials)))
         elif not may_gate(command):

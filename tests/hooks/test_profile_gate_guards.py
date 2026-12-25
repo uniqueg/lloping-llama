@@ -96,6 +96,10 @@ def run(command: str, cwd: Path, config: Path, agent: str | None = None) -> Resu
         "rm -rf $TMPDIR/{a,}",
         "rm -f $TMPDIR/task-17-*.md",
         "rm -rf $TMPDIR/..",
+        "rm -rf $TMPDIR/foo/..",
+        "rm -rf /tmp/claude-1000/x/../..",
+        "cd /tmp/claude-1000/adv-x && rm -rf ../*",
+        "(cd /repo); cd $TMPDIR && rm -rf tmp*",
         "sudo rm -rf /tmp/*",
         "cd /repo && rm -rf $TMPDIR/tmp*",
         "find $TMPDIR -maxdepth 1 -name 'tmp*' -delete",
@@ -151,6 +155,10 @@ def test_shared_temp_deletes_are_denied(command: str, tmp_path: Path, config: Pa
         "echo rm -rf $TMPDIR/*",
         "# rm -rf $TMPDIR/*",
         "rm -rf 'unbalanced",
+        "cd ~nosuchuser-170 && rm -f a.txt",
+        "(cd $TMPDIR && ls); rm -f *.pyc",
+        "pushd $TMPDIR; popd; rm -f *.pyc",
+        "rm -rf $TMPDIR/x/../y",
     ],
 )
 def test_named_temp_deletes_pass(command: str, tmp_path: Path, config: Path) -> None:
@@ -209,7 +217,7 @@ def test_temp_root_helpers() -> None:
         "kubectl version --client=false",
         "oc version",
         "kubectl create --dry-run=client -f x.yaml",
-        "helm -n tesk template t chart",
+        "kubectl -n x get pods",
         "cd /c && kubectl create --dry-run=client -f x.yaml -o yaml",
         "timeout 30 kubectl get pods",
         "kubectl -n $NS get pods",
@@ -250,6 +258,9 @@ def test_agent_cluster_tools_without_kubeconfig_are_denied(
         "oc version --client=true",
         "kubectl get pods --help",
         "k3d version",
+        "helm -n tesk template t ./chart",
+        "helm --namespace x lint ./chart",
+        "kubectl -n x version --client",
         ". ./.agent-env.sh && kubectl get pods",
         "command -v kubectl helm yq",
         "if command -V helm yq; then echo y; fi",
@@ -310,6 +321,7 @@ def bodies(tmp_path: Path) -> Path:
         ("gh api repos/you/x/issues/5/comments -F body=@{d}/empty.md", "empty"),
         ("gh api repos/you/x/issues/5 -X PATCH --field body=@{d}/blank.md", "only whitespace"),
         ("cd {d} && gh issue comment 5 --repo you/x -F blank.md", "only whitespace"),
+        ("gh pr edit 1 --repo you/x --body-file body.md && rm -f pr-body.md", "missing"),
     ],
 )
 def test_failed_body_files_are_denied(
@@ -342,6 +354,8 @@ def test_failed_body_files_are_denied(
         "gh api repos/you/x/issues/5/comments -f body=@{d}/empty.md",
         "gh api graphql -F query=@{d}/empty.md",
         "printf '%s' x > {d}/new.md && gh issue comment 5 --repo you/x -F {d}/new.md",
+        "gh pr comment 5 --repo you/x --body-file <(printf 'Fixed in %s.' abc)",
+        "(cd /home && ls) && gh pr comment 5 --repo you/x --body-file ok.md",
         "gh issue view 5 --repo you/x --json body -q .body > {d}/empty.md; "
         "gh issue edit 5 --repo you/x --body-file {d}/empty.md",
     ],
@@ -376,6 +390,18 @@ def test_command_that_is_no_string_passes(config: Path) -> None:
     """A malformed hook input (the command isn't a string) passes, as before."""
     payload = {"tool_name": "Bash", "tool_input": {"command": 5}, "cwd": "/"}
     assert pg.main(json.dumps(payload), {pg.CONFIG_ENV: str(config)}) == ""
+
+
+def test_guard_failure_never_asks(
+    tmp_path: Path, config: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A bug in the guards gives no guard decision, not an ask on a harmless command."""
+
+    def broken(command: str, cwd: Path | None, agent: bool) -> list[str]:
+        raise RuntimeError("bug")
+
+    monkeypatch.setattr(pg, "guard_denials", broken)
+    assert run("rm -rf build", tmp_path, config) is None
 
 
 def test_guards_without_profiles_file_do_nothing(tmp_path: Path) -> None:

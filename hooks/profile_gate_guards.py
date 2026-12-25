@@ -26,9 +26,12 @@ folder's, a substitution) passes.
 
 from __future__ import annotations
 
+import functools
 import itertools
 import os
+import posixpath
 import re
+from collections.abc import Sequence
 from pathlib import Path
 
 # Variables that name the temporary folder, as a word's start: $TMPDIR,
@@ -77,6 +80,28 @@ LOCAL_SUBCOMMANDS = {
     "k3d": frozenset({"completion", "help", "version"}),
 }
 LOCAL_WITH_CLIENT = frozenset({"kubectl", "oc"})
+# Global options of the cluster tools that take the next word as their value
+KUBE_VALUE_OPTIONS = frozenset(
+    {
+        "-n",
+        "--namespace",
+        "--context",
+        "--kube-context",
+        "--cluster",
+        "--user",
+        "-s",
+        "--server",
+        "--kube-apiserver",
+        "--kube-token",
+        "--kube-as-user",
+        "--registry-config",
+        "--repository-config",
+        "--repository-cache",
+        "--cache-dir",
+        "-o",
+        "--output",
+    }
+)
 # A word that is only a variable, which may hold options
 VARIABLE_WORD = re.compile(r"\$(?:\{[A-Za-z_][A-Za-z0-9_]*\}|[A-Za-z_][A-Za-z0-9_]*)")
 # Options that make a local subcommand reach the cluster after all
@@ -92,15 +117,27 @@ TEMP_REASON = (
 
 
 def temp_root_pattern() -> re.Pattern[str]:
-    """Build the pattern of a word that starts with the temporary folder.
+    """Get the pattern of a word that starts with the temporary folder.
 
     Returns:
         A pattern that matches the folder (as a variable, Claude Code's
         per-user folder, ``/tmp``, ``/private/tmp`` or the hook's own
         ``$TMPDIR``) at a word's start, followed by ``/`` or the word's end.
     """
+    return _temp_root_pattern(os.environ.get("TMPDIR", "").rstrip("/"))
+
+
+@functools.lru_cache(maxsize=8)
+def _temp_root_pattern(own: str) -> re.Pattern[str]:
+    """Build the pattern of ``temp_root_pattern`` for one value of ``$TMPDIR``.
+
+    Args:
+        own: The hook's ``$TMPDIR`` without trailing slashes.
+
+    Returns:
+        The compiled pattern.
+    """
     names = [TEMP_VARIABLE]
-    own = os.environ.get("TMPDIR", "").rstrip("/")
     if own.startswith("/"):
         names.append(re.escape(own))
     names += TEMP_LITERALS
@@ -135,13 +172,15 @@ def is_temp_root_word(word: str) -> bool:
     return m is not None and not [p for p in word[m.end() :].split("/") if p not in ("", ".")]
 
 
-def shared_target(word: str, in_root: bool) -> bool:
+def shared_target(word: str, in_root: bool, cwd: Path | None = None) -> bool:
     """Tell whether deleting a word would hit the shared temporary folder as a whole.
 
     Args:
         word: A path, with quotes removed.
         in_root: Whether the command runs in the temporary folder itself,
             so that a relative path starts there.
+        cwd: The command's directory, if known: a relative path counts from
+            there (``../*`` in a folder below the temporary one).
 
     Returns:
         True for the folder itself (``$TMPDIR``, ``/tmp/``), its parent and
@@ -150,14 +189,18 @@ def shared_target(word: str, in_root: bool) -> bool:
         (``$TMPDIR/review-97-x1y2``, also with globs below it) and paths
         elsewhere.
     """
+    relative = not word.startswith(("/", "~", "$", "`"))
+    if relative and cwd is not None:
+        word = f"{cwd}/{word}"
     m = temp_root_pattern().match(word)
     if m:
         rest = word[m.end() :]
-    elif in_root and not word.startswith(("/", "~", "$", "`")):
+    elif in_root and relative:
         rest = "/" + word
     else:
         return False
-    parts = [p for p in rest.split("/") if p not in ("", ".")]
+    # $TMPDIR/x/.. is the folder itself
+    parts = [p for p in posixpath.normpath("/" + rest).split("/") if p]
     if not parts:
         return True
     first = parts[0]
@@ -165,7 +208,7 @@ def shared_target(word: str, in_root: bool) -> bool:
     # alternative is empty ($TMPDIR/{a,}, which expands to the folder too)
     braces = BRACE_EXPANSION.findall(first)
     empty = any(re.search(r"\{,|,,|,\}", b) for b in braces)
-    return first == ".." or empty or bool(GLOB_CHARS & set(first))
+    return empty or bool(GLOB_CHARS & set(first))
 
 
 def rm_targets(args: list[str]) -> list[str]:
@@ -211,7 +254,9 @@ def find_deletion_roots(args: list[str]) -> list[str]:
     return roots if deletes else []
 
 
-def temp_denial(name: str, args: list[str], in_root: bool, piped: bool, xargs: str) -> str | None:
+def temp_denial(
+    name: str, args: list[str], in_root: bool, piped: bool, xargs: str, cwd: Path | None = None
+) -> str | None:
     """Check a deleting command against the shared temporary folder.
 
     Args:
@@ -221,19 +266,20 @@ def temp_denial(name: str, args: list[str], in_root: bool, piped: bool, xargs: s
         piped: Whether an earlier command of its pipeline names the folder
             itself or a glob in it (``ls -d $TMPDIR/tmp* | xargs rm``).
         xargs: The word that stands for the input of ``xargs``.
+        cwd: The command's directory, if known.
 
     Returns:
         The reason for a denial, or None.
     """
     if name == "rm":
         targets = rm_targets(args)
-        hits = [t for t in targets if shared_target(t, in_root)]
+        hits = [t for t in targets if shared_target(t, in_root, cwd)]
         if not hits and piped and any(xargs in t for t in targets):
             hits = [f"{xargs} (from a pipeline that names the folder)"]
         if hits:
             return f"rm {hits[0]}: {TEMP_REASON}"
     if name == "find":
-        hits = [r for r in find_deletion_roots(args) if shared_target(r, in_root)]
+        hits = [r for r in find_deletion_roots(args) if shared_target(r, in_root, cwd)]
         if hits:
             return f"find {hits[0]} that deletes: {TEMP_REASON}"
     return None
@@ -285,7 +331,16 @@ def local_call(name: str, args: list[str]) -> bool:
         return True
     if CLUSTER_OPTIONS & set(args):
         return False
-    words = [a for a in args if not a.startswith("-")]
+    words: list[str] = []
+    skip = False
+    for arg in args:
+        if skip:
+            skip = False
+        elif arg in KUBE_VALUE_OPTIONS:
+            # Its value isn't the subcommand (helm -n tesk template ...)
+            skip = True
+        elif not arg.startswith("-"):
+            words.append(arg)
     if not words:
         # The bare tool prints its usage
         return True
@@ -295,15 +350,16 @@ def local_call(name: str, args: list[str]) -> bool:
     return sub in LOCAL_SUBCOMMANDS[name]
 
 
-def body_file_denial(what: str, path: str, cwd: Path | None, line: str) -> str | None:
+def body_file_denial(what: str, path: str, cwd: Path | None, line: Sequence[str]) -> str | None:
     """Check a body file that a ``gh`` write sends.
 
     Args:
         what: The call, e.g. ``gh issue edit``.
         path: The file as written.
         cwd: The command's working directory, or None if unknown.
-        line: The whole command line: a file named again in it (written by
-            an earlier command, ``> body.md``) isn't checked.
+        line: The words of the whole command line: a file named again as a
+            word of its own (written by an earlier command, ``> body.md``)
+            isn't checked.
 
     Returns:
         The reason for a denial if the file is missing, not a regular file,
