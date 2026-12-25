@@ -118,6 +118,46 @@ def test_transcript_commands(tmp_path: Path) -> None:
     assert [i["command"] for i in items] == ["git clone -qu evil url d", "git log -c --format=%H"]
 
 
+def test_all_commands_and_agents(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """With --all-commands every Bash call counts, decided with its subagent's ID."""
+    folder = tmp_path / "projects"
+    folder.mkdir()
+    calls = [
+        ("a", "", "ls -la"),
+        ("b", "", "kubectl get pods"),
+        ("c", "agent-1", "kubectl get pods"),
+        ("d", "agent-1", "rm -rf $TMPDIR/*"),
+    ]
+    lines = [
+        json.dumps(
+            {
+                "timestamp": "2026-12-20T10:00:00Z",
+                "cwd": str(folder),
+                "agentId": agent or None,
+                "message": {
+                    "content": [
+                        {"type": "tool_use", "name": "Bash", "id": key, "input": {"command": c}}
+                    ]
+                },
+            }
+        )
+        for key, agent, c in calls
+    ]
+    (folder / "s.jsonl").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    items = list(rp.transcript_commands([str(folder)], "2026-12-01", "2026-12-31", every=True))
+    assert [(i["command"], i["agent"]) for i in items] == [(c, a) for _, a, c in calls]
+    assert not list(rp.transcript_commands([str(folder)], "2026-12-01", "2026-12-31"))
+    settings = tmp_path / "s.json"
+    settings.write_text(json.dumps({"permissions": {}}), encoding="utf-8")
+    profiles = tmp_path / "profiles.yaml"
+    profiles.write_text("version: 1\nunknown: ask\nrepositories: []\n", encoding="utf-8")
+    args = ["--old-gate", str(HOOKS), "--new-gate", str(HOOKS), "--settings", str(settings)]
+    args += ["--profiles", str(profiles), "--transcripts", str(folder), "--all-commands"]
+    assert rp.main(args) == 0
+    # The subagent's kubectl and the rm are denied; the main session's kubectl passes
+    assert "commands: 4\nask: before 0, after 0\ndeny: before 2, after 2" in capsys.readouterr().out
+
+
 def test_report_groups_changes() -> None:
     """Counts, changed verdicts by direction, and rules that still hold."""
     items = [{"command": c} for c in ("a", "b", "c")]
