@@ -192,6 +192,9 @@ def shared_target(word: str, in_root: bool, cwd: Path | None = None) -> bool:
     relative = not word.startswith(("/", "~", "$", "`"))
     if relative and cwd is not None:
         word = f"{cwd}/{word}"
+    if word.startswith("/"):
+        # /tmp/claude-1000/a/../../claude-1000 is the per-user folder itself
+        word = posixpath.normpath(word)
     m = temp_root_pattern().match(word)
     if m:
         rest = word[m.end() :]
@@ -350,6 +353,28 @@ def local_call(name: str, args: list[str]) -> bool:
     return sub in LOCAL_SUBCOMMANDS[name]
 
 
+def names_file(word: str, target: str, cwd: Path | None) -> bool:
+    """Tell whether a word of the line names a file, also as an option's value.
+
+    Args:
+        word: A word (``b.md``, ``./b.md``, ``--out=b.md``, ``body=@b.md``).
+        target: The file's absolute path.
+        cwd: The command's directory, for relative words.
+
+    Returns:
+        Whether the word, or its value after ``=`` (and ``@``), is the file.
+    """
+    for value in (word, word.partition("=")[2].removeprefix("@")):
+        if not value or "$" in value:
+            continue
+        name = os.path.expanduser(value)
+        if not os.path.isabs(name) and cwd is not None:
+            name = str(cwd / name)
+        if os.path.normpath(name) == os.path.normpath(target):
+            return True
+    return False
+
+
 def body_file_denial(what: str, path: str, cwd: Path | None, line: Sequence[str]) -> str | None:
     """Check a body file that a ``gh`` write sends.
 
@@ -368,13 +393,15 @@ def body_file_denial(what: str, path: str, cwd: Path | None, line: Sequence[str]
         once. A short body (``@dependabot rebase``) passes.
     """
     unclear = "$" in path or "`" in path or GLOB_CHARS & set(path)
-    if not path or path in STDIN_PATHS or unclear or line.count(path) > 1:
+    if not path or path in STDIN_PATHS or unclear:
         return None
     name = os.path.expanduser(path)
     if not os.path.isabs(name):
         if cwd is None:
             return None
         name = str(cwd / name)
+    if sum(names_file(w, name, cwd) for w in line) > 1:
+        return None
     file = Path(name)
     try:
         size = file.stat().st_size if file.is_file() else None

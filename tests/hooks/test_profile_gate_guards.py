@@ -98,6 +98,8 @@ def run(command: str, cwd: Path, config: Path, agent: str | None = None) -> Resu
         "rm -rf $TMPDIR/..",
         "rm -rf $TMPDIR/foo/..",
         "rm -rf /tmp/claude-1000/x/../..",
+        "rm -rf /tmp/claude-1000/a/../../claude-1000",
+        "cd /tmp && rm -rf ./claude-1000",
         "cd /tmp/claude-1000/adv-x && rm -rf ../*",
         "(cd /repo); cd $TMPDIR && rm -rf tmp*",
         "sudo rm -rf /tmp/*",
@@ -322,6 +324,7 @@ def bodies(tmp_path: Path) -> Path:
         ("gh api repos/you/x/issues/5 -X PATCH --field body=@{d}/blank.md", "only whitespace"),
         ("cd {d} && gh issue comment 5 --repo you/x -F blank.md", "only whitespace"),
         ("gh pr edit 1 --repo you/x --body-file body.md && rm -f pr-body.md", "missing"),
+        ("gh pr edit 1 --repo you/x --body-file {d}/empty.md; diff <(echo a) <(echo b)", "empty"),
     ],
 )
 def test_failed_body_files_are_denied(
@@ -354,6 +357,10 @@ def test_failed_body_files_are_denied(
         "gh api repos/you/x/issues/5/comments -f body=@{d}/empty.md",
         "gh api graphql -F query=@{d}/empty.md",
         "printf '%s' x > {d}/new.md && gh issue comment 5 --repo you/x -F {d}/new.md",
+        "printf x > {d}/new.md && gh issue comment 5 --repo you/x --body-file={d}/new.md",
+        "printf x > ./new.md && gh pr comment 1 --repo you/x -F new.md",
+        "python3 render.py --out=new.md && gh pr comment 1 --repo you/x -F new.md",
+        "printf x > {d}/new.md && gh api repos/you/x/issues/5/comments -F body=@{d}/new.md",
         "gh pr comment 5 --repo you/x --body-file <(printf 'Fixed in %s.' abc)",
         "(cd /home && ls) && gh pr comment 5 --repo you/x --body-file ok.md",
         "gh issue view 5 --repo you/x --json body -q .body > {d}/empty.md; "

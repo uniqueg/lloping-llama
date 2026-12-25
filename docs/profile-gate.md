@@ -440,26 +440,28 @@ For `xargs rm`, the pipeline counts: it is denied where an earlier command of th
 the folder itself or a glob in it (`find $TMPDIR -name 'tmp*' | xargs rm -rf`). A glob counts
 whatever its fixed part (`$TMPDIR/task-17-*.md` too): name the files, or keep them in a folder of
 their own. `..` parts are resolved (`$TMPDIR/x/..` is the folder itself), and a relative path
-counts from the command's known directory (`cd $TMPDIR/x && rm -rf ../*` is denied); a `cd` in a
+counts from the command's known directory (`cd /tmp/claude-1000/x && rm -rf ../*` is denied; a
+directory reached through a variable, `cd $TMPDIR/x`, counts as unknown); a `cd` in a
 subshell ends with it, and after `popd` the directory counts as unknown.
 
 Each Bash call starts a new shell, so a `KUBECONFIG` exported in an earlier call is gone, and a
-cluster tool would use the user's default kubeconfig and reach a real cluster. In subagents, set
-it on every command that can reach a cluster: `KUBECONFIG=<clone>/.kubeconfig kubectl ...`. An
-empty value (`KUBECONFIG= kubectl`, `--kubeconfig=`), `unset KUBECONFIG` and `env -i` count as
-none; a `source` or `.` earlier in the line may set it and counts as one. Calls that never read
-the kubeconfig pass (global options before the subcommand, such as `helm -n <ns> template`, are
-skipped when the gate looks for it): help (`-h`, `--help`, the bare tool), `kubectl|oc version --client`, `k3d
-version`, and the helm subcommands `template`, `lint`, `dependency` (`dep`), `package`, `show`
+cluster tool would use the user's default kubeconfig and reach a real cluster. In subagents, set it
+on every command that can reach a cluster: `KUBECONFIG=<clone>/.kubeconfig kubectl ...`. An empty
+value (`KUBECONFIG= kubectl`, `--kubeconfig=`), `unset KUBECONFIG` and `env -i` count as none; a
+`source` or `.` earlier in the line may set it and counts as one. Calls that never read the
+kubeconfig pass (global options before the subcommand, such as `helm -n <ns> template`, are skipped
+when the gate looks for it): help (`-h`, `--help`, the bare tool), `kubectl|oc version --client`,
+`k3d version`, and the helm subcommands `template`, `lint`, `dependency` (`dep`), `package`, `show`
 (`inspect`), `create`, `repo`, `search`, `pull` (`fetch`), `push`, `registry`, `plugin`, `verify`,
-`env`, `completion`, `help` and `version`, unless `--validate`, `--is-upgrade` or `--dry-run=server` makes them reach the
-cluster; so do `kubectl completion|help|kustomize|plugin` and `oc completion|help`. `kubectl
-create --dry-run=client` still asks the API server for its resources, so it needs the kubeconfig.
-A variable right after the tool may hold the options (`K="--kubeconfig <file> -n x"; oc $K get
-pods`) and passes; `command -v kubectl` only looks the name up. Main sessions are unchanged. The
-check relies on the `agent_id` field that Claude Code puts into the hook input of a subagent's tool
-calls ([Hook locations](https://code.claude.com/docs/en/hooks#hook-locations)); without it, a call
-counts as the main session's and passes.
+`env`, `completion`, `help` and `version`, unless `--validate`, `--is-upgrade` or `--dry-run=server`
+makes them reach the cluster; so do `kubectl completion|help|kustomize|plugin` and `oc
+completion|help`. `kubectl create --dry-run=client` still asks the API server for its resources, so
+it needs the kubeconfig. A variable right after the tool may hold the options (`K="--kubeconfig
+<file> -n x"; oc $K get pods`) and passes; `command -v kubectl` only looks the name up. Main
+sessions are unchanged. The check relies on the `agent_id` field that Claude Code puts into the hook
+input of a subagent's tool calls ([Hook
+locations](https://code.claude.com/docs/en/hooks#hook-locations)); without it, a call counts as the
+main session's and passes.
 
 A `gh` read inside the sandbox has no login: it fails and leaves an empty file, which a later `gh
 issue edit --body-file` would post as the new body. A short body is real text (a review reply "Fixed

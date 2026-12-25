@@ -6471,9 +6471,12 @@ def guard_denials(command: str, cwd: Path | None, agent: bool) -> list[str]:
             inherited = exported and not ctx.env_unset and "KUBECONFIG" not in ctx.env
             prefixed = bool(ctx.env.get("KUBECONFIG")) or inherited
             reasons += filter(None, [kube_denial(name, args, prefixed)])
-        if name == "gh" and "<(" not in command:
-            # A process substitution (--body-file <(...)) reads no file
+        if name == "gh":
             what, files = gh_body_files(words)
+            # A process substitution (--body-file <(printf ...)) reads no file:
+            # the reader drops "<(", so its first word looks like the path
+            fed = {after for before, after in itertools.pairwise(tokens) if before == "<("}
+            files = [f for f in files if f not in fed]
             reasons += filter(None, (body_file_denial(what, f, cwd, tokens) for f in files))
     return reasons
 

@@ -154,8 +154,8 @@ def test_all_commands_and_agents(tmp_path: Path, capsys: pytest.CaptureFixture[s
     args = ["--old-gate", str(HOOKS), "--new-gate", str(HOOKS), "--settings", str(settings)]
     args += ["--profiles", str(profiles), "--transcripts", str(folder), "--all-commands"]
     # Per command: the subagent's kubectl and the rm are denied, the main session's passes
-    gate = [rp.worker_env(tmp_path / "w", "")]
-    verdicts = [d["verdict"] for d in rp.run_gate(HOOKS, profiles, items, gate[0])]
+    env = rp.worker_env(tmp_path / "w", "")
+    verdicts = [d["verdict"] for d in rp.run_gate(HOOKS, profiles, items, env)]
     assert verdicts == [None, None, "deny", "deny"]
     assert rp.main(args) == 0
     assert "commands: 4\nask: before 0, after 0\ndeny: before 2, after 2" in capsys.readouterr().out
