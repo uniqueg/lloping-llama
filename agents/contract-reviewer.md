@@ -84,6 +84,9 @@ Where cheap, run the repository's own validators read-only (schema or
 spec linters, `helm lint`, docs builds into a temporary directory). Never
 edit, commit, push or post anything. Drop findings you cannot support
 with both sides.
+Put scratch files in one uniquely named directory
+(`mktemp -d "$TMPDIR/<agent>-<pr>-XXXX"`) and delete only that one, by
+its full name: the temporary folder is shared with other sessions.
 
 ## Output
 

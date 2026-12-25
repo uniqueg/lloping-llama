@@ -11,6 +11,12 @@ decides each one twice:
   matching, with here-document bodies taken out);
 - after: the new gate, plus the rules that ``--keep`` names.
 
+With ``--all-commands``, it reads every Bash command instead, for checks of
+the gate that look at other commands too (the guards of #170: ``rm``,
+cluster tools, ``gh`` body files); text rules still count only for git.
+Each command keeps whether a subagent ran it (``agentId`` in the
+transcript), as the hook input's ``agent_id`` says.
+
 It prints the counts of asks and denies before and after, and every command
 whose decision changed, grouped by direction (looser: deny to ask or to no
 objection, ask to no objection; stricter: the other way). Commands are
@@ -75,16 +81,20 @@ def redact(command: str, limit: int = 240) -> str:
     return line if len(line) <= limit else line[: limit - 1] + "…"
 
 
-def transcript_commands(roots: Iterable[str], since: str, until: str) -> Iterator[dict[str, str]]:
+def transcript_commands(
+    roots: Iterable[str], since: str, until: str, every: bool = False
+) -> Iterator[dict[str, str]]:
     """Read the Bash commands that mention git from transcripts.
 
     Args:
         roots: Folders with ``*.jsonl`` transcripts (searched recursively).
         since: The first day (``YYYY-MM-DD``).
         until: The last day.
+        every: Read every Bash command, not only those that mention git.
 
     Yields:
-        ``{"command", "cwd", "day"}`` per tool call, each call once.
+        ``{"command", "cwd", "day", "agent"}`` per tool call, each call
+        once; ``agent`` is the subagent's ID, empty in a main session.
     """
     seen: set[str] = set()
     for root in roots:
@@ -93,12 +103,14 @@ def transcript_commands(roots: Iterable[str], since: str, until: str) -> Iterato
         ):
             with open(name, encoding="utf-8", errors="replace") as fh:
                 for line in fh:
-                    if '"Bash"' not in line or "git" not in line:
+                    if '"Bash"' not in line or not (every or "git" in line):
                         continue
-                    yield from _calls(line, since, until, seen)
+                    yield from _calls(line, since, until, seen, every)
 
 
-def _calls(line: str, since: str, until: str, seen: set[str]) -> Iterator[dict[str, str]]:
+def _calls(
+    line: str, since: str, until: str, seen: set[str], every: bool = False
+) -> Iterator[dict[str, str]]:
     """Read the git Bash calls of one transcript line.
 
     Args:
@@ -106,6 +118,7 @@ def _calls(line: str, since: str, until: str, seen: set[str]) -> Iterator[dict[s
         since: The first day.
         until: The last day.
         seen: Tool call IDs already read (updated).
+        every: Read every Bash call, not only those that mention git.
 
     Yields:
         The calls in the date range.
@@ -126,9 +139,11 @@ def _calls(line: str, since: str, until: str, seen: set[str]) -> Iterator[dict[s
         key = str(item.get("id"))
         if item.get("name") != "Bash" or not isinstance(command, str) or key in seen:
             continue
-        if GIT_WORD.search(command):
+        if every or GIT_WORD.search(command):
             seen.add(key)
-            yield {"command": command, "cwd": str(entry.get("cwd") or ""), "day": day}
+            agent = str(entry.get("agentId") or "")
+            cwd = str(entry.get("cwd") or "")
+            yield {"command": command, "cwd": cwd, "day": day, "agent": agent}
 
 
 def settings_rules(path: Path, key: str) -> dict[str, list[str]]:
@@ -202,14 +217,20 @@ def worker(gate: str, profiles: str) -> None:
 
     out = []
     for item in json.load(sys.stdin):
-        cwd = Path(item["cwd"]) if item["cwd"] else None
         os.environ["CLAUDE_PROJECT_DIR"] = item["cwd"]
-        try:
-            decision = pg.evaluate(item["command"], cwd, "", Path(profiles))
-            verdict = decision.verdict if decision else None
-            reason = decision.reason if decision else ""
-        except Exception as exc:  # noqa: BLE001 - the hook asks on any failure, too
-            verdict, reason = "ask", f"internal error: {exc!r}"
+        # The hook as Claude Code calls it, so that every check of the
+        # version counts (main asks on any failure, too)
+        payload = {
+            "tool_name": "Bash",
+            "tool_input": {"command": item["command"]},
+            "cwd": item["cwd"],
+            "session_id": "",
+            "agent_id": item.get("agent", ""),
+        }
+        answer = pg.main(json.dumps(payload), {pg.CONFIG_ENV: profiles})
+        spec = json.loads(answer)["hookSpecificOutput"] if answer else {}
+        verdict = spec.get("permissionDecision")
+        reason = spec.get("permissionDecisionReason", "")
         text = pg.split_heredocs(item["command"])[0]
         out.append({"verdict": verdict, "reason": reason, "text": text})
     json.dump(out, sys.stdout)
@@ -324,13 +345,16 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--since", default="0000-00-00", help="first day, YYYY-MM-DD")
     parser.add_argument("--until", default="9999-99-99", help="last day, YYYY-MM-DD")
     parser.add_argument("--write-roots", default="", help="PROFILE_GATE_WRITE_ROOTS after")
+    parser.add_argument(
+        "--all-commands", action="store_true", help="every Bash command, not only git ones"
+    )
     args = parser.parse_args(argv)
     if args.worker:
         worker(args.worker, str(args.profiles))
         return 0
     if not (args.old_gate and args.new_gate and args.settings):
         parser.error("--old-gate, --new-gate and --settings are required")
-    items = list(transcript_commands(args.transcripts, args.since, args.until))
+    items = list(transcript_commands(args.transcripts, args.since, args.until, args.all_commands))
     rules = settings_rules(args.settings, args.settings_key)
     keep = frozenset(args.keep)
     with tempfile.TemporaryDirectory() as tmp:

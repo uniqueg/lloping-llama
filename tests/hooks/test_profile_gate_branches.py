@@ -1727,7 +1727,7 @@ def test_unknown_command_names_without_a_gated_verb_pass(
             "git commit -m \"$(cat <<'MSG'\nfix: x\n\nIt's done.\nMSG\n)\"", id="heredoc-commit"
         ),
         pytest.param(
-            "gh pr create --draft --repo you/tool --title 'fix: x' --body-file /tmp/b.md",
+            "gh pr create --draft --repo you/tool --title 'fix: x' --body-file {repo}/pr-body.md",
             id="pr-create",
         ),
         pytest.param(
@@ -1754,6 +1754,7 @@ def test_common_agent_commands_still_pass(
     """The commands agents run every day keep passing."""
     repo = make_repo(origin=ORIGIN)
     commit(repo)
+    (repo / "pr-body.md").write_text("A PR body of some length.\n", encoding="utf-8")
     assert run(command.format(repo=repo), repo, config) is None, command
 
 

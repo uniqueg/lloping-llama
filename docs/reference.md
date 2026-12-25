@@ -272,7 +272,12 @@ profile-gate  PreToolUse (Bash)   bash; python3 with PyYAML  denies or asks befo
                                                              program, change config elsewhere,
                                                              force a push or write outside the
                                                              allowed folders
-                                                             (PROFILE_GATE_WRITE_ROOTS); opt-in
+                                                             (PROFILE_GATE_WRITE_ROOTS); denies
+                                                             deletes of the shared temporary
+                                                             folder as a whole, cluster tools in
+                                                             subagents without their own
+                                                             kubeconfig and gh writes with a
+                                                             missing or blank body file; opt-in
                                                              via LLOPING_LLAMA_PROFILES
 ```
 
