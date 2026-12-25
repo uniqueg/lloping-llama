@@ -15,6 +15,7 @@ import re
 import shlex
 import shutil
 import tarfile
+import tempfile
 import time
 import urllib.parse
 from collections.abc import Callable
@@ -32,6 +33,7 @@ from agent_sweeper.facts import (
     history_starts,
     last_change,
     parse_status,
+    read_state,
     revs_of,
     secret_files,
     tracked_dirs,
@@ -48,6 +50,38 @@ KEPT = KEPT_SUFFIX
 #: Rescue note when a clone has no unpushed history (no bundle written).
 NOTHING_UNPUSHED = "nothing unpushed: no bundle needed"
 LOOPBACK = frozenset({"127.0.0.1", "localhost", "::1", "0.0.0.0"})  # noqa: S104
+#: Start of the detail of a deletion that another user's files stop; it is
+#: a skip (reported once, then in the review to-do), not a failure.
+FOREIGN = "another user's files, remove by hand"
+#: What :func:`agent_sweeper.util.rmtree` adds to such an error.
+FOREIGN_MARK = "not this user)"
+
+
+def foreign_path(err: BaseException) -> str | None:
+    """Return the path of a deletion error caused by another user's files.
+
+    Args:
+        err: An error raised by an action.
+
+    Returns:
+        The failing path, or None for other errors.
+    """
+    if isinstance(err, PermissionError) and FOREIGN_MARK in str(err.strerror):
+        return str(err.filename)
+    return None
+
+
+def update_state(cfg: Config, **changes: Any) -> None:
+    """Merge values into the sweeper's state file.
+
+    Args:
+        cfg: Run configuration.
+        **changes: Top-level keys to set.
+    """
+    state = {**read_state(cfg), **changes}
+    path = cfg.ledger_dir / "state.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(state, sort_keys=True) + "\n")
 
 
 @dataclass
@@ -142,6 +176,8 @@ class Executor:
         rescued: Clones whose rescue succeeded in this run.
         deleted: Clones deleted in this run; actions marked
             ``after_delete`` run only for these.
+        released: Clones whose expired pin was released in this run;
+            deletions marked ``after_pin_release`` run only for these.
     """
 
     cfg: Config
@@ -149,6 +185,7 @@ class Executor:
     runner: Runner = run
     rescued: set[str] = field(default_factory=set)
     deleted: set[str] = field(default_factory=set)
+    released: set[str] = field(default_factory=set)
 
     def execute(self, actions: list[Action]) -> list[Outcome]:
         """Run the actions in order.
@@ -168,11 +205,17 @@ class Executor:
             if after is not None and after not in self.deleted:
                 outcomes.append(Outcome(action, "skipped", "clone was not deleted"))
                 continue
+            if action.extra.get("after_pin_release") and action.clone not in self.released:
+                outcomes.append(Outcome(action, "skipped", "pin not released"))
+                continue
             try:
                 handler = getattr(self, "do_" + action.kind.replace("-", "_"))
                 status, detail = handler(action)
             except Exception as err:  # noqa: BLE001 - one failure must not stop the sweep
-                status, detail = "failed", f"{type(err).__name__}: {err}"
+                if (path := foreign_path(err)) is not None:
+                    status, detail = "skipped", f"{FOREIGN} ({path})"
+                else:
+                    status, detail = "failed", f"{type(err).__name__}: {err}"
             outcomes.append(Outcome(action, status, detail))
         return outcomes
 
@@ -527,6 +570,36 @@ class Executor:
         self.deleted.add(action.clone)
         return "done", ""
 
+    def do_release_pin(self, action: Action) -> tuple[str, str]:
+        """Release an expired pin and record it in the ledger entry.
+
+        The entry's ``updated`` time stays as it was: the release is the
+        sweeper's own write, not activity in the clone.
+
+        Args:
+            action: The action (``extra`` holds the pin seen in planning).
+
+        Returns:
+            Status and detail.
+        """
+        ledger = Ledger(self.cfg.root)
+        with ledger.locked():
+            entry = ledger.load(action.clone)
+            if entry is None:
+                return "skipped", "no ledger entry"
+            if not entry.pinned:
+                self.released.add(action.clone)
+                return "done", "already unpinned"
+            planned = (action.extra.get("pinned_at"), action.extra.get("updated"))
+            if (entry.pinned_at, entry.updated) != planned:
+                return "skipped", "entry changed since planning"
+            entry.pinned = False
+            entry.pinned_at = None
+            entry.history.append({"ts": time.time(), "pin": "released", "reason": action.reason})
+            ledger.save(entry)
+        self.released.add(action.clone)
+        return "done", ""
+
     def do_set_state(self, action: Action) -> tuple[str, str]:
         """Set a ledger entry's state.
 
@@ -710,14 +783,52 @@ class Executor:
             if argv
             else None
         )
-        state_file = self.cfg.ledger_dir / "state.json"
-        try:
-            state = json.loads(state_file.read_text())
-        except (OSError, ValueError):
-            state = {}
-        state["last_notify"] = time.time()
-        state_file.parent.mkdir(parents=True, exist_ok=True)
-        state_file.write_text(json.dumps(state) + "\n")
+        update_state(self.cfg, last_notify=time.time())
         if res is None:
             return "failed", "invalid notification command"
         return ("done", "") if res.ok else ("failed", res.err.strip()[:200])
+
+    def do_todo(self, action: Action) -> tuple[str, str]:
+        """Add one to-do for the user with the command in the target.
+
+        The command is split like a shell command line (no shell runs) and
+        called as ``<command> todo add <id> --project ... --details @FILE``
+        with a read and a do step, the way ``todo-store`` takes them. The
+        state records the to-do also after a failed attempt, so a broken
+        command cannot add one every hour; an ID that exists counts as
+        added.
+
+        Args:
+            action: The action (``extra`` holds the to-do's fields).
+
+        Returns:
+            Status and detail.
+        """
+        x = action.extra
+        records = read_state(self.cfg).get("todos")
+        todos = dict(records) if isinstance(records, dict) else {}
+        todos[x["key"]] = {"at": time.time(), "paths": x["paths"]}
+        update_state(self.cfg, todos=todos)
+        try:
+            argv = shlex.split(action.target)
+        except ValueError:
+            argv = []
+        if not argv:
+            return "failed", "invalid to-do command"
+        with tempfile.TemporaryDirectory(prefix="todo-", dir=self.cfg.ledger_dir) as tmp:
+            details = Path(tmp) / "details.md"
+            text = Path(tmp) / "list.md"
+            details.write_text(x["details"])
+            text.write_text(x["text"])
+            res = self.runner(
+                [*argv, "todo", "add", x["id"], "--project", x["project"], "--title", x["title"],
+                 "--why", x["why"], "--time", x["time"], "--unblocks", x["unblocks"],
+                 "--details", f"@{details}", "--read", x["read"], "--text-file", str(text),
+                 "--do", x["do"]],
+                timeout=config.TIMEOUT_TODO,
+            )  # fmt: skip
+        if res.ok:
+            return "done", x["id"]
+        if " exists" in res.err:
+            return "done", f"{x['id']} exists"
+        return "failed", (res.err.strip() or res.out.strip())[:200]

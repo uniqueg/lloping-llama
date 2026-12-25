@@ -54,7 +54,10 @@ class Entry:
         created: Creation time (epoch seconds).
         updated: Last update time (epoch seconds).
         state: One of :data:`agent_sweeper.config.STATES`.
-        pinned: Never delete the clone (build outputs may still go).
+        pinned: Never delete the clone (build outputs may still go), until
+            the pin expires (see :data:`agent_sweeper.config.PIN_EXPIRE`).
+        pinned_at: Time of the pin; None for pins made before it was
+            recorded (their age is then taken from ``updated``).
         resources: Resources the agent created.
         history: State changes as ``{"ts", "state"}`` records.
     """
@@ -70,6 +73,7 @@ class Entry:
     updated: float = 0.0
     state: str = "running"
     pinned: bool = False
+    pinned_at: float | None = None
     resources: list[Resource] = field(default_factory=list)
     history: list[dict[str, Any]] = field(default_factory=list)
 
@@ -96,6 +100,11 @@ class Entry:
             known["state"] = "running"  # unknown states fail safe: still active
         if not isinstance(known.get("pinned", False), bool):
             raise TypeError("pinned must be true or false")
+        pinned_at = known.get("pinned_at")
+        if pinned_at is not None and (
+            isinstance(pinned_at, bool) or not isinstance(pinned_at, (int, float))
+        ):
+            raise TypeError("pinned_at must be a number or null")
         history = known.get("history", [])
         if not isinstance(history, list) or not all(isinstance(h, dict) for h in history):
             raise TypeError("history must be a list of objects")
@@ -334,8 +343,10 @@ def _cmd_pin(ledger: Ledger, args: argparse.Namespace) -> int:
         if entry is None:
             print(f"agent-ledger: no entry {args.clone}", file=sys.stderr)
             return 1
+        now = time.time()
         entry.pinned = not args.off
-        entry.updated = time.time()
+        entry.pinned_at = None if args.off else now
+        entry.updated = now
         ledger.save(entry)
     return 0
 
@@ -398,7 +409,7 @@ def build_parser() -> argparse.ArgumentParser:
     state.add_argument("state", choices=config.STATES)
     state.set_defaults(func=_cmd_set_state)
 
-    pin = sub.add_parser("pin", help="never delete this clone")
+    pin = sub.add_parser("pin", help="keep this clone (expires after 7 idle days)")
     pin.add_argument("clone")
     pin.add_argument("--off", action="store_true", help="unpin")
     pin.set_defaults(func=_cmd_pin)
