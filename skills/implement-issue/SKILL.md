@@ -40,20 +40,20 @@ repository's profile add to them.
    `$TMPDIR` or the session scratchpad): `Closes #<n>`, summary, verification (commands and
    results), declined review findings, open questions, as the conventions that
    `conventions-for <repo> --artefact pull-request` lists say (`K-PRBODY` and others).
-7. **Review before ready,** in one round, for logic PRs outside the light and feather lanes: once
-   the work is finished, start all reviewer agents in one message on `git diff <base>...HEAD`, as
-   the coding workflow's review step says. Do nothing until all of them are back, then fix what
-   that step says to fix, rerun the checks and push.
+7. **Review before ready,** in one round, for every PR outside the light and feather lanes:
+   once the work is finished, start all reviewer agents in one message on
+   `git diff <base>...HEAD`, as the coding workflow's review step says. Do nothing until all of them
+   are back, then fix what that step says to fix, rerun the checks and push.
 8. **Hand back or go on:** if you are a subagent, don't wait for CI or automated reviews. Update the
    PR body, end your run and report **READY** (finished, reviewed, local checks pass, no open
    questions) or **BLOCKED** (by what), with the PR URL, the head commit, what was not checked,
-   declined findings, and unrelated failures. The session that started you, normally the main
-   session, does the rest of this step and step 9. Otherwise go on yourself: watch CI and fix
-   failures (at most 3 iterations), mark the PR ready as soon as all its conditions hold, then
-   handle the automated reviewers' threads, as "GitHub and GitLab recipes" below says. Send
-   an agent what it has to fix in one go (all red checks once CI has finished, all threads once the
-   automated reviews are in): one wake-up, or a fresh agent with a short brief (PR, clone,
-   findings).
+   declined findings, and unrelated failures. The main session does the rest of this step and step
+   9; a subagent that started you passes your report up, saying that CI is unwatched. If you are
+   the main session, go on: watch CI and fix failures (at most 3 iterations), put the CI result into
+   the PR body, mark the PR ready as soon as all its conditions hold, then handle the automated
+   reviewers' threads, as "GitHub and GitLab recipes" below says. Send an agent what it
+   has to fix in one go (all red checks once CI has finished, all threads once the automated reviews
+   are in): one wake-up, or a fresh agent with a short brief (PR, clone, findings).
 9. **Merge or report,** as the repository's profile allows (the profile-gate hook enforces it).
    Before every merge or hand-over of a merge, and again after every `gh pr update-branch` (it
    re-triggers automated reviews, which may open new threads), run
@@ -75,8 +75,9 @@ repository's profile add to them.
    - the CODEOWNERS output verbatim, and whether their reviews were requested
 
 **Time box:** after about 3 hours of wall time (note the start with `date`), start no new round of
-review, fixes or CI. Push what you have as a draft and hand back READY or BLOCKED, with the state:
-what is done, what is open, and what you tried.
+review, fixes or CI. Push what you have as a draft and hand back (the main session: report to the
+user) READY or BLOCKED, with the state: what is done, what is open, and what you tried. Work whose
+review, or check of fixes, is outstanding is BLOCKED ("review outstanding"), never READY.
 
 Never comment beyond replies to automated reviewers' threads on your own PR, unless the repository's
 profile allows it.
@@ -90,10 +91,10 @@ here for these procedures.
 command; `gh run view <run-id> --log-failed` shows failures. At most 3 iterations, and no more than
 one push per iteration.
 
-- First check whether a red check also fails on the base branch
-  (`gh run list --repo <owner>/<repo> --branch <base-branch>`). If so, report it as unrelated and
-  don't chase it here. The PR still can't be marked ready or merged on red CI, so the fix is work
-  of its own.
+- First check whether the base branch's latest run (`gh run list --repo <owner>/<repo> --branch
+  <base-branch>`) fails in the same job with the same error (compare `--log-failed` of both). If so,
+  report that failure as unrelated and don't chase it here; anything beyond it is the PR's own. The
+  PR still can't be marked ready or merged on red CI, so the fix is work of its own.
 - Other fixes unrelated to the task (e.g. for a tool released since the base branch's last run) go
   in separate commits and are listed under "Unrelated fixes" in the PR body.
 - During a GitHub outage, poll its status page and re-run the affected runs as soon as it's

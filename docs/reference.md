@@ -20,8 +20,8 @@ All three take a repository path and a base ref (e.g. `origin/main`); the advers
 reviewers also take a PR number or a draft PR body. They review only `git diff <base>...HEAD`,
 verify each finding before reporting it, report at most 10 findings, and never edit, commit, push
 or post. Their prompts make them read-only; their `Bash` tool is needed for `git diff` and for
-running checks. Run them once, all three at the same time, before a PR with logic changes is
-marked ready; the light and feather lanes run none. See [Reviewers](reviewers.md).
+running checks. Run them once, all three at the same time, before a PR outside the
+light and feather lanes, which run none, is marked ready. See [Reviewers](reviewers.md).
 
 ## Skills
 

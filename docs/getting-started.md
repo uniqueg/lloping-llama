@@ -101,8 +101,8 @@ style. Changes apply to new sessions.
 
 ## Review a branch
 
-Once, before you mark a PR with logic changes ready, ask Claude (work-in-progress pushes to a
-draft PR need no review):
+Once, before you mark the PR ready, ask Claude (work-in-progress pushes to a draft PR and
+[light changes](reviewers.md#how-to-combine-them) need no reviewers):
 
 ```text
 Review this branch against origin/main: run the adversarial-reviewer, the quality-reviewer and

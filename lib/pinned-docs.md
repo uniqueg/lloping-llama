@@ -10,9 +10,10 @@ scratch directory, which check out no files: `pinned-docs scan` reads them from 
 
 1. **Inputs.** The version: the release version (pre-release review: from its context; if the
    context names none, stop and report one low finding, "docs elsewhere not checked: no release
-   version"), or the version the PR sets (contract reviewer; for a PR that only changes an upgrade
-   path or deployment settings, the current version). The product names: the repository name and
-   its image and chart names. The org: the owner of the repository's `origin` remote (read `.git/config`).
+   version"), or the version the PR sets (contract reviewer, or the author in the light
+   lane; for a PR that only changes an upgrade path or deployment settings, the current version).
+   The product names: the repository name and its image and chart names. The org: the owner of the
+   repository's `origin` remote (read `.git/config`).
 2. **Docs repositories:** `pinned-docs repos <org> --for <repository name> --release <version>`.
    It reads the overlay's `orgs/<org>/docs-repos.txt` and puts the clones under a fresh scratch
    directory below `AGENT_CLONES`, the agent clone root that the sweeper uses (see

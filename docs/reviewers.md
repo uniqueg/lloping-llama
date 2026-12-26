@@ -60,7 +60,7 @@ Pinned docs elsewhere  when the diff changes a version, an upgrade path or deplo
                        settings: places in the org's docs repositories that pin the product
                        and have no docs issue or PR (see below)
 PR-body claims         title and body match the diff: what changed, how it was verified (and
-                       on which commit), Closes #<n>, declined review findings, scope
+                       on which commit), Closes #<n>, findings declined earlier, scope
 ```
 
 Give it the PR number (it reads the body with `gh pr view`, read-only) or, before the PR exists,
@@ -81,7 +81,8 @@ chart version, fall behind silently. Two checks catch them:
   at a version older than the release is a **high, release-blocking** finding until the repository
   that holds it has a docs issue or PR that names the release.
 - The contract reviewer does the same for PRs that change the product's version, an upgrade path
-  or deployment settings, and reports such places as medium findings.
+  or deployment settings, and reports such places as medium findings. In the light lane, which
+  runs no reviewer, the author runs the procedure.
 
 Both follow one procedure, which `pinned-docs procedure` prints (source: `lib/pinned-docs.md`), with
 commands that only read, apart from shallow clones into a scratch directory:
@@ -168,14 +169,11 @@ Lane     PRs                                              Reviewers
 -------  -----------------------------------------------  ---------------------------------
 full     anything with logic, security, release           all three in parallel
          workflows, Helm charts, Dockerfiles, ...
-light    only docs or text, defaults or configuration,    none: read the diff yourself, also
-         removed files, CI without secrets or             against the entries that
-         permissions                                      conventions-for lists
+light    only docs or text, defaults or configuration,    none: you read the diff yourself
+         removed files, CI without secrets or             (see Light lane)
+         permissions
 feather  only metadata text (e.g. CITATION.cff version)   none
 ```
-
-Release notes, READMEs and changelogs are light-lane changes and exactly where conventions matter
-most, so your own read covers them too.
 
 Ask Claude, for example:
 
@@ -185,17 +183,28 @@ quality-reviewer and the contract-reviewer (PR #12) in parallel. Then fix confir
 medium findings.
 ```
 
+### Light lane
+
+No reviewer agent runs, so the author checks the diff:
+
+- against the entries that `conventions-for <repo> <base> --artefact commit --artefact pull-request`
+  lists: release notes, READMEs and changelogs are where conventions matter most;
+- that the docs match the change, and the PR body matches the diff;
+- with `pinned-docs procedure`, if a product version, an upgrade path or a deployment setting
+  changes.
+
 ## After the review
 
 - Fix confirmed high and medium findings, and low ones that affect behaviour or take minutes.
-- There is no second round. One exception: after fixing a confirmed high finding, the adversarial
-  reviewer checks those fixes once, with the reviewed commit as base ref. If it finds another
-  problem, fix it or make it an open question; it doesn't run again.
-- Later fixes (for CI or automated reviews) need no review. New logic beyond fixes gets its own
-  round.
-- List findings you decline, with reasons, in the PR body, for whoever merges. A finding
-  of an undecided security risk is declined only with evidence that the risk isn't there; otherwise
-  it becomes a security decision for the user.
+- There is no second round. The adversarial reviewer alone checks two kinds of fixes, once, with
+  the last reviewed commit as base ref: fixes of confirmed high findings, and fixes that change
+  logic in auth, access control, input validation, security, release workflows or the setup's
+  hooks, also when CI or an automated review led to them. If it finds another problem, fix it or
+  make it an open question.
+- Other fixes need no review. New logic beyond fixes gets its own round.
+- List findings you decline, with reasons, in the PR body; the main session checks the reasons when
+  the agent hands back. A finding of an undecided security risk is declined only with evidence that
+  the risk isn't there; otherwise it becomes a security decision for the user.
 
 ## Who waits
 
@@ -204,7 +213,6 @@ default, see [Cache lifetime](https://code.claude.com/docs/en/prompt-caching#cac
 the next wake-up writes the whole context again. So an agent waits only for its reviewers:
 
 1. The work agent acts when all reviewers are back, fixes, pushes and hands back READY or BLOCKED.
-2. The session that started it, normally the main session, watches CI, marks the PR ready and waits
-   for the automated reviews.
+2. The main session watches CI, marks the PR ready and waits for the automated reviews.
 3. What comes up goes back in one go: one wake-up, or a fresh agent with a short brief. New tasks
    always go to a fresh agent.

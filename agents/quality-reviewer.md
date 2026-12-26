@@ -1,6 +1,6 @@
 ---
 name: quality-reviewer
-description: Maintainability, test and documentation review of a branch's changes (similar to Sourcery or Copilot reviews). Use proactively once, before a PR with logic changes is marked ready (not in the light or feather lane), started together with the other two reviewers; give it the repository path and the base ref (e.g. origin/main).
+description: Maintainability, test and documentation review of a branch's changes (similar to Sourcery or Copilot reviews). Use proactively once, before a PR outside the light and feather lanes is marked ready, started together with the other two reviewers; again only for new logic added later; give it the repository path and the base ref (e.g. origin/main).
 tools: Read, Grep, Glob, Bash
 model: sonnet
 ---

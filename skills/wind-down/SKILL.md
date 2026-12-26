@@ -87,9 +87,9 @@ after it has reported its push, or has been stopped):
   template asks for links.
 - **Decision record:** every decision the user made in this session that isn't recorded yet, one
   line each, in the record's format, details from your own proposals marked as the rules say.
-- Commit both through a PR in the repository that holds them. It is light-lane work: run the
-  contract reviewer and merge where the profile allows, once the rules' merge gates hold;
-  otherwise leave it ready with its merge gate and list it in the report.
+- Commit both through a PR in the repository that holds them. It is light-lane work: read the
+  diff yourself, as that lane says, and merge where the profile allows, once the rules' merge
+  gates hold; otherwise leave it ready with its merge gate and list it in the report.
 
 ## 5. Save memory and learnings
 

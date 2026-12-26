@@ -12,7 +12,7 @@ The format of GitHub release notes is the convention `K-RELNOTES`, in the kit's 
 library ([`conventions/release-notes.md`](https://github.com/uniqueg/lloping-llama/blob/main/conventions/release-notes.md);
 see [Conventions](conventions.md)). Before you draft notes, run
 `conventions-for <repo> --artefact release-notes`, which also lists your org's and the
-repository's own entries; the contract reviewer checks the notes against them.
+repository's own entries; check the notes against them yourself (light lane).
 
 ## Before you propose a version
 
