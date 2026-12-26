@@ -1,5 +1,5 @@
 {
-  "description": "Block Slack sends that the people file doesn't allow (lloping-llama message-drafts); exit_plan_guard: holds ExitPlanMode once per turn while the user's last message asks a question or offers material; profile-gate: applies the repository profiles of the overlay's profiles.yaml to gh and git commands (opt-in via LLOPING_LLAMA_PROFILES); pre-push-checks: semgrep and ast-grep before git push; deny-env-files: no file tools on .env files; claude-notify: a push notification on permission prompts (opt-in via its config file); quota_guard: refuses new agents and workflows at or above the weekly (98 %) or 5-hour (95 %) quota cutoff, or the session's quota-limit, and tells the session once when it crosses one; precompact-instructions: standing instructions for the compaction summary on /compact and auto-compaction",
+  "description": "Block Slack sends that the people file doesn't allow (lloping-llama message-drafts); exit_plan_guard: holds ExitPlanMode once per turn while the user's last message asks a question or offers material; profile-gate: applies the repository profiles of the overlay's profiles.yaml to gh and git commands (opt-in via LLOPING_LLAMA_PROFILES); pre-push-checks: semgrep and ast-grep before git push; deny-env-files: no file tools on .env files; claude-notify: a push notification on permission prompts (opt-in via its config file); quota_guard: refuses new agents and workflows at or above the weekly (98 %) or 5-hour (95 %) quota cutoff, or the session's quota-limit, tells the session once when it crosses one, and gives the current readings and `quota-limit show` at session start; precompact-instructions: standing instructions for the compaction summary on /compact and auto-compaction",
   "hooks": {
     "PreToolUse": [
       {
@@ -76,6 +76,17 @@
       }
     ],
     "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/quota_guard.py\" || true",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "SessionStart": [
       {
         "hooks": [
           {

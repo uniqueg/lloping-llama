@@ -13,8 +13,9 @@ quota_guard.py        PreToolUse on Agent, Task and Workflow: refuses new agents
                       at or above the weekly quota cutoff (98 %) or the 5-hour one (95 %),
                       or the session's `quota-limit`; on SendMessage: never refuses, reminds
                       at a hard cutoff to only stop agents; PostToolUse and UserPromptSubmit:
-                      tells the session once when it crosses a cutoff; bin/quota-limit sets
-                      the session's cutoffs
+                      tells the session once when it crosses a cutoff; SessionStart: one
+                      line with the current readings and `quota-limit show`; bin/quota-limit
+                      sets and shows the session's cutoffs
 precompact_instructions.py
                       PreCompact (manual and auto): prints compact-instructions.md as the
                       instructions for the compaction summary; never blocks
