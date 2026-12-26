@@ -64,6 +64,7 @@ known-first-party = [
   "conventions_for",
   "exit_plan_guard",
   "pinned_docs",
+  "pr_mergeable",
   "pr_reply",
   "precompact_instructions",
   "profile_gate",
