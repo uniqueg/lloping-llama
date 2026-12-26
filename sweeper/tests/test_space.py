@@ -676,3 +676,48 @@ def test_state_helpers(root: Path) -> None:
     outcome = Outcome(Action("todo", "", "t", "r"), "planned")
     assert sweep.details([outcome]).splitlines()[1].startswith("todo")
     assert os.path.exists(root)
+
+
+def test_disk_todo_same_dirs_in_other_order() -> None:
+    """A reordered top list counts as the same list (weekly, not daily)."""
+    world, actions = kept_world(disk_pct=95.0)
+    kept = report.kept_dirs(world, actions)
+    top = [k.path for k in kept[: report.TOP_KEPT]]
+    reordered = {"todos": {"disk": {"at": NOW - 2 * D, "paths": top[::-1]}}}
+    assert report.disk_todo(world, kept, reordered, "t", "") is None
+
+
+def test_kept_counts_only_freed_outputs_and_existing_dirs() -> None:
+    """Skipped build output deletions stay in the size; gone clones drop out."""
+    world, actions = kept_world()
+    planned = {k.name: k.size for k in report.kept_dirs(world, actions)}
+    real = {k.name: k.size for k in report.kept_dirs(world, actions, {"gone"}, set())}
+    assert real["work"] == planned["work"] + 2 * GB
+    assert "data" in real
+    without = report.kept_dirs(world, actions, {"gone", "data"}, set())
+    assert "data" not in {k.name for k in without}
+
+
+def test_sweep_drops_clone_stopped_in_trash(
+    make_clone: Callable[[str], Path], root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A clone moved to the trash and stopped by foreign files is not kept.
+
+    Args:
+        make_clone: Clone factory.
+        root: Clone root.
+        monkeypatch: Pytest fixture.
+    """
+    clone = make_clone("done-1")
+    age(clone, 30 * D)
+    Ledger(root).save(Entry(id="done-1", clone="done-1", clone_path=str(clone), state="merged"))
+
+    def foreign(path: object) -> None:
+        raise ForeignFilesError(13, "Permission denied (owner uid 0, not this user)", str(path))
+
+    monkeypatch.setattr(execute, "rmtree", foreign)
+    cfg = Config(root=root, fetch=False, notify=None, todo=None)
+    sweep.sweep(cfg, online=False, proc_scan=lambda: [], disk_pct=50.0,
+                runner=FakeRunner({"docker": OK}))  # fmt: skip
+    assert not clone.exists()
+    assert str(clone) + " " not in (root / ".ledger" / "kept.txt").read_text()

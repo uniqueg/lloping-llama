@@ -50,11 +50,13 @@ PIN_EXPIRE = 7 * DAY
 #: Directories without git untouched for this long are listed for the user
 #: in a review to-do; they are never deleted automatically.
 NOGIT_REVIEW_AFTER = 14 * DAY
-#: Disk usage (percent) above which the sweeper puts a to-do with the
-#: largest kept dirs on the user's board (at most once a day).
+#: Disk usage (percent) after the deletions above which the sweeper puts a
+#: to-do with the largest kept dirs on the user's board: at most daily
+#: (``TODO_DISK_INTERVAL``) if that list changed, else weekly
+#: (``TODO_INTERVAL``).
 DISK_TODO = 90.0
 #: Minimum time between two review to-dos, and they come only when the
-#: list holds paths no earlier review to-do named.
+#: list holds paths the previous review to-do did not name.
 TODO_INTERVAL = 7 * DAY
 #: Minimum time between two disk to-dos whose list of largest kept dirs
 #: changed; with the same list, ``TODO_INTERVAL`` applies.

@@ -8,6 +8,7 @@ dirty since the plan.
 
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import json
 import os
@@ -53,6 +54,9 @@ LOOPBACK = frozenset({"127.0.0.1", "localhost", "::1", "0.0.0.0"})  # noqa: S104
 #: Detail of a deletion that another user's files stop; it is a skip
 #: (reported once, then in the review to-do), not a failure.
 FOREIGN = "another user's files, remove by hand"
+#: What ``todo-store`` prints when the to-do ID exists already (its
+#: documented refusal, see docs/overlay.md); that counts as added.
+TODO_EXISTS_MARK = " exists"
 
 
 def update_state(cfg: Config, **changes: Any) -> None:
@@ -65,7 +69,9 @@ def update_state(cfg: Config, **changes: Any) -> None:
     state = {**read_state(cfg), **changes}
     path = cfg.ledger_dir / "state.json"
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(state, sort_keys=True) + "\n")
+    tmp = path.with_suffix(f".json.tmp{os.getpid()}")
+    tmp.write_text(json.dumps(state, sort_keys=True) + "\n")
+    os.replace(tmp, path)  # a crash never leaves a truncated state file
 
 
 @dataclass
@@ -535,15 +541,19 @@ class Executor:
             return "skipped", "clone changed since planning"
         if secret_files(path, self.runner) != []:
             return "skipped", SECRETS_REASON
-        if action.extra.get("after_pin_release") and (why := self._repinned(action)):
-            return "skipped", why
         main = action.extra.get("main_repo")
         # Rename first, check again, then delete: a process that entered the
         # clone after the last check now shows up under the trash path.
         trash = self.cfg.root / ".trash"
         trash.mkdir(exist_ok=True)
         moved = trash / f"{path.name}-{time.time_ns()}"
-        os.rename(path, moved)
+        released = bool(action.extra.get("after_pin_release"))
+        # A released clone's entry is checked and the clone renamed under the
+        # ledger lock, so a pin in between cannot be missed.
+        with Ledger(self.cfg.root).locked() if released else contextlib.nullcontext():
+            if released and (why := self._repinned(action)):
+                return "skipped", why
+            os.rename(path, moved)
         if self.in_use(str(moved)) or self.in_use(str(path)):
             try:
                 os.rename(moved, path)
@@ -836,7 +846,7 @@ class Executor:
                  "--do", x["do"]],
                 timeout=config.TIMEOUT_TODO,
             )  # fmt: skip
-        if res.ok or " exists" in res.err:
+        if res.ok or TODO_EXISTS_MARK in res.err:
             self._record_todo(x, added=True)
             return "done", x["id"] if res.ok else f"{x['id']} exists"
         self._record_todo(x, added=False)

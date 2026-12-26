@@ -8,9 +8,11 @@ that the user can see where the disk went. Two cases become to-dos (via a
 - **review**: directories without git untouched for
   :data:`config.NOGIT_REVIEW_AFTER`, and paths that another user's files
   keep from being deleted; at most every :data:`config.TODO_INTERVAL`, and
-  only when the list names a path no earlier review to-do named;
-- **disk**: disk usage above :data:`config.DISK_TODO`, with the largest
-  kept dirs and why they are kept; at most once a day.
+  only when the list names a path the previous review to-do did not name;
+- **disk**: disk usage after the deletions above :data:`config.DISK_TODO`,
+  with the largest kept dirs and why they are kept; at most every
+  :data:`config.TODO_DISK_INTERVAL` if that list changed, else every
+  :data:`config.TODO_INTERVAL`.
 """
 
 from __future__ import annotations
@@ -50,14 +52,22 @@ class Kept:
     nogit: bool
 
 
-def kept_dirs(world: World, actions: list[Action], deleted: set[str] | None = None) -> list[Kept]:
+def kept_dirs(
+    world: World,
+    actions: list[Action],
+    deleted: set[str] | None = None,
+    freed_targets: set[str] | None = None,
+) -> list[Kept]:
     """List the clone directories that a sweep keeps.
 
     Args:
         world: Facts of the sweep.
         actions: Planned actions.
-        deleted: Clones that were deleted (after a real run); None takes
-            the planned deletions (dry run).
+        deleted: Clones that are gone after a real run (deleted, or moved
+            to the trash and stopped there); None takes the planned
+            deletions (dry run).
+        freed_targets: Build outputs that were deleted (after a real run);
+            None takes the planned deletions (dry run).
 
     Returns:
         Kept directories, largest first.
@@ -67,7 +77,7 @@ def kept_dirs(world: World, actions: list[Action], deleted: set[str] | None = No
     freed: dict[str, int] = {}
     reasons: dict[str, str] = {}
     for a in actions:
-        if a.kind == "delete-build-output":
+        if a.kind == "delete-build-output" and (freed_targets is None or a.target in freed_targets):
             freed[a.clone] = freed.get(a.clone, 0) + a.bytes
         elif a.kind in ("skip", "delete-clone") and a.clone not in reasons:
             reasons[a.clone] = a.reason if a.kind == "skip" else f"deletion skipped: {a.reason}"
@@ -263,7 +273,7 @@ def disk_todo(
         return None
     top = kept[:TOP_KEPT]
     record = _last(state, "disk")
-    same = record.get("paths") == [k.path for k in top]
+    same = set(record.get("paths") or []) == {k.path for k in top}
     if not _due(record, world.now, config.TODO_INTERVAL if same else config.TODO_DISK_INTERVAL):
         return None
     day = dt.datetime.fromtimestamp(world.now).strftime("%Y%m%d")

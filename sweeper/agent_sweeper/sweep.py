@@ -250,7 +250,13 @@ def sweep(
 
     executor = Executor(cfg, in_use, runner)
     outcomes = executor.execute(actions)
-    kept = report.kept_dirs(world, actions, executor.deleted)
+    gone = {c.name for c in world.clones if not os.path.lexists(c.path)}
+    freed = {
+        o.action.target
+        for o in outcomes
+        if o.action.kind == "delete-build-output" and o.status == "done"
+    }
+    kept = report.kept_dirs(world, actions, executor.deleted | gone, freed)
     foreign, new_foreign = track_foreign(cfg, state, outcomes)
     # The disk to-do and the report show the usage after the deletions.
     after = disk_percent(cfg.disk_path) if disk_pct is None else disk_pct
