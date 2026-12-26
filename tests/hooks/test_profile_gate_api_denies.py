@@ -639,7 +639,7 @@ def test_values_put_in_single_quotes_dont_hide_a_mutation(
 ) -> None:
     """In single quotes gh sends $c as it is: a value that closes a string hides nothing."""
     value = '"}) {clientMutationId} } query { viewer { login } } #'
-    for name in ("mergePullRequest", "updateRef"):
+    for name, verdict in (("mergePullRequest", "deny"), ("updateRef", "ask")):
         query = (
             'mutation { addComment(input:{subjectId:"I_1", body:"$c"}) {clientMutationId} '
             f'{name}(input:{{pullRequestId:"PR_1"}}) {{clientMutationId}} }}'
@@ -647,7 +647,7 @@ def test_values_put_in_single_quotes_dont_hide_a_mutation(
         command = f"c='{value}'; gh api graphql -f query='{query}'"
         result = run(command, tmp_path, profiles_list)
         assert result is not None, name
-        assert result[0] == "ask", (name, result)
+        assert result[0] == verdict, (name, result)
 
 
 def test_base_named_only_in_text_passes(tmp_path: Path, profiles_list: Path) -> None:

@@ -632,7 +632,15 @@ no entry named `~` and, for `-C`, no earlier `-C` came first. Elsewhere `~` stay
 before.
 Variables assigned or exported earlier in the same command
 (`S=/tmp/x; git -C $S/work push origin HEAD:feat`) are expanded, also from the hook's
-environment. A variable counts as unknown when it is set by `read`, `unset`, `mapfile`,
+environment, where the shell expands them: outside quotes and in double quotes, not in single quotes
+or `$'...'` nor after a backslash (`'$B'`, `\$B`). A quote also ends a name (`$B"x"` is `$B` and
+`x`). A `$` that the shell keeps counts as a variable the gate doesn't know, so
+`git push origin '$B'` asks whatever `B` holds. A script that a second shell reads (`bash -c`,
+`eval`, `trap`, a here-document for a shell) is judged as that shell expands it, with the script's
+own assignments (`bash -c 'B=main; git push origin $B'`), and once more with the values known before
+it put into its text whatever its quotes, since that shell also splits a value into words
+(`C='git push origin main'; eval '$C'`); the stricter verdict counts.
+A variable counts as unknown when it is set by `read`, `unset`, `mapfile`,
 `readarray`, `getopts`, `printf -v` (zsh: `print -v`) or a command substitution, by an append or
 an array element (`B+=in`, `B[0]=main`, also with `export`, `declare` or `local`), or where the
 assignment may not run in the command's own shell: after `&&` or `||`, in a pipeline, a subshell,
@@ -645,6 +653,11 @@ expands them where the function is called, and a variable the body assigns stays
 rest of the line, also after a later assignment (`g() { B=main; }; B=feat; g; ...`). After a
 `DEBUG`, `ERR` or `RETURN` trap, every variable and the directory may count as unknown (see
 [Pushes after other commands](#pushes-after-other-commands)).
+
+Changed in the first release after 0.17.1: before, known values were also put in for `$B` in single
+quotes and after a backslash, so a push of `'$B'` was judged by the value of `B`; `$B"x"` was read
+as the variable `Bx`; and a script's own assignments didn't count where the line had set the same
+variable (`B=feat; bash -c 'B=main; git push origin $B'` passed).
 
 A `for` loop over a literal list (`for r in a b; do gh pr merge 1 --repo org/$r; done`) is checked
 once per value, with the loop variable set to that value, and the strictest verdict counts: the
