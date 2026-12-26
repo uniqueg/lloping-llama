@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import datetime
 import json
 from typing import Any
 
@@ -72,7 +73,7 @@ def _run(gh: Gh, runner: FakeRunner, spec: Spec, records: dict[str, Any] | None)
     decisions = None
     if records is not None:
         serve_decisions(runner, records)
-        decisions = load_decisions(DECISIONS, gh)
+        decisions = load_decisions(DECISIONS, gh, TODAY)
     return Engine(spec, gh, TODAY, decisions=decisions).run(["alpha"], items={ITEM})
 
 
@@ -317,7 +318,7 @@ def test_records_location(gh: Gh, runner: FakeRunner, location: str, message: st
     """Records come from a repository's default branch only."""
     serve_decisions(runner, {})
     with pytest.raises(SpecError, match=message):
-        load_decisions(location, gh)
+        load_decisions(location, gh, TODAY)
 
 
 @pytest.mark.parametrize(
@@ -333,6 +334,14 @@ def test_records_location(gh: Gh, runner: FakeRunner, location: str, message: st
         yaml.safe_dump({"version": 1, "decisions": {7: decision_data()}}),
         yaml.safe_dump({"version": 1, "decisions": {"D-7": decision_data(approved="yes")}}),
         'version: 1\ndecisions: {D-7: {question: "a"}, D-7: {question: "b"}}',
+        "version: 1\ndecisions: {7: {question: q}, D-7: {question: q}}",
+        "version: 1\ndecisions: {https://github.com/acme/secret/issues/3: {question: q}}",
+        "version: 1\ndecisions: {dismiss secret in March: }",
+        "approved: !!bool secret",
+        "decisions: !!map [a, b]",
+        "date: !!timestamp secret",
+        "a: &a [*a]",
+        "[" * 5000,
     ],
 )
 def test_invalid_records(gh: Gh, runner: FakeRunner, text: str) -> None:
@@ -340,10 +349,43 @@ def test_invalid_records(gh: Gh, runner: FakeRunner, text: str) -> None:
     serve_decisions(runner, {})
     runner.raw(f"{ORG}/records", "decisions.yaml", "main", text)
     with pytest.raises(SpecError) as error:
-        load_decisions(DECISIONS, gh)
+        load_decisions(DECISIONS, gh, TODAY)
     # The records may be private, and errors land in public logs
     for quoted in ("records/decisions", "secret", "excepted", "yes", "owner"):
         assert quoted not in str(error.value)
+
+
+def test_invalid_record_place(gh: Gh, runner: FakeRunner) -> None:
+    """Errors name a record by its position and the field, not by its ID."""
+    serve_decisions(runner, {"D-7": decision_data(), "D-8": decision_data(approved="yes")})
+    with pytest.raises(SpecError, match=r"decisions\.#2\.approved: violates `type`"):
+        load_decisions(DECISIONS, gh, TODAY)
+
+
+@pytest.mark.parametrize("path", [f"repos/{ORG}/records", None])
+def test_unreachable_records(gh: Gh, runner: FakeRunner, path: str | None) -> None:
+    """Errors of a request don't say where the records are."""
+    serve_decisions(runner, {})
+    path = path or f"repos/{ORG}/records/contents/decisions.yaml?ref=main"
+    runner.error(path, f'Get "https://api.github.com/{path}": net/http: TLS handshake timeout')
+    with pytest.raises(SpecError) as error:
+        load_decisions(DECISIONS, gh, TODAY)
+    assert str(error.value) == "decision records: can't be read (request failed)"
+
+
+@pytest.mark.parametrize("date", ["2062-11-20", "9999-12-31", str(TODAY + datetime.timedelta(2))])
+def test_future_decision(gh: Gh, runner: FakeRunner, date: str) -> None:
+    """A decision from the future, e.g. with a mistyped year, would count for too long."""
+    serve_decisions(runner, {"D-7": decision_data(), "D-8": decision_data(date=date)})
+    with pytest.raises(SpecError, match="decision #2 has a date in the future") as error:
+        load_decisions(DECISIONS, gh, TODAY)
+    assert date not in str(error.value)
+
+
+def test_decision_of_today(gh: Gh, runner: FakeRunner) -> None:
+    """Where the decision was made it may be tomorrow already."""
+    serve_decisions(runner, {"D-7": decision_data(date=str(TODAY + datetime.timedelta(1)))})
+    assert load_decisions(DECISIONS, gh, TODAY).records
 
 
 def test_cli(gh: Gh, runner: FakeRunner, tmp_path: Any, capsys: Any) -> None:  # noqa: ANN401

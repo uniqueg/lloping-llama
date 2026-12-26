@@ -236,7 +236,8 @@ decisions:
 - `items` and `repos` list them too, because a question can mention a name in passing (a decision
   covers each of its items for each of its repositories; otherwise record two decisions);
 - the exception's `expires` isn't later than 6 months after the decision's `date`, or than its
-  `expires` (optional) if that is earlier, so that extending an exception needs a new decision;
+  `expires` (optional) if that is earlier, so that extending an exception needs a new decision
+  (records with a date in the future are refused as a whole);
 - the owner approved it (`approved: true`).
 
 Otherwise the gap stays a `gap`. If the owner declined, it keeps its own fix class. In every other

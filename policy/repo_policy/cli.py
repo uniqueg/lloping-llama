@@ -158,7 +158,7 @@ def _check(args: argparse.Namespace, gh: Gh, today: datetime.date, fetch: Fetche
     if args.decisions and spec.decisions and args.decisions != spec.decisions:
         print(f"error: the spec reads decisions from {spec.decisions} only", file=sys.stderr)
         return 2
-    decisions = load_decisions(args.decisions, gh) if args.decisions else None
+    decisions = load_decisions(args.decisions, gh, today) if args.decisions else None
     engine = Engine(
         spec, gh, today, tier=args.tier, gate=args.gate, fetch=fetch, decisions=decisions
     )

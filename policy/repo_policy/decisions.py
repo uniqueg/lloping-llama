@@ -135,19 +135,20 @@ class Undecided:
     from_records: bool = False
 
 
-def load_decisions(location: str, gh: Gh) -> Decisions:
+def load_decisions(location: str, gh: Gh, today: datetime.date) -> Decisions:
     """Load decision records from a repository's default branch.
 
     Args:
         location: ``gh:<owner>/<repo>/<path>``.
         gh: The API client.
+        today: The date of the run.
 
     Returns:
         The records.
 
     Raises:
         SpecError: If the location has another form, or the records can't be
-            read or are invalid.
+            read or are invalid, e.g. dated in the future.
     """
     match = _LOCATION.fullmatch(location)
     if match is None:
@@ -161,21 +162,28 @@ def load_decisions(location: str, gh: Gh) -> Decisions:
         branch = gh.json(f"repos/{match['repo']}")["default_branch"]
         text = gh.raw_file(match["repo"], match["path"], branch)
     except GhError as error:
-        raise SpecError([f"decision records: {error.message}"]) from error
+        # Not chained: the original message may name the place
+        status = f"HTTP {error.status}" if error.status else "request failed"
+        raise SpecError([f"decision records: can't be read ({status})"]) from None
     if text is None:
         raise SpecError(["decision records: file not found"])
     try:
-        raw = yaml.load(text, Loader=_UniqueKeyLoader)  # noqa: S506 (a SafeLoader)
-    except (yaml.YAMLError, ValueError) as error:  # ValueError: an impossible date
+        data = normalize_dates(yaml.load(text, Loader=_UniqueKeyLoader))  # noqa: S506 (a SafeLoader)
+    except Exception as error:  # noqa: BLE001 (PyYAML raises many types on odd tags and nesting)
         mark = getattr(error, "problem_mark", None)
         where = f" (line {mark.line + 1})" if mark else ""
         # Not chained: the original message quotes the records
         raise SpecError([f"decision records: invalid YAML or duplicate key{where}"]) from None
-    data = normalize_dates(raw)
     problems = schema_problems(data, "decisions", quote=False)
     if problems:
         raise SpecError([f"decision records: {problem}" for problem in problems])
     records = data["decisions"].items()
+    # A mistyped year would let a decision count for too long. One day of
+    # slack: where the owner is, it may be tomorrow already.
+    latest = today + datetime.timedelta(days=1)
+    for number, (_, value) in enumerate(records, start=1):
+        if parse_date(value["date"]) > latest:
+            raise SpecError([f"decision records: decision #{number} has a date in the future"])
     return Decisions(location, {key: Decision(**value, source=location) for key, value in records})
 
 

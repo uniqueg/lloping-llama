@@ -28,7 +28,7 @@ def data(recorded: FakeRunner, gh: Gh) -> dict[str, Any]:
         The run's JSON data.
     """
     spec = load(str(SAMPLE_SPEC), gh, TODAY)
-    decisions = load_decisions(DECISIONS, gh)
+    decisions = load_decisions(DECISIONS, gh, TODAY)
     engine = Engine(spec, gh, TODAY, tier="admin", fetch=docs_fetch, decisions=decisions)
     return engine.run().to_json()
 

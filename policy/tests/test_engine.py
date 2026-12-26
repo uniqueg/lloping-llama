@@ -59,7 +59,7 @@ def _statuses(run: Run) -> dict[str, dict[str, str]]:
 
 def test_sample_org(recorded: FakeRunner, gh: Gh, sample: Spec) -> None:
     """Every repository of the sample org gets the expected results."""
-    decisions = load_decisions(DECISIONS, gh)
+    decisions = load_decisions(DECISIONS, gh, TODAY)
     run = Engine(sample, gh, TODAY, tier="admin", fetch=docs_fetch, decisions=decisions).run()
     statuses = _statuses(run)
     assert statuses["app"] == {
@@ -295,7 +295,7 @@ def test_exceptions(gh: Gh, runner: FakeRunner) -> None:
     )
     runner.json(f"repos/{ORG}/alpha", {"default_branch": "main"})
     runner.raw(f"{ORG}/alpha", "C", "main", "x")
-    run = Engine(spec, gh, TODAY, decisions=load_decisions(DECISIONS, gh)).run(
+    run = Engine(spec, gh, TODAY, decisions=load_decisions(DECISIONS, gh, TODAY)).run(
         ["alpha"], items=["a", "b", "c"]
     )
     assert [r.status for r in run.results] == ["excepted", "exception-expired", "ok"]

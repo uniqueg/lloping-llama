@@ -184,6 +184,7 @@ def test_dry_run_recorded(gh: Gh, runner: FakeRunner) -> None:
         ({"head_branch": "dev"}, "it ran on `dev`, which isn't a tag like `*v[0-9]*`"),
         ({"head_branch": None}, "it ran on ``"),
         ({"head_branch": "dev2"}, f"`{FORK}` has no tag `dev2`"),
+        ({"head_branch": "dev2", "head_sha": None}, f"`{FORK}` has no tag `dev2`"),
         ({"path": ".github/workflows/ci.yml"}, "it ran `.github/workflows/ci.yml`"),
     ],
 )

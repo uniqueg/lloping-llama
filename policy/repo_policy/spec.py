@@ -402,8 +402,9 @@ def schema_problems(
     Args:
         data: The data, with dates as ISO strings.
         name: The schema's name, e.g. ``repo-policy``.
-        quote: Whether messages may quote the data; otherwise they only name
-            the rule that is violated.
+        quote: Whether messages may quote the data; otherwise they name an
+            entry of a top-level mapping by its position, the field and the
+            rule that is violated.
 
     Returns:
         One line per violation, with its location.
@@ -414,11 +415,16 @@ def schema_problems(
     validator = jsonschema.Draft202012Validator(
         json.loads(text), format_checker=jsonschema.Draft202012Validator.FORMAT_CHECKER
     )
-    return [
-        f"{'.'.join(str(part) for part in error.absolute_path) or 'top level'}: "
-        + (error.message if quote else f"violates `{error.validator}` of the schema")
-        for error in sorted(validator.iter_errors(data), key=lambda e: list(e.absolute_path))
-    ]
+    problems = []
+    for error in sorted(validator.iter_errors(data), key=lambda e: [str(p) for p in e.path]):
+        parts = [str(part) for part in error.absolute_path]
+        message = error.message
+        if not quote:
+            message = f"violates `{error.validator}` of the schema"
+            if len(parts) > 1:
+                parts[1] = f"#{[str(key) for key in data[parts[0]]].index(parts[1]) + 1}"
+        problems.append(f"{'.'.join(parts) or 'top level'}: {message}")
+    return problems
 
 
 def read_yaml(text: str, label: str) -> Any:  # noqa: ANN401 (parsed YAML)

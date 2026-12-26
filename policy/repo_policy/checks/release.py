@@ -146,7 +146,7 @@ def _run_problems(ctx: Context, fork: str, run_id: str) -> list[str]:
     tag = run["head_branch"] or ""
     if not fnmatch.fnmatchcase(tag, release.tag_pattern):
         problems.append(f"it ran on `{tag}`, which isn't a tag like `{release.tag_pattern}`")
-    elif _tag_commit(ctx, fork, tag) != run["head_sha"]:
+    elif (commit := _tag_commit(ctx, fork, tag)) is None or commit != run["head_sha"]:
         problems.append(
             f"`{fork}` has no tag `{tag}` on the run's commit (keep the test tag until the first "
             "release)"
