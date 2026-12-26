@@ -179,21 +179,27 @@ class Tree(NamedTuple):
     secrets: list[str] = []  # noqa: RUF012 - NamedTuple default, never mutated
 
 
+#: Tool caches below ``.cache`` that keep git clones of downloads, not work:
+#: uv (git dependencies) and pre-commit (hook repositories).
+TOOL_GIT_CACHES = frozenset({"uv", "pre-commit"})
+
+
 def uv_git_cache(path: str) -> bool:
-    """Tell whether a directory is uv's cache of git checkouts.
+    """Tell whether a directory is a tool's cache of git checkouts.
 
     Args:
         path: Directory.
 
     Returns:
         True for ``git-v0`` below ``.uv-cache`` or ``.uvc``, and for any
-        ``.cache/uv`` (uv keeps clones of git dependencies there; they are
-        downloads, not work).
+        ``.cache/uv`` or ``.cache/pre-commit`` (uv keeps clones of git
+        dependencies there, pre-commit clones of hook repositories; they
+        are downloads, not work).
     """
     parts = path.split("/")
     if parts[-1] == "git-v0" and any(p in (".uv-cache", ".uvc") for p in parts):
         return True
-    return parts[-2:] == [".cache", "uv"]
+    return parts[-2:-1] == [".cache"] and parts[-1] in TOOL_GIT_CACHES
 
 
 def is_marker(item: os.DirEntry[str]) -> bool:
@@ -250,8 +256,9 @@ def scan_tree(path: Path, git: bool) -> Tree:
         git: Whether it is a git clone (selects the build output names).
 
     A Python virtual environment (see :func:`is_venv`) under another name
-    than ``.venv*`` is a build output only in a git clone, where the guards
-    keep it unless git ignores it; without git it is walked like source.
+    than ``.venv*`` is a build output in a git clone, where the guards
+    keep it unless git ignores it; without git only under the name
+    ``venv``, any other is walked like source.
     Nothing inside such a venv is ever a build output of its own, so a
     venv is never removed in parts (``site-packages/coverage``).
 
@@ -293,7 +300,9 @@ def scan_tree(path: Path, git: bool) -> Tree:
                         size += git_size
                         continue
                     venv = not in_venv and is_venv(item.path)
-                    if not in_venv and (is_build_output(item.name, git) or (git and venv)):
+                    # Without git, a venv counts only under a venv name.
+                    named = venv and (git or item.name == "venv")
+                    if not in_venv and (is_build_output(item.name, git) or named):
                         outputs.append((item.path, st.st_mtime))
                         if has_git_below(item.path):
                             nested_outputs.append(item.path)
@@ -1129,6 +1138,7 @@ def clone_facts(
         ledger=entry,
         rescued_at=max(mine) if mine else None,
         nested=nested,
+        secret_like=bool(secret_like),
     )
 
 
@@ -1279,13 +1289,14 @@ def read_state(cfg: Config) -> dict[str, Any]:
         cfg: Run configuration.
 
     Returns:
-        The state (e.g. ``last_notify``); empty if missing.
+        The state (e.g. ``last_notify``, ``todos``, ``foreign``); empty if
+        missing or not an object.
     """
     try:
-        data: dict[str, Any] = json.loads((cfg.ledger_dir / "state.json").read_text())
+        data = json.loads((cfg.ledger_dir / "state.json").read_text())
     except (OSError, ValueError):
-        data = {}
-    return data
+        return {}
+    return data if isinstance(data, dict) else {}
 
 
 def collect(

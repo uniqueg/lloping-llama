@@ -60,9 +60,11 @@ Ignore style, naming and formatting; linters handle those.
 
 For every candidate finding, try to confirm it: trace the code path, check
 how callers use it, and where cheap, run a focused test or a short script
-(read-only for the repository: never edit, commit or push; use a temporary
-directory for scratch files). Drop findings you cannot support with a
-concrete scenario. Prefer no findings over speculative ones.
+(read-only for the repository: never edit, commit or push; put scratch
+files in one uniquely named directory, `mktemp -d "$TMPDIR/<agent>-<pr>-XXXX"`,
+and delete only that one, by its full name: the temporary folder is shared
+with other sessions). Drop findings you cannot support with a concrete
+scenario. Prefer no findings over speculative ones.
 
 Never start the application under review outside a test cluster or
 container, and run every command with `KUBECONFIG` unset or pointing to an

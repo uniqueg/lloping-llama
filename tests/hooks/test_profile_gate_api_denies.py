@@ -363,7 +363,7 @@ def test_body_files_in_allowed_roots_pass(
 
 def test_relative_body_file_in_a_root(tmp_path: Path, profiles_list: Path, roots: Path) -> None:
     """A relative path counts from the command's working directory."""
-    (roots / "reply.md").write_text("ok")
+    (roots / "reply.md").write_text("A reply of some length.")
     command = "gh api repos/you/r/issues/1/comments -F body=@reply.md"
     assert run(command, roots, profiles_list) is None
     assert run(command, tmp_path, profiles_list) is not None
@@ -461,7 +461,7 @@ def test_default_roots(
     claude = tmp_path / "claude-tmp"
     for folder in (tmp, claude):
         folder.mkdir()
-        (folder / "b.md").write_text("ok")
+        (folder / "b.md").write_text("A body of some length.")
     monkeypatch.setenv("TMPDIR", str(tmp))
     monkeypatch.setattr(pg, "CLAUDE_TMP", claude)
     command = "gh api repos/you/r/issues/1/comments -F body=@{}/b.md"
@@ -477,7 +477,7 @@ def test_file_roots_expand_the_home_folder(
     """Roots in the variable may start with ``~/`` and are colon-separated."""
     home = tmp_path / "home"
     (home / "clones").mkdir(parents=True)
-    (home / "clones" / "b.md").write_text("ok")
+    (home / "clones" / "b.md").write_text("A body of some length.")
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv(pg.FILE_ROOTS_ENV, "::/nowhere:~/clones")
     command = f"gh api repos/you/r/issues/1/comments -F body=@{home}/clones/b.md"
@@ -572,11 +572,12 @@ def test_relative_roots_are_ignored(
     monkeypatch.setattr(pg, "CLAUDE_TMP", tmp_path / "claude-tmp")
     monkeypatch.setenv(pg.FILE_ROOTS_ENV, "work")
     (tmp_path / "work").mkdir()
-    (tmp_path / "work" / "b.md").write_text("ok")
+    (tmp_path / "work" / "b.md").write_text("A body of some length.")
     command = "gh api repos/you/r/issues/1/comments -F body=@work/b.md"
     result = run(command, tmp_path, profiles_list)
     assert result is not None
     assert result[0] == "deny"
+    assert "gh api sends only files in" in result[1]
 
 
 def test_glob_in_a_body_file_asks(tmp_path: Path, profiles_list: Path, roots: Path) -> None:

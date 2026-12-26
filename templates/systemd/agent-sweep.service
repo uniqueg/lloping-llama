@@ -17,6 +17,10 @@ Environment=AGENT_CLONES=@CLONE_ROOT@
 Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
 # Optional: a command called with one line when the disk is over 92 %
 #Environment="AGENT_SWEEP_NOTIFY=notify-send -u critical"
+# Optional: a todo-store compatible command for the review and disk to-dos,
+# and the project key they carry (see the docs, "To-dos")
+#Environment=AGENT_SWEEP_TODO=todo-store
+#Environment=AGENT_SWEEP_TODO_PROJECT=example-project
 # Optional: the gh login to use, if not the default one
 #Environment=GH_CONFIG_DIR=%h/.config/gh
 Nice=15

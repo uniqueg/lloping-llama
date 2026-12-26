@@ -26,6 +26,8 @@ KEPT_SUFFIX = "-kept"
 KEPT_REASON = "kept after failed delete, needs manual review"
 #: Skip reason when git could not tell which secret-like files are unsaved.
 SECRETS_UNKNOWN = "secret-like files could not be checked"
+#: Skip reason for directories without git (never deleted automatically).
+NOGIT_REASON = "no git repository: kept"
 
 
 @dataclass
@@ -154,6 +156,8 @@ class CloneFacts:
         rescued_at: Creation time of the newest complete rescue.
         nested: Whether it holds nested repositories or submodules, whose
             work git facts of the clone do not cover (then it is kept).
+        secret_like: Whether secret-like files were found (reported for
+            directories without git, which are never deleted anyway).
     """
 
     name: str
@@ -169,6 +173,7 @@ class CloneFacts:
     ledger: Entry | None = None
     rescued_at: float | None = None
     nested: bool = False
+    secret_like: bool = False
 
 
 @dataclass
@@ -246,9 +251,10 @@ class Action:
     """One planned step, or a recorded decision to leave something alone.
 
     Attributes:
-        kind: ``delete-build-output``, ``rescue``, ``delete-clone``,
-            ``set-state``, ``remove-resource``, ``prune-rescue``, ``notify``
-            or ``skip``.
+        kind: ``delete-build-output``, ``rescue``, ``release-pin``,
+            ``delete-clone``, ``set-state``, ``remove-resource``,
+            ``prune-rescue``, ``prune-trash``, ``notify``, ``todo`` or
+            ``skip``.
         clone: Clone name the action belongs to ("" if none).
         target: Path or resource the action works on.
         reason: Rule that triggered it.
@@ -264,7 +270,7 @@ class Action:
     extra: dict[str, Any] = field(default_factory=dict)
 
 
-def _age(seconds: float) -> str:
+def fmt_age(seconds: float) -> str:
     """Format a duration for reasons.
 
     Args:
@@ -306,6 +312,29 @@ def work_done(clone: CloneFacts) -> tuple[bool, str]:
     return True, "all PRs merged/closed or branches merged and deleted"
 
 
+def pin_expired(clone: CloneFacts, now: float) -> bool:
+    """Tell whether a clone's pin counts as released.
+
+    A pin expires once it is older than :data:`config.PIN_EXPIRE` and the
+    clone has had no activity (see :func:`build_activity`) for as long.
+
+    Args:
+        clone: Clone facts.
+        now: Time of the sweep.
+
+    Returns:
+        True for a pinned clone whose pin has expired.
+    """
+    entry = clone.ledger
+    if entry is None or not entry.pinned:
+        return False
+    pinned_at = entry.updated if entry.pinned_at is None else entry.pinned_at
+    return (
+        now - pinned_at >= config.PIN_EXPIRE
+        and now - build_activity(clone, now) >= config.PIN_EXPIRE
+    )
+
+
 def clone_verdict(clone: CloneFacts, now: float) -> tuple[str, str]:
     """Decide what happens to a whole git clone that is not in use.
 
@@ -318,7 +347,7 @@ def clone_verdict(clone: CloneFacts, now: float) -> tuple[str, str]:
         ``rescue-and-delete``, ``rescue`` or ``keep``.
     """
     idle = now - clone.last_change
-    if clone.ledger is not None and clone.ledger.pinned:
+    if clone.ledger is not None and clone.ledger.pinned and not pin_expired(clone, now):
         return "keep", "pinned in ledger"
     if clone.git is None:
         return "keep", "git facts unavailable"
@@ -327,23 +356,23 @@ def clone_verdict(clone: CloneFacts, now: float) -> tuple[str, str]:
     if clone.git.linked_worktrees:
         return "keep", f"has {len(clone.git.linked_worktrees)} linked worktree(s)"
     if idle < config.CLONE_MIN_IDLE:
-        return "keep", f"changed {_age(idle)} ago"
+        return "keep", f"changed {fmt_age(idle)} ago"
     fresh_rescue = clone.rescued_at is not None and clone.rescued_at >= clone.last_change
     if clone.git.safe:
         done, why = work_done(clone)
         if done or idle >= config.DELETE_AFTER:
-            why = why if done else f"pushed, idle {_age(idle)}"
+            why = why if done else f"pushed, idle {fmt_age(idle)}"
             if config.BUNDLE_SAFE_CLONES and not fresh_rescue:
                 return "rescue-and-delete", f"safe; {why}"
             return "delete", f"safe; {why}"
-        return "keep", f"pushed; {why}; idle {_age(idle)}"
+        return "keep", f"pushed; {why}; idle {fmt_age(idle)}"
     unsafe = clone.git.unsafe_reason()
     if idle >= config.DELETE_AFTER:
         verdict = "delete" if fresh_rescue else "rescue-and-delete"
-        return verdict, f"unsafe ({unsafe}); idle {_age(idle)}"
+        return verdict, f"unsafe ({unsafe}); idle {fmt_age(idle)}"
     if idle >= config.RESCUE_AFTER and not fresh_rescue:
-        return "rescue", f"unsafe ({unsafe}); idle {_age(idle)}"
-    return "keep", f"unsafe ({unsafe}); idle {_age(idle)}"
+        return "rescue", f"unsafe ({unsafe}); idle {fmt_age(idle)}"
+    return "keep", f"unsafe ({unsafe}); idle {fmt_age(idle)}"
 
 
 def rescue_extra(clone: CloneFacts) -> dict[str, Any]:
@@ -403,8 +432,21 @@ def plan_clone(clone: CloneFacts, world: World) -> list[Action]:
         return [Action("skip", clone.name, clone.path, "ledger entry unreadable")]
     actions: list[Action] = []
     if clone.kind == "nogit":
-        actions.append(Action("skip", clone.name, clone.path, "no git repository: kept"))
+        actions.append(Action("skip", clone.name, clone.path, NOGIT_REASON))
     else:
+        released = pin_expired(clone, world.now)
+        if released and clone.ledger is not None:
+            idle = world.now - build_activity(clone, world.now)
+            actions.append(
+                Action(
+                    "release-pin",
+                    clone.name,
+                    clone.path,
+                    f"pin expired; clone idle {fmt_age(idle)}",
+                    0,
+                    {"pinned_at": clone.ledger.pinned_at, "updated": clone.ledger.updated},
+                )
+            )
         verdict, reason = clone_verdict(clone, world.now)
         git = clone.git
         # Rescues never hold secrets: files left out would be lost by a
@@ -451,6 +493,11 @@ def plan_clone(clone: CloneFacts, world: World) -> list[Action]:
                         "safe": bool(clone.git and clone.git.safe),
                         "fingerprint": clone.git.fingerprint if clone.git else "",
                         "last_change": clone.last_change,
+                        **(
+                            {"after_pin_release": True, "ledger_updated": clone.ledger.updated}
+                            if released and clone.ledger is not None
+                            else {}
+                        ),
                     },
                 )
             )
@@ -472,9 +519,9 @@ def plan_clone(clone: CloneFacts, world: World) -> list[Action]:
         if state in config.FINISHED_STATES:
             why = f"ledger state {state}"
         elif pressure and idle >= config.PRESSURE_IDLE:
-            why = f"disk at {world.disk_pct:.0f}%, idle {_age(idle)}"
+            why = f"disk at {world.disk_pct:.0f}%, idle {fmt_age(idle)}"
         elif idle >= config.BUILD_IDLE:
-            why = f"idle {_age(idle)}"
+            why = f"idle {fmt_age(idle)}"
         else:
             continue
         actions.append(Action("delete-build-output", clone.name, out.path, why, out.size))
@@ -515,7 +562,7 @@ def _resource_actions(
         elif entry.state in ("cleaned", "merged"):
             why = f"ledger state {entry.state}"
         elif world.now - max(clone.last_change, entry.updated) >= config.RESOURCE_IDLE:
-            why = f"idle {_age(world.now - max(clone.last_change, entry.updated))}"
+            why = f"idle {fmt_age(world.now - max(clone.last_change, entry.updated))}"
         else:
             actions.append(Action("skip", entry.clone, target, "resource: still active"))
             continue
@@ -586,7 +633,7 @@ def plan(world: World) -> list[Action]:
 
     for rescue in world.rescues:
         if world.now - rescue.created >= config.RESCUE_KEEP:
-            age = _age(world.now - rescue.created)
+            age = fmt_age(world.now - rescue.created)
             actions.append(
                 Action("prune-rescue", rescue.clone, rescue.path, f"rescue {age} old", rescue.size)
             )

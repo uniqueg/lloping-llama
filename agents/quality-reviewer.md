@@ -48,6 +48,9 @@ Check each candidate finding against the code (e.g. that the duplicate
 really exists, that a test really does not cover the path). You may run
 tests read-only; never edit, commit or push. Drop findings you cannot
 point to precisely.
+Put scratch files in one uniquely named directory
+(`mktemp -d "$TMPDIR/<agent>-<pr>-XXXX"`) and delete only that one, by
+its full name: the temporary folder is shared with other sessions.
 
 Never start the application under review outside a test cluster or
 container, and run every command with `KUBECONFIG` unset or pointing to an

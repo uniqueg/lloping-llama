@@ -1,0 +1,710 @@
+{
+ "repo": "example-org/example-repo",
+ "number": 1,
+ "answers": {
+  "pull": [
+   {
+    "data": {
+     "repository": {
+      "pullRequest": {
+       "state": "MERGED",
+       "isDraft": false,
+       "mergeable": "UNKNOWN",
+       "mergeStateStatus": "UNKNOWN",
+       "baseRefName": "dev",
+       "headRefOid": "fd79fd84b4e5be750a98dfe71a5d22e56d505584",
+       "reviewDecision": null,
+       "commits": {
+        "totalCount": 9,
+        "nodes": [
+         {
+          "commit": {
+           "statusCheckRollup": {
+            "contexts": {
+             "pageInfo": {
+              "hasNextPage": false
+             },
+             "nodes": [
+              {
+               "__typename": "CheckRun",
+               "name": "PR title",
+               "status": "COMPLETED",
+               "conclusion": "SUCCESS",
+               "isRequired": false,
+               "checkSuite": {
+                "app": {
+                 "databaseId": 15368
+                }
+               }
+              },
+              {
+               "__typename": "CheckRun",
+               "name": "Lint",
+               "status": "COMPLETED",
+               "conclusion": "SUCCESS",
+               "isRequired": false,
+               "checkSuite": {
+                "app": {
+                 "databaseId": 15368
+                }
+               }
+              },
+              {
+               "__typename": "CheckRun",
+               "name": "Image constraints",
+               "status": "COMPLETED",
+               "conclusion": "SUCCESS",
+               "isRequired": false,
+               "checkSuite": {
+                "app": {
+                 "databaseId": 15368
+                }
+               }
+              },
+              {
+               "__typename": "CheckRun",
+               "name": "Test (Python 3.11, MongoDB 7.0)",
+               "status": "COMPLETED",
+               "conclusion": "SUCCESS",
+               "isRequired": false,
+               "checkSuite": {
+                "app": {
+                 "databaseId": 15368
+                }
+               }
+              },
+              {
+               "__typename": "CheckRun",
+               "name": "Test (Python 3.12, MongoDB 7.0)",
+               "status": "COMPLETED",
+               "conclusion": "SUCCESS",
+               "isRequired": false,
+               "checkSuite": {
+                "app": {
+                 "databaseId": 15368
+                }
+               }
+              },
+              {
+               "__typename": "CheckRun",
+               "name": "Test (Python 3.13, MongoDB 7.0)",
+               "status": "COMPLETED",
+               "conclusion": "SUCCESS",
+               "isRequired": false,
+               "checkSuite": {
+                "app": {
+                 "databaseId": 15368
+                }
+               }
+              },
+              {
+               "__typename": "CheckRun",
+               "name": "Test (Python 3.14, MongoDB 7.0)",
+               "status": "COMPLETED",
+               "conclusion": "SUCCESS",
+               "isRequired": false,
+               "checkSuite": {
+                "app": {
+                 "databaseId": 15368
+                }
+               }
+              },
+              {
+               "__typename": "CheckRun",
+               "name": "Test (Python 3.15, MongoDB 7.0)",
+               "status": "COMPLETED",
+               "conclusion": "SUCCESS",
+               "isRequired": false,
+               "checkSuite": {
+                "app": {
+                 "databaseId": 15368
+                }
+               }
+              },
+              {
+               "__typename": "CheckRun",
+               "name": "Test (Python 3.13, MongoDB 8.0)",
+               "status": "COMPLETED",
+               "conclusion": "SUCCESS",
+               "isRequired": false,
+               "checkSuite": {
+                "app": {
+                 "databaseId": 15368
+                }
+               }
+              },
+              {
+               "__typename": "CheckRun",
+               "name": "Test (Python 3.15, MongoDB 8.0)",
+               "status": "COMPLETED",
+               "conclusion": "SUCCESS",
+               "isRequired": false,
+               "checkSuite": {
+                "app": {
+                 "databaseId": 15368
+                }
+               }
+              },
+              {
+               "__typename": "CheckRun",
+               "name": "Test (Python 3.11, lowest dependencies)",
+               "status": "COMPLETED",
+               "conclusion": "SUCCESS",
+               "isRequired": false,
+               "checkSuite": {
+                "app": {
+                 "databaseId": 15368
+                }
+               }
+              },
+              {
+               "__typename": "CheckRun",
+               "name": "Test (Python 3.15, lowest dependencies)",
+               "status": "COMPLETED",
+               "conclusion": "SUCCESS",
+               "isRequired": false,
+               "checkSuite": {
+                "app": {
+                 "databaseId": 15368
+                }
+               }
+              },
+              {
+               "__typename": "CheckRun",
+               "name": "Integration test (Python 3.13)",
+               "status": "COMPLETED",
+               "conclusion": "SUCCESS",
+               "isRequired": false,
+               "checkSuite": {
+                "app": {
+                 "databaseId": 15368
+                }
+               }
+              },
+              {
+               "__typename": "CheckRun",
+               "name": "Integration test (Python 3.15)",
+               "status": "COMPLETED",
+               "conclusion": "SUCCESS",
+               "isRequired": false,
+               "checkSuite": {
+                "app": {
+                 "databaseId": 15368
+                }
+               }
+              },
+              {
+               "__typename": "CheckRun",
+               "name": "Chart",
+               "status": "COMPLETED",
+               "conclusion": "SUCCESS",
+               "isRequired": false,
+               "checkSuite": {
+                "app": {
+                 "databaseId": 15368
+                }
+               }
+              },
+              {
+               "__typename": "CheckRun",
+               "name": "Chart install",
+               "status": "COMPLETED",
+               "conclusion": "SUCCESS",
+               "isRequired": false,
+               "checkSuite": {
+                "app": {
+                 "databaseId": 15368
+                }
+               }
+              },
+              {
+               "__typename": "CheckRun",
+               "name": "Release readiness",
+               "status": "COMPLETED",
+               "conclusion": "SUCCESS",
+               "isRequired": false,
+               "checkSuite": {
+                "app": {
+                 "databaseId": 15368
+                }
+               }
+              },
+              {
+               "__typename": "CheckRun",
+               "name": "Push image (Python ${{ matrix.python-version }})",
+               "status": "COMPLETED",
+               "conclusion": "SKIPPED",
+               "isRequired": false,
+               "checkSuite": {
+                "app": {
+                 "databaseId": 15368
+                }
+               }
+              },
+              {
+               "__typename": "CheckRun",
+               "name": "Scan image (Python 3.11)",
+               "status": "COMPLETED",
+               "conclusion": "SUCCESS",
+               "isRequired": false,
+               "checkSuite": {
+                "app": {
+                 "databaseId": 15368
+                }
+               }
+              },
+              {
+               "__typename": "CheckRun",
+               "name": "Scan image (Python 3.12)",
+               "status": "COMPLETED",
+               "conclusion": "SUCCESS",
+               "isRequired": false,
+               "checkSuite": {
+                "app": {
+                 "databaseId": 15368
+                }
+               }
+              },
+              {
+               "__typename": "CheckRun",
+               "name": "Scan image (Python 3.13)",
+               "status": "COMPLETED",
+               "conclusion": "SUCCESS",
+               "isRequired": false,
+               "checkSuite": {
+                "app": {
+                 "databaseId": 15368
+                }
+               }
+              },
+              {
+               "__typename": "CheckRun",
+               "name": "Scan image (Python 3.14)",
+               "status": "COMPLETED",
+               "conclusion": "SUCCESS",
+               "isRequired": false,
+               "checkSuite": {
+                "app": {
+                 "databaseId": 15368
+                }
+               }
+              },
+              {
+               "__typename": "CheckRun",
+               "name": "Scan image (Python 3.15)",
+               "status": "COMPLETED",
+               "conclusion": "SUCCESS",
+               "isRequired": false,
+               "checkSuite": {
+                "app": {
+                 "databaseId": 15368
+                }
+               }
+              },
+              {
+               "__typename": "CheckRun",
+               "name": "Publish image (Python ${{ matrix.python-version }})",
+               "status": "COMPLETED",
+               "conclusion": "SKIPPED",
+               "isRequired": false,
+               "checkSuite": {
+                "app": {
+                 "databaseId": 15368
+                }
+               }
+              },
+              {
+               "__typename": "CheckRun",
+               "name": "CI passed",
+               "status": "COMPLETED",
+               "conclusion": "SUCCESS",
+               "isRequired": true,
+               "checkSuite": {
+                "app": {
+                 "databaseId": 15368
+                }
+               }
+              },
+              {
+               "__typename": "CheckRun",
+               "name": "Sourcery review",
+               "status": "COMPLETED",
+               "conclusion": "SUCCESS",
+               "isRequired": false,
+               "checkSuite": {
+                "app": {
+                 "databaseId": 48477
+                }
+               }
+              },
+              {
+               "__typename": "CheckRun",
+               "name": "codecov/patch",
+               "status": "COMPLETED",
+               "conclusion": "SUCCESS",
+               "isRequired": false,
+               "checkSuite": {
+                "app": {
+                 "databaseId": 254
+                }
+               }
+              },
+              {
+               "__typename": "CheckRun",
+               "name": "codecov/project",
+               "status": "COMPLETED",
+               "conclusion": "SUCCESS",
+               "isRequired": false,
+               "checkSuite": {
+                "app": {
+                 "databaseId": 254
+                }
+               }
+              },
+              {
+               "__typename": "StatusContext",
+               "context": "docs/readthedocs.org:example-repo",
+               "state": "SUCCESS",
+               "isRequired": false
+              }
+             ]
+            }
+           }
+          }
+         }
+        ]
+       }
+      }
+     }
+    }
+   }
+  ],
+  "threads": [
+   {
+    "data": {
+     "repository": {
+      "pullRequest": {
+       "reviewThreads": {
+        "pageInfo": {
+         "hasNextPage": false,
+         "endCursor": "Y3Vyc29yOnYyOpK0MjAyNi0xMi0xNlQyMzo0ODoyMlrOxU2SXg=="
+        },
+        "nodes": [
+         {
+          "isResolved": true,
+          "comments": {
+           "nodes": [
+            {
+             "author": {
+              "login": "sourcery-ai"
+             }
+            }
+           ]
+          }
+         },
+         {
+          "isResolved": true,
+          "comments": {
+           "nodes": [
+            {
+             "author": {
+              "login": "sourcery-ai"
+             }
+            }
+           ]
+          }
+         },
+         {
+          "isResolved": true,
+          "comments": {
+           "nodes": [
+            {
+             "author": {
+              "login": "sourcery-ai"
+             }
+            }
+           ]
+          }
+         },
+         {
+          "isResolved": true,
+          "comments": {
+           "nodes": [
+            {
+             "author": {
+              "login": "sourcery-ai"
+             }
+            }
+           ]
+          }
+         },
+         {
+          "isResolved": true,
+          "comments": {
+           "nodes": [
+            {
+             "author": {
+              "login": "sourcery-ai"
+             }
+            }
+           ]
+          }
+         },
+         {
+          "isResolved": true,
+          "comments": {
+           "nodes": [
+            {
+             "author": {
+              "login": "sourcery-ai"
+             }
+            }
+           ]
+          }
+         },
+         {
+          "isResolved": true,
+          "comments": {
+           "nodes": [
+            {
+             "author": {
+              "login": "sourcery-ai"
+             }
+            }
+           ]
+          }
+         },
+         {
+          "isResolved": true,
+          "comments": {
+           "nodes": [
+            {
+             "author": {
+              "login": "sourcery-ai"
+             }
+            }
+           ]
+          }
+         },
+         {
+          "isResolved": true,
+          "comments": {
+           "nodes": [
+            {
+             "author": {
+              "login": "sourcery-ai"
+             }
+            }
+           ]
+          }
+         },
+         {
+          "isResolved": true,
+          "comments": {
+           "nodes": [
+            {
+             "author": {
+              "login": "sourcery-ai"
+             }
+            }
+           ]
+          }
+         }
+        ]
+       }
+      }
+     }
+    }
+   }
+  ],
+  "commits": [
+   [
+    [
+     {
+      "sha": "3d1d59ad50c5447b7d74eb20b2a0cbe574c5f9e7",
+      "commit": {
+       "verification": {
+        "verified": true,
+        "reason": "valid"
+       }
+      }
+     },
+     {
+      "sha": "10b7eef57caa335aa2a2da68490f198bc80b11ed",
+      "commit": {
+       "verification": {
+        "verified": true,
+        "reason": "valid"
+       }
+      }
+     },
+     {
+      "sha": "da227b42178e86a93de675f0c8445c258abc4054",
+      "commit": {
+       "verification": {
+        "verified": true,
+        "reason": "valid"
+       }
+      }
+     },
+     {
+      "sha": "f256d615d251e7017c208f868366d6b1d57d6495",
+      "commit": {
+       "verification": {
+        "verified": true,
+        "reason": "valid"
+       }
+      }
+     },
+     {
+      "sha": "3c25ddc2e9ed46e682447c84d0472fa98fbcb154",
+      "commit": {
+       "verification": {
+        "verified": true,
+        "reason": "valid"
+       }
+      }
+     },
+     {
+      "sha": "262a067714b91a0df9cd8a7461c66a23d443470e",
+      "commit": {
+       "verification": {
+        "verified": true,
+        "reason": "valid"
+       }
+      }
+     },
+     {
+      "sha": "d22392e843ff0ff152bf8298da688b44d752f058",
+      "commit": {
+       "verification": {
+        "verified": true,
+        "reason": "valid"
+       }
+      }
+     },
+     {
+      "sha": "0379f30e7bd9218da4e4360471d0c1895659f0db",
+      "commit": {
+       "verification": {
+        "verified": true,
+        "reason": "valid"
+       }
+      }
+     },
+     {
+      "sha": "fd79fd84b4e5be750a98dfe71a5d22e56d505584",
+      "commit": {
+       "verification": {
+        "verified": true,
+        "reason": "valid"
+       }
+      }
+     }
+    ]
+   ]
+  ],
+  "rules": [
+   [
+    [
+     {
+      "type": "required_linear_history",
+      "ruleset_source_type": "Repository",
+      "ruleset_source": "example-org/example-repo",
+      "ruleset_id": 1
+     },
+     {
+      "type": "required_status_checks",
+      "parameters": {
+       "strict_required_status_checks_policy": true,
+       "do_not_enforce_on_create": true,
+       "required_status_checks": [
+        {
+         "context": "CI passed",
+         "integration_id": 15368
+        }
+       ]
+      },
+      "ruleset_source_type": "Repository",
+      "ruleset_source": "example-org/example-repo",
+      "ruleset_id": 1
+     },
+     {
+      "type": "pull_request",
+      "parameters": {
+       "required_approving_review_count": 0,
+       "dismiss_stale_reviews_on_push": false,
+       "required_reviewers": [],
+       "require_code_owner_review": false,
+       "dismissal_restriction": {
+        "enabled": false,
+        "allowed_actors": []
+       },
+       "require_last_push_approval": false,
+       "required_review_thread_resolution": true,
+       "require_extra_approval_for_unattributed_changes": false,
+       "allowed_merge_methods": [
+        "squash"
+       ]
+      },
+      "ruleset_source_type": "Repository",
+      "ruleset_source": "example-org/example-repo",
+      "ruleset_id": 1
+     },
+     {
+      "type": "deletion",
+      "ruleset_source_type": "Repository",
+      "ruleset_source": "example-org/example-repo",
+      "ruleset_id": 1
+     },
+     {
+      "type": "non_fast_forward",
+      "ruleset_source_type": "Repository",
+      "ruleset_source": "example-org/example-repo",
+      "ruleset_id": 1
+     },
+     {
+      "type": "creation",
+      "ruleset_source_type": "Repository",
+      "ruleset_source": "example-org/example-repo",
+      "ruleset_id": 1
+     },
+     {
+      "type": "required_signatures",
+      "ruleset_source_type": "Repository",
+      "ruleset_source": "example-org/example-repo",
+      "ruleset_id": 1
+     }
+    ]
+   ]
+  ],
+  "branch": [
+   {
+    "name": "dev",
+    "protected": true,
+    "protection": {
+     "enabled": false,
+     "required_status_checks": {
+      "enforcement_level": "off",
+      "contexts": [],
+      "checks": []
+     }
+    }
+   }
+  ],
+  "compare": [
+   {
+    "status": "diverged",
+    "ahead_by": 9,
+    "behind_by": 10
+   }
+  ],
+  "repo": [
+   {
+    "allow_merge_commit": false,
+    "allow_squash_merge": true,
+    "allow_rebase_merge": false
+   }
+  ]
+ }
+}
