@@ -358,7 +358,7 @@ class TestPlanClone:
         actions = rules.plan_clone(facts, world())
         deleted = [a for a in actions if a.kind == "delete-build-output"]
         assert [a.target for a in deleted] == ["/r/c/old"]
-        assert deleted[0].reason == f"idle {rules._age(idle)}"
+        assert deleted[0].reason == f"idle {rules.fmt_age(idle)}"
         assert any(a.reason == "build output holds tracked files" for a in actions)
 
     def test_build_outputs_recent_clone(self) -> None:
@@ -437,7 +437,7 @@ class TestPlanClone:
         facts = clone(idle=idle, build_outputs=[out])
         actions = rules.plan_clone(facts, world(disk_pct=86.0))
         deleted = [a.reason for a in actions if a.kind == "delete-build-output"]
-        assert deleted == [f"disk at 86%, idle {rules._age(idle)}"]
+        assert deleted == [f"disk at 86%, idle {rules.fmt_age(idle)}"]
 
     @pytest.mark.parametrize("pct", [86.0, 99.0])
     def test_disk_pressure_keeps_active_venv(self, pct: float) -> None:
@@ -585,8 +585,8 @@ class TestPlan:
 
     def test_age_format(self) -> None:
         """Durations format as hours or days."""
-        assert rules._age(2 * H) == "2.0h"
-        assert rules._age(2 * D) == "2.0d"
+        assert rules.fmt_age(2 * H) == "2.0h"
+        assert rules.fmt_age(2 * D) == "2.0d"
 
 
 def test_unreadable_entry_keeps_clone() -> None:

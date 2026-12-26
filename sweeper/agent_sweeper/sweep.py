@@ -1,8 +1,9 @@
 """The ``agent-sweep`` command: collect facts, plan, act, log and summarise.
 
 A real run holds ``<root>/.ledger/sweep.lock`` (a second sweep exits at
-once), appends every outcome as a JSON line to ``.ledger/sweep.log`` and
-writes a one-screen summary to ``.ledger/last-sweep.txt``. A dry run
+once), appends every outcome as a JSON line to ``.ledger/sweep.log``,
+writes a one-screen summary to ``.ledger/last-sweep.txt`` and the kept
+dirs with size, age and reason to ``.ledger/kept.txt``. A dry run
 changes nothing below the root: it does not fetch, takes no lock and
 writes only the plan file it is given.
 """
@@ -11,20 +12,23 @@ from __future__ import annotations
 
 import argparse
 import collections
+import dataclasses
 import datetime as dt
 import fcntl
 import json
+import os
 import re
 import sys
 from collections.abc import Sequence
 from pathlib import Path
 
-from agent_sweeper import config
+from agent_sweeper import config, report
 from agent_sweeper.config import Config
-from agent_sweeper.execute import Executor, Outcome
-from agent_sweeper.facts import ProcScan, Runner, collect, docker_mounts, scan_proc
+from agent_sweeper.execute import FOREIGN, Executor, Outcome, update_state
+from agent_sweeper.facts import ProcScan, Runner, collect, docker_mounts, read_state, scan_proc
+from agent_sweeper.report import Kept
 from agent_sweeper.rules import KEPT_REASON, SECRETS_REASON, SECRETS_UNKNOWN, Action, World, plan
-from agent_sweeper.util import run
+from agent_sweeper.util import disk_percent, run
 
 LOG_MAX_BYTES = 5 * 1024 * 1024
 #: FAILED lines in the summary; the rest is in sweep.log.
@@ -48,7 +52,14 @@ def category(action: Action) -> str:
     return f"skip: {reason.strip()}"
 
 
-def summarize(outcomes: list[Outcome], world: World, dry_run: bool, online: bool) -> str:
+def summarize(
+    outcomes: list[Outcome],
+    world: World,
+    dry_run: bool,
+    online: bool,
+    kept: list[Kept] | None = None,
+    new_foreign: list[str] | None = None,
+) -> str:
     """Render the one-screen summary.
 
     Args:
@@ -56,6 +67,9 @@ def summarize(outcomes: list[Outcome], world: World, dry_run: bool, online: bool
         world: Facts of the sweep.
         dry_run: Whether this was a dry run.
         online: Whether GitHub was reachable.
+        kept: Kept dirs, largest first (the largest are listed).
+        new_foreign: Paths with another user's files found for the first
+            time (listed once; later only counted).
 
     Returns:
         The summary text.
@@ -86,7 +100,7 @@ def summarize(outcomes: list[Outcome], world: World, dry_run: bool, online: bool
         if o.status == "failed":
             key += " [FAILED]"
         elif o.status == "skipped" and o.action.kind != "skip":
-            key += f" [skipped: {o.detail}]"
+            key += f" [skipped: {o.detail.split(' (', 1)[0]}]"
         totals[key][0] += 1
         totals[key][1] += o.action.bytes / GB
     for key in sorted(totals, key=lambda k: (k.startswith("skip"), k)):
@@ -102,6 +116,19 @@ def summarize(outcomes: list[Outcome], world: World, dry_run: bool, online: bool
     if stuck:
         lines += ["", "Kept after a failed delete, review by hand (tell the user once): "
                   + ", ".join(stuck)]  # fmt: skip
+    if new_foreign:
+        lines += ["", f"Not deleted, {FOREIGN} (listed once, then in the review to-do): "
+                  + ", ".join(new_foreign)]  # fmt: skip
+    if kept:
+        stale = report.stale_nogit(kept)
+        lines += [
+            "",
+            f"Kept {len(kept)} dirs, {sum(k.size for k in kept) / GB:.1f} GB "
+            f"({len(stale)} without git untouched for "
+            f"{config.NOGIT_REVIEW_AFTER / config.DAY:.0f}+ days); largest "
+            "(all in .ledger/kept.txt):",
+            report.table(kept[: report.TOP_KEPT]).rstrip("\n"),
+        ]
     failed = [o for o in outcomes if o.status == "failed"]
     for o in failed[:MAX_FAILED]:
         # The whole detail: it ends with the failing path.
@@ -121,16 +148,18 @@ def details(outcomes: list[Outcome]) -> str:
         Fixed-width lines, sorted by action and clone.
     """
     order = {
-        "delete-clone": 0,
-        "rescue": 1,
-        "delete-build-output": 2,
-        "set-state": 3,
-        "remove-resource": 4,
-        "prune-rescue": 5,
-        "notify": 6,
-        "skip": 7,
+        "release-pin": 0,
+        "delete-clone": 1,
+        "rescue": 2,
+        "delete-build-output": 3,
+        "set-state": 4,
+        "remove-resource": 5,
+        "prune-rescue": 6,
+        "notify": 7,
+        "todo": 8,
+        "skip": 9,
     }
-    rows = sorted(outcomes, key=lambda o: (order.get(o.action.kind, 9), o.action.clone))
+    rows = sorted(outcomes, key=lambda o: (order.get(o.action.kind, 10), o.action.clone))
     lines = [f"{'action':<20} {'GB':>6}  {'clone':<34} reason / target"]
     for o in rows:
         a = o.action
@@ -197,15 +226,21 @@ def sweep(
     """
     world, gh = collect(cfg, online=online, proc_scan=proc_scan, disk_pct=disk_pct, runner=runner)
     actions = plan(world)
+    state = read_state(cfg)
     is_online = gh.enabled
     if cfg.dry_run:
+        kept = report.kept_dirs(world, actions)
+        known = [p for p in known_foreign(state) if Path(p).exists()]
+        actions += report.todo_actions(world, kept, known, state, cfg.todo, cfg.todo_project)
         outcomes = [Outcome(a, "skipped" if a.kind == "skip" else "planned") for a in actions]
         if cfg.cache_path is not None:  # never write below the root in a dry run
             gh.save()
-        text = summarize(outcomes, world, True, is_online)
+        text = summarize(outcomes, world, True, is_online, kept)
         if plan_out is not None:
             plan_out.parent.mkdir(parents=True, exist_ok=True)
-            plan_out.write_text(text + "\n" + details(outcomes))
+            plan_out.write_text(
+                text + "\n" + details(outcomes) + "\n" + report.kept_report(world, kept)
+            )
         return text
     gh.save()
 
@@ -213,11 +248,64 @@ def sweep(
         # A fresh scan before every destructive step (cheap next to rmtree).
         return path_in_use(path, proc_scan)
 
-    outcomes = Executor(cfg, in_use, runner).execute(actions)
+    executor = Executor(cfg, in_use, runner)
+    outcomes = executor.execute(actions)
+    gone = {c.name for c in world.clones if not os.path.lexists(c.path)}
+    freed = {
+        o.action.target
+        for o in outcomes
+        if o.action.kind == "delete-build-output" and o.status == "done"
+    }
+    kept = report.kept_dirs(world, actions, executor.deleted | gone, freed)
+    foreign, new_foreign = track_foreign(cfg, state, outcomes)
+    # The disk to-do and the report show the usage after the deletions.
+    after = disk_percent(cfg.disk_path) if disk_pct is None else disk_pct
+    world = dataclasses.replace(world, disk_pct=after)
+    todos = report.todo_actions(world, kept, foreign, state, cfg.todo, cfg.todo_project)
+    outcomes += executor.execute(todos)
     append_log(cfg.ledger_dir / "sweep.log", outcomes)
-    text = summarize(outcomes, world, False, is_online)
+    text = summarize(outcomes, world, False, is_online, kept, new_foreign)
     (cfg.ledger_dir / "last-sweep.txt").write_text(text)
+    (cfg.ledger_dir / "kept.txt").write_text(report.kept_report(world, kept))
     return text
+
+
+def known_foreign(state: dict[str, object]) -> list[str]:
+    """Return the paths with another user's files from earlier sweeps.
+
+    Args:
+        state: The sweeper's state.
+
+    Returns:
+        The recorded paths.
+    """
+    found = state.get("foreign")
+    return [p for p in found if isinstance(p, str)] if isinstance(found, list) else []
+
+
+def track_foreign(
+    cfg: Config, state: dict[str, object], outcomes: list[Outcome]
+) -> tuple[list[str], list[str]]:
+    """Record the paths that another user's files keep from being deleted.
+
+    Each path is reported once in the summary; the state keeps it as long
+    as it exists, so later sweeps only count it and the review to-do
+    lists it.
+
+    Args:
+        cfg: Run configuration.
+        state: The sweeper's state before this sweep.
+        outcomes: Outcomes of this sweep.
+
+    Returns:
+        All such paths that exist now, and those found for the first time.
+    """
+    found = sorted({o.foreign for o in outcomes if o.foreign})
+    known = known_foreign(state)
+    current = sorted({p for p in [*known, *found] if os.path.lexists(p)})
+    if current != known:
+        update_state(cfg, foreign=current)
+    return current, [p for p in found if p not in known]
 
 
 def main(argv: Sequence[str] | None = None) -> int:

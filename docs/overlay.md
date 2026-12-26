@@ -121,8 +121,9 @@ point the hook at your overlay.
 ### The to-do store (optional)
 
 An overlay may keep its to-do list in a local store with a `todo-store` command on the `PATH`
-(`command -v todo-store` finds it). The kit uses it only for the
-[drafts ledger](messages.md#the-drafts-ledger), and needs from it:
+(`command -v todo-store` finds it). The kit uses it for the
+[drafts ledger](messages.md#the-drafts-ledger) and, if you set `AGENT_SWEEP_TODO`, for the
+[sweeper's to-dos](sweeper.md#to-dos), and needs from it:
 
 - `todo-store put drafts <id> [file]`: writes a document (JSON from the file or stdin; `--merge`
   updates only the given fields), and `todo-store get drafts <id>`: prints one or fails;
@@ -132,6 +133,10 @@ An overlay may keep its to-do list in a local store with a `todo-store` command 
   `link`, `threadTs`, `note`, and `status` (`open`, `sent` or `dropped`);
 - a way to list the collection's documents, named in the overlay's docs (e.g. one JSON file per
   draft in a known folder), for the count of waiting drafts and to find a draft's ID.
+- for the sweeper: `todo-store todo add <id> --project <key> --title <text> --why <text> --time
+  <text> --unblocks <text> --details @<file> --read <text> --text-file <file> --do <text>`, which
+  adds one to-do with a read and a do step, exits 0 on success and refuses an ID that exists with
+  the word `exists` after a space in its error output.
 
 Without such a command, the `message-drafts` skill keeps no ledger.
 

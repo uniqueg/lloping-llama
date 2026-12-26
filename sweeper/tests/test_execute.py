@@ -1101,13 +1101,13 @@ def test_delete_read_only_trees(make_clone: Callable[[str], Path], root: Path) -
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root ignores file permissions")
-def test_delete_foreign_owned_tree_fails_clearly(
-    root: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A dir the user cannot make writable fails with its full path and owner.
+def test_delete_foreign_owned_tree_is_skipped(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A dir the user cannot make writable is skipped, naming path and owner.
 
     Files that a container wrote as another user (e.g. a trivy cache owned
-    by ``nobody``) cannot be made writable; the failure names the path.
+    by ``root``) cannot be made writable. Regression test (#175): that
+    failed every hour; now it is a skip whose detail names the path, which
+    the sweep reports once and then puts into the review to-do.
 
     Args:
         root: Clone root.
@@ -1123,7 +1123,7 @@ def test_delete_foreign_owned_tree_fails_clearly(
     act = Action("delete-build-output", "c", str(clone / ".cache"), "idle")
     out = one(ex(root), act)
     monkeypatch.undo()
-    assert out.status == "failed"
-    assert out.detail.startswith("PermissionError: ")
-    assert f"'{clone / '.cache'}/" in out.detail
-    assert f"owner uid {os.getuid()}" in out.detail
+    assert out.status == "skipped"
+    assert out.detail.startswith(execute.FOREIGN + f" ({clone / '.cache'}/")
+    assert out.detail.endswith(")")
+    assert out.foreign.startswith(f"{clone / '.cache'}/")
