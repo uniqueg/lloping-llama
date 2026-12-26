@@ -145,7 +145,7 @@ rule would allow removing other paths.
 
 ## How to combine them
 
-Run **all three in parallel**:
+Start **all three at once**, and go on only when all are back:
 
 ```text
 adversarial-reviewer  ────────────────────────────────►
@@ -168,14 +168,14 @@ Lane     PRs                                              Reviewers
 -------  -----------------------------------------------  ---------------------------------
 full     anything with logic, security, release           all three in parallel
          workflows, Helm charts, Dockerfiles, ...
-light    only docs or text, defaults or configuration,    the contract reviewer alone (plus
-         removed files, CI without secrets or             your own read of the diff)
-         permissions
+light    only docs or text, defaults or configuration,    none: read the diff yourself, also
+         removed files, CI without secrets or             against the entries that
+         permissions                                      conventions-for lists
 feather  only metadata text (e.g. CITATION.cff version)   none
 ```
 
-The light lane keeps the contract reviewer, because release notes, READMEs and changelogs are
-light-lane changes and exactly where conventions matter most.
+Release notes, READMEs and changelogs are light-lane changes and exactly where conventions matter
+most, so your own read covers them too.
 
 Ask Claude, for example:
 
@@ -188,11 +188,23 @@ medium findings.
 ## After the review
 
 - Fix confirmed high and medium findings, and low ones that affect behaviour or take minutes.
-- Review again only if the first round found a high or medium finding, or the fixes changed logic;
-  then rerun the adversarial reviewer, plus any other reviewer that had a medium or high finding
-  (the contract reviewer only then).
-  Stop after two rounds.
-- List findings you decline, with reasons, in the PR body. The contract reviewer checks those
-  reasons against the diff on the next round. A finding of an undecided security risk is declined
-  only with evidence that the risk isn't there; otherwise it becomes a security decision for the
-  user.
+- There is no second round. One exception: after fixing a confirmed high finding, the adversarial
+  reviewer checks those fixes once, with the reviewed commit as base ref. If it finds another
+  problem, fix it or make it an open question; it doesn't run again.
+- Later fixes (for CI or automated reviews) need no review. New logic beyond fixes gets its own
+  round.
+- List findings you decline, with reasons, in the PR body, for whoever merges. A finding
+  of an undecided security risk is declined only with evidence that the risk isn't there; otherwise
+  it becomes a security decision for the user.
+
+## Who waits
+
+A subagent whose context sits idle pays for it: its prompt cache expires (after five minutes by
+default, see [Cache lifetime](https://code.claude.com/docs/en/prompt-caching#cache-lifetime)), and
+the next wake-up writes the whole context again. So an agent waits only for its reviewers:
+
+1. The work agent acts when all reviewers are back, fixes, pushes and hands back READY or BLOCKED.
+2. The session that started it, normally the main session, watches CI, marks the PR ready and waits
+   for the automated reviews.
+3. What comes up goes back in one go: one wake-up, or a fresh agent with a short brief. New tasks
+   always go to a fresh agent.
