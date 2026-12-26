@@ -157,7 +157,8 @@ denies](#hard-denies)). A JSON body is decoded, and `\uXXXX` escapes are decoded
 aren't strict JSON too, so escapes don't hide a name. `updatePullRequest` asks when it sets
 `baseRefName`, a change of the PR's base. So does a `query` the gate can't read: `query="$(cat f)"`
 (also in backquotes, quoted or not, or as `${ cat f; }`), `query="$Q"` with a `Q` it doesn't know,
-`-F query=@-`, a file that doesn't exist, isn't a regular file (`/dev/stdin`, a FIFO) or is larger than 1 MB, a field whose
+`-F query=@-`, a file that doesn't exist, isn't a regular file (`/dev/stdin`, a FIFO) or is larger
+than 1 MB, a field whose
 name isn't expanded such as `-f "$F"` (for `glab api graphql` too), and a GraphQL URL with a query
 string (`graphql?query=...`), which may carry the query itself; GraphQL variables such as `$id` are
 fine. A `PATCH pulls/<n>` with a field whose name isn't
@@ -638,9 +639,9 @@ or `$'...'` nor after a backslash (`'$B'`, `\$B`). A quote also ends a name (`$B
 asks whatever `B` holds, and a command or subcommand named literally `$x` (`'$G' push`, `git '$V'`)
 isn't a gated one, since the shell doesn't put a value in. A script that a second shell reads (`bash -c`,
 `eval`, `trap`, a here-document for a shell) is judged as that shell expands it, with the script's
-own assignments (`bash -c 'B=main; git push origin $B'`), and once more with the values known before
-it put into its text whatever its quotes, since that shell also splits a value into words
-(`C='git push origin main'; eval '$C'`); the stricter verdict counts.
+own assignments (`bash -c 'B=main; git push origin $B'`), and once more with every known value put
+in whatever its quotes, since that shell also splits a value into words (`C='git push origin main';
+eval '$C'`) and the first shell expands a here-document's body also in quotes; the stricter verdict counts.
 A variable counts as unknown when it is set by `read`, `unset`, `mapfile`,
 `readarray`, `getopts`, `printf -v` (zsh: `print -v`) or a command substitution, by an append or
 an array element (`B+=in`, `B[0]=main`, also with `export`, `declare` or `local`), or where the
@@ -660,7 +661,8 @@ quotes and after a backslash, so a push of `'$B'` was judged by the value of `B`
 as the variable `Bx`; and a script's own assignments didn't count where the line had set the same
 variable (`B=feat; bash -c 'B=main; git push origin $B'` passed). A literal `$` in a value
 (`Q='mutation($id: ID!) {...}'`) made the variable unknown, so `-f query="$Q"` asked; the value is
-read now.
+read now. A script that takes several arguments of a push from one variable
+(`C='origin feat'; bash -c 'git push $C'`) passed and asks now: write them out.
 
 A `for` loop over a literal list (`for r in a b; do gh pr merge 1 --repo org/$r; done`) is checked
 once per value, with the loop variable set to that value, and the strictest verdict counts: the

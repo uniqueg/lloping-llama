@@ -275,6 +275,9 @@ NAME_END = "\x03"
 MARKS = str.maketrans("", "", LITERAL + ESCAPED + NAME_END)
 # What ends a $name, though shlex may join what comes after it to the name
 NAME_ENDERS = ('"', "'", "\\", "$")
+# A backslash that the shell takes out of an unquoted here-document's body and
+# of `...` before the inner shell reads the text (see ``unescape``)
+INNER_ESCAPE = re.compile(r"\\([$`\\\n])")
 # A $ that the shell may expand: one without a mark
 EXPANDING = re.compile(rf"\$(?![{LITERAL}{ESCAPED}])")
 # A redirection into a repository's .git directory
@@ -1378,7 +1381,10 @@ def decode_quotes(command: str, strict: bool = True, marks: bool = False) -> str
     i, n = 0, len(command)
     while i < n:
         c = command[i]
-        if marks and c in "$\\" and (marked := mark_literals(command, i, quote)):
+        # Not in a substitution in double quotes: shlex reads its quotes flat, so
+        # every known value goes in there; its command is checked on its own
+        marking = marks and not nest.stack
+        if marking and c in "$\\" and (marked := mark_literals(command, i, quote, backquoted)):
             out.append(marked)
             i += len(marked) - 1
             continue
@@ -1407,7 +1413,7 @@ def decode_quotes(command: str, strict: bool = True, marks: bool = False) -> str
             quote = nest.leaves(parens)
         elif command.startswith("$'", i):
             body, i = _ansi_c_body(command, i + 2, strict)
-            body = body.replace("$", "$" + LITERAL) if marks else body
+            body = body.replace("$", "$" + LITERAL) if marking else body
             out.append("'" + body.replace("'", "'\"'\"'") + "'")
             continue
         elif command.startswith('$"', i):
@@ -1422,7 +1428,7 @@ def decode_quotes(command: str, strict: bool = True, marks: bool = False) -> str
     return "".join(out)
 
 
-def mark_literals(command: str, i: int, quote: str) -> str:
+def mark_literals(command: str, i: int, quote: str, backquoted: bool) -> str:
     r"""Mark a ``$`` or a name at ``command[i]`` that the shell reads unlike the joined word.
 
     ``shlex`` drops the quotes, so the words don't tell ``'$x'`` from ``$x``,
@@ -1432,17 +1438,19 @@ def mark_literals(command: str, i: int, quote: str) -> str:
         command: The command line.
         i: The index.
         quote: The quote the index is in: ``'``, ``"`` or none.
+        backquoted: Whether it is in backquotes, where the inner shell expands
+            an escaped ``$``.
 
     Returns:
         The text there with its mark, or an empty string if it needs none: a
-        ``$`` in single quotes, an escaped one, and one before a closing
+        ``$`` in single quotes, an escaped one (outside backquotes), and one before a closing
         quote or a backslash (``"$"x``, ``$\x``) stay literal, and a quote or
         backslash after ``$name`` ends the name.
     """
     if quote == "'":
         return "$" + LITERAL if command[i] == "$" else ""
     if command.startswith("\\$", i):
-        return "\\$" + (ESCAPED if quote else LITERAL)
+        return "" if backquoted else "\\$" + (ESCAPED if quote else LITERAL)
     if command.startswith('$"' if quote else "$\\", i):
         return "$" + LITERAL
     name = VARIABLE.match(command, i)
@@ -4967,7 +4975,13 @@ def actions_in(
     return scan_line(command, cwd, depth, shell).actions
 
 
-def scan_line(command: str, cwd: Path | None, depth: int = 0, shell: Shell | None = None) -> Line:
+def scan_line(
+    command: str,
+    cwd: Path | None,
+    depth: int = 0,
+    shell: Shell | None = None,
+    marks: bool = True,
+) -> Line:
     """Find the gated actions in a shell command and the directory it ends in.
 
     Args:
@@ -4976,6 +4990,8 @@ def scan_line(command: str, cwd: Path | None, depth: int = 0, shell: Shell | Non
         depth: The nesting depth (shell strings, aliases).
         shell: State from earlier commands of the command line (variables,
             remotes); a new one if None.
+        marks: Whether quotes decide which variables expand (see
+            ``mark_literals``); without, every known one does.
 
     Returns:
         The gated actions and the directory the line ends in.
@@ -4989,7 +5005,7 @@ def scan_line(command: str, cwd: Path | None, depth: int = 0, shell: Shell | Non
     shell = Shell() if shell is None else shell
     text, masked, heredocs = split_heredocs(command)
     try:
-        tokens = join_directories(tokenize(text, marks=True))
+        tokens = join_directories(tokenize(text, marks=marks))
     except ValueError:
         if mentions(GATED_NAMES, text) and mentions(GATED_VERBS, text):
             raise GateError("cannot parse the command") from None
@@ -5012,7 +5028,8 @@ def scan_line(command: str, cwd: Path | None, depth: int = 0, shell: Shell | Non
             actions, cwd = actions + line.actions, line.cwd
     for doc in heredocs:
         if body_is_code(doc.line):
-            actions += scan_script(doc.body, cwd, depth + 1, shell).actions
+            inner = unescape(doc.body) if doc.expands else doc.body
+            actions += scan_script(inner, cwd, depth + 1, shell, doc.body).actions
     stack: list[Path | None] = []
     unrolled = unroll_loops(commands)
     shell.unrolled += len(unrolled) - len(commands)
@@ -5149,16 +5166,19 @@ def scan_line(command: str, cwd: Path | None, depth: int = 0, shell: Shell | Non
     return Line(actions + recheck_traps(traps, cwd, depth, shell), cwd)
 
 
-def scan_script(script: str, cwd: Path | None, depth: int, shell: Shell) -> Line:
+def scan_script(
+    script: str, cwd: Path | None, depth: int, shell: Shell, raw: str | None = None
+) -> Line:
     """Check a script that another shell reads after the line's own (``bash -c``, ``eval``, ...).
 
     The script is read as that shell gets it: its quotes decide which
-    variables it expands (``bash -c 'git push origin $B'``). It is read again
-    with the known values put into its text, because the other shell also
-    splits an unquoted value into words (``C='git push origin main'; eval
-    '$C'``) and the line's shell expands a here-document's body whatever its
-    quotes; the gate doesn't follow either. Both readings count, so the
-    stricter verdict does.
+    variables it expands (``bash -c 'git push origin $B'``). If it holds a
+    ``$``, it is read again with every known value put in whatever its
+    quotes, first those known before it into its text, then its own. That
+    covers what the first reading doesn't follow: the other shell splits an
+    unquoted value into words (``C='git push origin main'; eval '$C'``), and
+    the line's shell expands a here-document's body also in quotes. Both
+    readings count, so the stricter verdict does.
 
     Args:
         script: The script, without marks.
@@ -5166,6 +5186,8 @@ def scan_script(script: str, cwd: Path | None, depth: int, shell: Shell) -> Line
         depth: Its nesting depth.
         shell: The shell state, updated in place: a doubt of either reading
             stays, and a variable they leave with different values is unknown.
+        raw: The text for the second reading, if it isn't the script: a
+            here-document's body before ``unescape``.
 
     Returns:
         The gated actions of both readings, and the directory the script ends
@@ -5175,15 +5197,15 @@ def scan_script(script: str, cwd: Path | None, depth: int, shell: Shell) -> Line
     Raises:
         GateError: If neither reading can be checked.
     """
-    text = expand(script, shell)
-    if text == script:
+    raw = script if raw is None else raw
+    if "$" not in raw:
         return scan_line(script, cwd, depth, shell)
-    other = copy.deepcopy(shell)
+    text, other = expand(raw, shell), copy.deepcopy(shell)
     lines: list[Line] = []
     errors: list[GateError] = []
-    for reading, state in ((script, shell), (text, other)):
+    for reading, state, marks in ((script, shell, True), (text, other, False)):
         try:
-            lines.append(scan_line(reading, cwd, depth, state))
+            lines.append(scan_line(reading, cwd, depth, state, marks))
         except GateError as exc:
             errors.append(exc)
     if not lines:
@@ -5267,10 +5289,26 @@ def substitution_text(m: re.Match[str], text: str) -> str:
         text: The command line, as ``split_heredocs`` returns it.
 
     Returns:
-        The substitution's command.
+        The substitution's command, as its shell reads it (see ``unescape``).
     """
     group = m.lastindex or 1
-    return text[m.start(group) : m.end(group)]
+    inner = text[m.start(group) : m.end(group)]
+    return unescape(inner) if group == 2 else inner
+
+
+def unescape(text: str) -> str:
+    r"""Take out the backslashes that the shell drops before an inner shell reads a text.
+
+    Args:
+        text: The body of a here-document with an unquoted delimiter, or the
+            text between backquotes.
+
+    Returns:
+        The text with ``\$``, ``\```, ``\\`` as the character itself, and
+        without line continuations: ``\$x`` is ``$x``, which the inner shell
+        expands.
+    """
+    return INNER_ESCAPE.sub(lambda m: m[1].strip("\n"), text)
 
 
 def unknown_command(word: str) -> bool:

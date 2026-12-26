@@ -120,11 +120,19 @@ def test_quotes_decide_what_expands(
     assert [pg.expand(t, shell) for t in pg.tokenize(word, marks=True)] == [expanded]
 
 
-def test_quotes_in_a_substitution_are_its_own() -> None:
-    """In ``"$(cmd '$x')"``, the inner quotes keep ``$x``; after it, ``$x`` expands."""
+def test_a_quoted_substitution_expands_whatever_its_quotes() -> None:
+    """In ``"$(cmd '$x')"``, shlex reads the quotes flat: known values go in, as before."""
     shell = pg.Shell(variables={"x": "V"})
-    words = pg.tokenize("\"$(echo '$x')$x\"", marks=True)
-    assert [pg.expand(w, shell) for w in words] == ["$(echo '$x')V"]
+    words = pg.tokenize("\"$(echo '$x' $'$x')\"'$x'", marks=True)
+    assert [pg.expand(w, shell) for w in words] == ["$(echo 'V' 'V')$x"]
+
+
+def test_a_quoted_substitution_is_checked_with_its_own_quotes(repo: Path, config: Path) -> None:
+    """The command in ``"$(...)"`` is read on its own, with its quotes."""
+    assert run("G=git; echo \"$('$G' push origin main)\"", repo, config) is None
+    result = run('echo "$(G=git; eval "\\$G push origin main")"', repo, config)
+    assert result is not None
+    assert result[0] == "deny"
 
 
 @pytest.mark.parametrize(
@@ -224,6 +232,32 @@ def test_here_documents_for_a_shell(
     """The line's shell expands an unquoted here-document whatever quotes its body has."""
     monkeypatch.setenv("B", "main")
     result = run(f"bash <<EOF\n{body}\nEOF", repo, config)
+    assert result is not None
+    assert result[0] == "deny", result
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        pytest.param("bash <<EOF\nG=git\n\\$G push origin main\nEOF", id="command"),
+        pytest.param("bash <<EOF\nV=push\ngit \\$V origin main\nEOF", id="subcommand"),
+        pytest.param("bash <<EOF\nfor v in push; do git \\$v origin main; done\nEOF", id="loop"),
+        pytest.param("cat <<EOF | bash\nG=git\n\\$G push origin main\nEOF", id="pipe"),
+        pytest.param("bash <<EOF\nB=main\ngit push origin \\$B\nEOF", id="target"),
+        pytest.param('bash <<EOF\nB=main\ngit push origin "\\$B"\nEOF', id="quoted-target"),
+        pytest.param("bash <<EOF\nG=git; \\$G pu\\\nsh origin main\nEOF", id="continuation"),
+        pytest.param("bash <<'EOF'\nG=git\n$G push origin main\nEOF", id="quoted-delimiter"),
+        pytest.param("echo `G=git; \\$G push origin main`", id="backquotes"),
+        pytest.param("G=git; echo `\\$G push origin main`", id="backquotes-outer-value"),
+        pytest.param('echo "`G=git; \\$G push origin main`"', id="quoted-backquotes"),
+        # In a script, every known value also goes in whatever its quotes
+        pytest.param("bash <<EOF\nG=git; '$G' push origin main\nEOF", id="quoted-in-a-body"),
+        pytest.param("trap 'echo `G=git; \\$G push origin main`' EXIT", id="backquotes-in-a-trap"),
+    ],
+)
+def test_an_inner_shell_expands_an_escaped_variable(repo: Path, config: Path, command: str) -> None:
+    r"""The shell turns ``\$x`` in a here-document or backquotes into ``$x`` for the inner one."""
+    result = run(command, repo, config)
     assert result is not None
     assert result[0] == "deny", result
 
