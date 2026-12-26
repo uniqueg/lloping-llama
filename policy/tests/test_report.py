@@ -5,12 +5,14 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
-from conftest import SAMPLE_SPEC, TODAY, FakeRunner, docs_fetch
+from conftest import DECISIONS, SAMPLE_SPEC, TODAY, FakeRunner, docs_fetch
 
+from repo_policy.decisions import load_decisions
 from repo_policy.engine import Engine
+from repo_policy.fixes import fix_text
 from repo_policy.gh import Gh
 from repo_policy.plan import ResultsError, check_format, render_plan
-from repo_policy.report import cell, fix_text, render_github, render_markdown
+from repo_policy.report import cell, render_github, render_markdown
 from repo_policy.spec import load
 
 
@@ -26,7 +28,9 @@ def data(recorded: FakeRunner, gh: Gh) -> dict[str, Any]:
         The run's JSON data.
     """
     spec = load(str(SAMPLE_SPEC), gh, TODAY)
-    return Engine(spec, gh, TODAY, tier="admin", fetch=docs_fetch).run().to_json()
+    decisions = load_decisions(DECISIONS, gh)
+    engine = Engine(spec, gh, TODAY, tier="admin", fetch=docs_fetch, decisions=decisions)
+    return engine.run().to_json()
 
 
 def test_markdown(data: dict[str, Any]) -> None:
@@ -35,13 +39,14 @@ def test_markdown(data: dict[str, Any]) -> None:
     assert text.startswith("# Repository policy: example-org (2026-12-01)\n")
     assert "6 repositories (gate `align`, tier `admin`" in text
     assert "4 have gaps" in text
-    assert "| tool | 4 | 0 | 1 | 0 | 2 | 0 |" in text
+    assert "| tool | 5 | 0 | 2 | 0 | 2 | 0 |" in text
     assert "## legacy\n\nEvery checked item is met." in text
     assert (
         "| `branching.model` main only, or dev (default) + main | excepted | no branching model "
         "matches: model 1 (main): default `dev` (want `main`); `dev` exists \\| "
         "model 2 (dev, main): `main` is not an ancestor of `dev`; exception until 2027-03-31, "
-        "D-1: Extra deployment "
+        'D-1 (alice, 2026-10-05, "Is `ui` excepted from `branching.model` (extra deployment '
+        f'branches) until the maintainers agree on a migration?", {DECISIONS}): Extra deployment '
         "branches until the maintainers agree on a migration | owner: `git push "
         "git@github.com:example-org/ui.git <sha>:main` |"
     ) in text
@@ -65,7 +70,7 @@ def test_markdown_public_only(data: dict[str, Any], recorded: FakeRunner, gh: Gh
     text = render_markdown(run.to_json(public_only=True))
     assert "Private items are only counted here" in text
     assert "environments.release" not in text
-    assert "3 private items (1 gap, 1 not-checked, 1 ok): see the private report." in text
+    assert "4 private items (1 gap, 1 not-checked, 2 ok): see the private report." in text
     assert "- ui: exception for `branching.model` expires on 2026-12-20 (19 days)" in text
 
 
@@ -135,7 +140,7 @@ def test_plan(data: dict[str, Any]) -> None:
     assert "## Not checked" in text
     assert "## Excepted" in text
     text = render_plan(data, "tool")
-    assert "## Product work for the maintainer" not in text
+    assert "- `release.dry-run` First-release dry run: nothing is released yet" in text
     assert "- `labels.set` The org's label set, no stray labels" in text
 
 

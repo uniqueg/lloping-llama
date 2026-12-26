@@ -1,0 +1,14 @@
+# Sample decision records of example-org's policy owner. `repo-policy check
+# --decisions gh:<owner>/<repo>/<path>` reads such a file from the default
+# branch of its repository, which may be private. An exception of the spec
+# counts only if it cites one of these IDs, the question names both the
+# repository and the policy item, and the owner approved it.
+version: 1
+decisions:
+  D-1:
+    question: >-
+      Is `ui` excepted from `branching.model` (extra deployment branches) until
+      the maintainers agree on a migration?
+    approved: true
+    by: alice
+    date: 2026-10-05

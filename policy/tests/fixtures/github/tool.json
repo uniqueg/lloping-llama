@@ -129,5 +129,8 @@
       "updated_at": "2026-11-01T10:00:00Z",
       "content_reports_enabled": false
     }
+  },
+  "repos/example-org/tool/releases?per_page=100": {
+    "json": []
   }
 }

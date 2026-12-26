@@ -9,6 +9,7 @@ from __future__ import annotations
 from typing import Any
 
 from repo_policy.engine import EXCEPTED, EXPIRED, FAILING, GAP, NA, NOT_CHECKED, OK
+from repo_policy.fixes import fix_text
 
 _ORDER = (GAP, EXPIRED, NOT_CHECKED, EXCEPTED, OK, NA)
 
@@ -66,6 +67,11 @@ def _details(result: dict[str, Any]) -> str:
     exception = result.get("exception")
     if exception and result["status"] in (EXCEPTED, EXPIRED):
         decision = f", {exception['decision']}" if exception.get("decision") else ""
+        if record := exception.get("record"):
+            # Quoted in full, so that a decision nobody made stands out
+            decision += (
+                f' ({record["by"]}, {record["date"]}, "{record["question"]}", {record["source"]})'
+            )
         parts.append(f"exception until {exception['expires']}{decision}: {exception['reason']}")
     if result.get("note"):
         parts.append(result["note"])
@@ -134,26 +140,6 @@ def render_markdown(data: dict[str, Any]) -> str:
             summary = ", ".join(f"{count} {status}" for status, count in sorted(private.items()))
             lines += ["", f"{total} private items ({summary}): see the private report."]
     return "\n".join(lines) + "\n"
-
-
-def fix_text(fix: dict[str, Any]) -> str:
-    """Describe a fix in one line.
-
-    Args:
-        fix: The fix (``class`` and its fields).
-
-    Returns:
-        The description.
-    """
-    kind = fix.get("class", "")
-    text = {
-        "agent-pr": f"agent PR ({fix.get('lane', 'full')} lane)",
-        "owner-command": f"owner: `{fix.get('command', '')}`",
-        "ui-only": f"owner, in the UI: {fix.get('path', '')}",
-        "maintainer": "maintainer",
-        "exception": "exception",
-    }.get(kind, kind)
-    return f"{text} ({fix['note']})" if fix.get("note") else text
 
 
 def _escape(text: str) -> str:

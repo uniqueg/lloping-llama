@@ -13,15 +13,17 @@ import contextlib
 import datetime
 import fnmatch
 from collections.abc import Collection, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
 from repo_policy.checks import CHECKS, FILE_CHECKS, Context, NotChecked
 from repo_policy.checks.activity import activity_cutoff, dormant_activity
+from repo_policy.decisions import Decisions, decide
 from repo_policy.files import ApiFiles, Files, LocalFiles
+from repo_policy.fixes import undecided_fix
 from repo_policy.gh import Fetcher, Gh, GhError, http_get_json
-from repo_policy.spec import EXPIRING_DAYS, TIERS, Item, RepoEntry, Spec
+from repo_policy.spec import EXPIRING_DAYS, TIERS, Item, PolicyException, RepoEntry, Spec
 
 OK = "ok"
 GAP = "gap"
@@ -59,7 +61,8 @@ class Result:
         release_blocking: Whether the release gate checks the item.
         visibility: ``public`` or ``private``.
         fix: How to fix a gap, with templates filled in.
-        exception: The exception that applies, if any.
+        exception: The exception the spec records, if any; it counts only if
+            the status is ``excepted``.
         note: Extra information (e.g. an unused exception).
     """
 
@@ -152,6 +155,7 @@ class Run:
                 repository that isn't public; count them per repository and
                 status instead, with all non-public repositories under one
                 key (``PRIVATE_REPOS``) so that their names don't appear.
+                Decision records may be private: leave out what they say.
 
         Returns:
             The run as a mapping (``format``, ``version`` and the fields).
@@ -165,7 +169,11 @@ class Run:
                     key = PRIVATE_REPOS if result.repo in self.private_repos else result.repo
                     counts = private.setdefault(key, {})
                     counts[result.status] = counts.get(result.status, 0) + 1
-            results = [r for r in results if not self._hidden(r.repo, r.visibility)]
+            results = [
+                replace(r, exception=r.exception and r.exception | {"record": None})
+                for r in results
+                if not self._hidden(r.repo, r.visibility)
+            ]
             expiring = [e for e in expiring if not self._hidden(e["repo"], e["visibility"])]
         return {
             "format": RESULTS_FORMAT,
@@ -228,6 +236,7 @@ class Engine:
         tier: str = "public",
         gate: str = "align",
         fetch: Fetcher = http_get_json,
+        decisions: Decisions | None = None,
     ) -> None:
         """Initialize the engine.
 
@@ -238,6 +247,8 @@ class Engine:
             tier: The highest tier the run can read.
             gate: ``release``, ``align`` or ``all``.
             fetch: The reader of public HTTPS APIs.
+            decisions: The owner's decision records; without them no
+                exception counts.
         """
         self.spec = spec
         self.gh = gh
@@ -245,6 +256,7 @@ class Engine:
         self.tier = tier
         self.gate = gate
         self._fetch = fetch
+        self._decisions = decisions
         self._cache: dict[str, Any] = {}
         self._listed_public: dict[str, bool] = {}
 
@@ -295,9 +307,9 @@ class Engine:
                 checks read it instead of the API.
             changed: Only check items whose ``paths`` match one of these
                 files (the soft gate on PRs); ``None`` for all items.
-            items: Only check the spec items with these IDs; ``None`` for
-                all. The built-in items (classify, archived, dormant) aren't
-                filtered.
+            items: Only check the items with these IDs; ``None`` for all.
+                The built-in lifecycle items (classify, archived, dormant)
+                aren't filtered.
             public_repos_only: Check nothing of a repository that isn't
                 public (it is only listed in ``private_repos``).
 
@@ -336,7 +348,7 @@ class Engine:
                 run.results.append(self._archived(ctx))
             if entry.status == "dormant" and changed is None and self.gate != "release":
                 run.results.append(self._dormant(ctx))
-            for item in self.spec.items:
+            for item in self.spec.checked_items:
                 if items is not None and item.id not in items:
                     continue
                 result = self._result(ctx, item, clone, changed)
@@ -501,15 +513,7 @@ class Engine:
             release_blocking=item.release_blocking,
             visibility=item.visibility,
             fix=self._fix(ctx, item),
-            exception=(
-                {
-                    "reason": exception.reason,
-                    "decision": exception.decision,
-                    "expires": exception.expires.isoformat(),
-                }
-                if exception
-                else None
-            ),
+            exception=self._exception(exception) if exception else None,
         )
         if not self.spec.applies(item, entry):
             return result if self.gate == "all" else None
@@ -538,7 +542,7 @@ class Engine:
             result.status = OK
             if exception is not None:
                 result.note = "met: the exception is no longer needed"
-            elif item.check["type"] == "confirmed":
+            elif item.id in entry.confirmations:
                 confirmation = entry.confirmations[item.id]
                 result.note = (
                     f"confirmed by {confirmation.by} on {confirmation.date} "
@@ -546,11 +550,49 @@ class Engine:
                 )
         elif exception is None:
             result.status = GAP
-        elif exception.expires >= self.today:
-            result.status = EXCEPTED
         else:
-            result.status = EXPIRED
+            self._judge(result, item, exception)
         return result
+
+    def _exception(self, exception: PolicyException) -> dict[str, Any]:
+        """Return an exception as JSON data, with its decision's record.
+
+        Args:
+            exception: The exception.
+
+        Returns:
+            The fields; ``record`` is ``None`` without a recorded decision.
+        """
+        decision = self._decisions.get(exception.decision) if self._decisions else None
+        return {
+            "reason": exception.reason,
+            "decision": exception.decision,
+            "expires": exception.expires.isoformat(),
+            "record": decision.to_json() if decision else None,
+        }
+
+    def _judge(self, result: Result, item: Item, exception: PolicyException) -> None:
+        """Set the status of a gap that has an exception.
+
+        Only a decision of the owner that approves this exception makes the
+        gap ``excepted``; everything else stays a gap.
+
+        Args:
+            result: The result, with the gaps as details; changed in place.
+            item: The item.
+            exception: The exception.
+        """
+        decision = decide(exception, result.repo, self._decisions)
+        if isinstance(decision, str):
+            result.status = GAP
+            result.details = [*result.details, f"undecided: {decision}"]
+            result.fix = undecided_fix(result.repo, item, exception, result.fix)
+        elif not decision.approved:
+            result.status = GAP
+            declined = f"decision {exception.decision} declines the exception"
+            result.details = [*result.details, declined]
+        else:
+            result.status = EXCEPTED if exception.expires >= self.today else EXPIRED
 
     def _fix(self, ctx: Context, item: Item) -> dict[str, Any]:
         """Return an item's fix with the templates filled for the repository.

@@ -1,0 +1,27 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/uniqueg/lloping-llama/policy/repo_policy/schema/decisions.schema.json",
+  "title": "Decision records",
+  "description": "The owner's decisions on exceptions from the repository policy, by the ID or link that exceptions cite.",
+  "type": "object",
+  "required": ["version", "decisions"],
+  "additionalProperties": false,
+  "properties": {
+    "version": {"const": 1},
+    "decisions": {
+      "type": "object",
+      "propertyNames": {"type": "string", "pattern": "^([A-Za-z]+-?[0-9]+|https://\\S+)$"},
+      "additionalProperties": {
+        "type": "object",
+        "required": ["question", "approved", "by", "date"],
+        "additionalProperties": false,
+        "properties": {
+          "question": {"type": "string", "minLength": 1, "description": "The question as the owner answered it; it names the repositories and the policy items."},
+          "approved": {"type": "boolean", "description": "Whether the owner approved the exception."},
+          "by": {"type": "string", "minLength": 1, "description": "Who decided."},
+          "date": {"type": "string", "format": "date", "pattern": "^\\d{4}-\\d{2}-\\d{2}$"}
+        }
+      }
+    }
+  }
+}

@@ -9,18 +9,22 @@ from typing import Any
 
 import pytest
 from conftest import (
+    DECISIONS,
     ORG,
     SAMPLE_SPEC,
     TODAY,
     FakeRunner,
+    decision_data,
     docs_fetch,
     item_data,
     make_spec,
+    serve_decisions,
     spec_data,
 )
 from test_status_diff import git
 
-from repo_policy.engine import PRIVATE_REPOS, Engine, Result, Run
+from repo_policy.decisions import load_decisions
+from repo_policy.engine import CLASSIFY, PRIVATE_REPOS, Engine, Result, Run
 from repo_policy.gh import Gh
 from repo_policy.spec import Spec, load
 
@@ -55,7 +59,8 @@ def _statuses(run: Run) -> dict[str, dict[str, str]]:
 
 def test_sample_org(recorded: FakeRunner, gh: Gh, sample: Spec) -> None:
     """Every repository of the sample org gets the expected results."""
-    run = Engine(sample, gh, TODAY, tier="admin", fetch=docs_fetch).run()
+    decisions = load_decisions(DECISIONS, gh)
+    run = Engine(sample, gh, TODAY, tier="admin", fetch=docs_fetch, decisions=decisions).run()
     statuses = _statuses(run)
     assert statuses["app"] == {
         "branching.model": "ok",
@@ -75,6 +80,8 @@ def test_sample_org(recorded: FakeRunner, gh: Gh, sample: Spec) -> None:
         "community.profile": "ok",
         "docs.published": "ok",
         "publish.pypi": "ok",
+        "release.readiness": "ok",
+        "release.dry-run": "ok",
     }
     assert statuses["tool"] == {
         "settings.merge": "not-checked",
@@ -84,6 +91,8 @@ def test_sample_org(recorded: FakeRunner, gh: Gh, sample: Spec) -> None:
         "dependabot.config": "gap",
         "community.no-overrides": "gap",
         "community.profile": "ok",
+        "release.readiness": "not-checked",
+        "release.dry-run": "gap",
     }
     assert statuses["ui"]["branching.model"] == "excepted"
     assert statuses["ui"]["secrets.release"] == "not-checked"
@@ -95,6 +104,8 @@ def test_sample_org(recorded: FakeRunner, gh: Gh, sample: Spec) -> None:
         "labels.set": "gap",
         "community.no-overrides": "ok",
         "community.profile": "ok",
+        "release.readiness": "ok",
+        "release.dry-run": "gap",
     }
     assert "gone" not in statuses
     assert run.private_repos == set()
@@ -113,6 +124,13 @@ def test_sample_org(recorded: FakeRunner, gh: Gh, sample: Spec) -> None:
         "reason": "Extra deployment branches until the maintainers agree on a migration",
         "decision": "D-1",
         "expires": "2027-03-31",
+        "record": {
+            "question": "Is `ui` excepted from `branching.model` (extra deployment branches) until "
+            "the maintainers agree on a migration?",
+            "by": "alice",
+            "date": "2026-10-05",
+            "source": DECISIONS,
+        },
     }
     # Only GET requests were made
     assert all(call[2:4] == ["--method", "GET"] for call in recorded.calls)
@@ -132,6 +150,8 @@ def test_release_gate_and_public_tier(recorded: FakeRunner, gh: Gh, sample: Spec
         "security.dockerignore": "ok",
         "citation.file": "ok",
         "publish.pypi": "ok",
+        "release.readiness": "ok",
+        "release.dry-run": "ok",
     }
     assert run.results[3].details == ["needs tier admin"]
     assert run.exit_code() == 3
@@ -144,7 +164,7 @@ def test_all_gate_lists_na(recorded: FakeRunner, gh: Gh, sample: Spec) -> None:
     )
     statuses = _statuses(run)
     assert statuses["tool"]["branching.model"] == "n/a"
-    assert len(statuses["tool"]) == len(sample.items)
+    assert len(statuses["tool"]) == len(sample.checked_items)
     assert statuses["legacy"]["lifecycle.archived"] == "ok"
     assert set(list(statuses["legacy"].values())[1:]) == {"n/a"}
 
@@ -153,7 +173,7 @@ def test_clean_run(runner: FakeRunner, gh: Gh) -> None:
     """A run without gaps or unchecked items exits 0."""
     runner.load("others.json")
     spec = make_spec(spec_data(repos={"newthing": {"status": "prototype"}}, items=[]))
-    run = Engine(spec, gh, TODAY).run(["newthing"])
+    run = Engine(spec, gh, TODAY).run(["newthing"], items=[])
     assert run.results == []
     assert run.exit_code() == 0
 
@@ -162,7 +182,7 @@ def test_unknown_named_repo(runner: FakeRunner, gh: Gh) -> None:
     """A named repository that the spec lacks is a classify gap."""
     spec = make_spec(spec_data(items=[]))
     run = Engine(spec, gh, TODAY).run(["Other"])
-    [result] = run.results
+    result = run.results[0]
     assert (result.repo, result.item, result.status) == ("Other", "lifecycle.classify", "gap")
 
 
@@ -182,7 +202,10 @@ def test_files_tier_skips_org_listing(gh: Gh, runner: FakeRunner, tmp_path: Path
     spec = make_spec(spec_data(items=items, repos=repos))
     run = Engine(spec, gh, TODAY, tier="files").run(["alpha", "old"], clone=tmp_path)
     statuses = _statuses(run)
-    assert statuses["alpha"] == {"readme": "ok", "api": "not-checked", "cmd": "ok"}
+    assert statuses["alpha"] == {"readme": "ok", "api": "not-checked", "cmd": "ok"} | {
+        "release.readiness": "not-checked",
+        "release.dry-run": "not-checked",
+    }
     assert statuses["old"] == {"lifecycle.archived": "not-checked"}
     assert run.results[2].fix["command"] == "x {default_branch} {repo}"
     assert runner.calls == []
@@ -241,7 +264,7 @@ def test_check_errors_become_not_checked(gh: Gh, runner: FakeRunner) -> None:
     runner.error(f"repos/{ORG}/alpha/hooks", "gh: Forbidden (HTTP 403)")
     runner.json(f"repos/{ORG}/alpha/community/profile", [])
     runner.json(f"repos/{ORG}/alpha", [])
-    run = Engine(spec, gh, TODAY).run(["alpha"])
+    run = Engine(spec, gh, TODAY).run(["alpha"], items=[item["id"] for item in items])
     assert [r.status for r in run.results] == ["not-checked"] * 4
     assert run.results[0].details[0].startswith("request failed:")
     assert run.results[1].details[0].startswith("unexpected data: AttributeError")
@@ -258,16 +281,19 @@ def test_exceptions(gh: Gh, runner: FakeRunner) -> None:
         item_data(id="c", check={"type": "file", "path": "C"}),
     ]
     exceptions = [
-        {"item": "a", "reason": "later", "expires": "2026-12-01"},
-        {"item": "b", "reason": "later", "expires": "2026-11-30"},
-        {"item": "c", "reason": "later", "expires": "2027-01-15"},
+        {"item": "a", "reason": "later", "decision": "D-1", "expires": "2026-12-01"},
+        {"item": "b", "reason": "later", "decision": "D-1", "expires": "2026-11-30"},
+        {"item": "c", "reason": "later", "decision": "D-1", "expires": "2027-01-15"},
     ]
+    serve_decisions(runner, {"D-1": decision_data(question="Is alpha excepted from (a) and (b)?")})
     spec = make_spec(
         spec_data(items=items, repos={"alpha": {"status": "testbed", "exceptions": exceptions}})
     )
     runner.json(f"repos/{ORG}/alpha", {"default_branch": "main"})
     runner.raw(f"{ORG}/alpha", "C", "main", "x")
-    run = Engine(spec, gh, TODAY).run(["alpha"])
+    run = Engine(spec, gh, TODAY, decisions=load_decisions(DECISIONS, gh)).run(
+        ["alpha"], items=["a", "b", "c"]
+    )
     assert [r.status for r in run.results] == ["excepted", "exception-expired", "ok"]
     assert run.results[2].note == "met: the exception is no longer needed"
     assert run.expiring == [
@@ -346,8 +372,11 @@ def test_private_repositories_are_hidden(gh: Gh, runner: FakeRunner) -> None:
     run = Engine(spec, gh, TODAY).run()
     run.expiring = [{"repo": "secret-x", "item": "x", "visibility": "public"}]
     data = run.to_json(public_only=True)
-    assert [r["repo"] for r in data["results"]] == ["open"]
-    assert data["private_counts"] == {PRIVATE_REPOS: {"gap": 2}}
+    assert {r["repo"] for r in data["results"]} == {"alpha", "open"}
+    assert [r["repo"] for r in data["results"] if r["item"] == CLASSIFY] == ["open"]
+    # Two unclassified repositories; the release items of three can't be read
+    assert data["private_counts"][PRIVATE_REPOS] == {"gap": 2, "not-checked": 6}
+    assert set(data["private_counts"]) == {PRIVATE_REPOS, "alpha", "open"}
     assert data["expiring"] == []
     assert run.private_repos == {"beta", "internal-y", "secret-x"}
     assert "secret-x" not in json.dumps(data)

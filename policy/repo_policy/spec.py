@@ -29,6 +29,9 @@ BUILTIN_STATUSES = ("dormant", "archived")
 TIERS = ("files", "public", "admin")
 #: Longest term of an exception, in months.
 MAX_EXCEPTION_MONTHS = 6
+#: Built-in release items, in every run without being in the spec.
+READINESS = "release.readiness"
+DRY_RUN = "release.dry-run"
 #: Days before expiry from which an exception is listed as expiring.
 EXPIRING_DAYS = 30
 
@@ -38,6 +41,9 @@ _CREDENTIAL = re.compile(
     r"(gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|-----BEGIN [A-Z ]*PRIVATE KEY"
     r"|AKIA[0-9A-Z]{16}|xox[abprs]-[A-Za-z0-9-]{10,})"
 )
+# A decision ID (letters, then a number: D-1, d129) or a link; anything else
+# is free text and never identifies a decision
+_DECISION = re.compile(r"[A-Za-z]+-?[0-9]+|https://\S+", re.ASCII)
 _GH_SOURCE = re.compile(r"^gh:(?P<repo>[^/@]+/[^/@]+)/(?P<path>[^@]+)@(?P<ref>.+)$")
 
 
@@ -73,6 +79,33 @@ class PolicyException:
     reason: str
     decision: str | None
     expires: datetime.date
+
+    def unusable(self) -> str | None:
+        """Return why the exception can't refer to a decision.
+
+        Returns:
+            The reason, or ``None`` if it cites a decision ID or link.
+        """
+        if self.decision is None:
+            return "the exception cites no decision"
+        if not _DECISION.fullmatch(self.decision):
+            return f"`{self.decision}` isn't a decision ID or link"
+        return None
+
+
+@dataclass(frozen=True)
+class ReleaseProcess:
+    """How repositories release, for the built-in release items.
+
+    Attributes:
+        workflow: The path of the release workflow.
+        environment: The deployment environment that approves a release.
+        tag_pattern: The ``fnmatch`` pattern of release and test tags.
+    """
+
+    workflow: str = ".github/workflows/release.yml"
+    environment: str = "release"
+    tag_pattern: str = "*v[0-9]*"
 
 
 @dataclass(frozen=True)
@@ -151,6 +184,55 @@ class Item:
     paths: tuple[str, ...]
 
 
+def _builtin_items(lowest: str) -> tuple[Item, ...]:
+    """Return the built-in release items.
+
+    Args:
+        lowest: The lowest lifecycle level; the items apply from it on.
+
+    Returns:
+        The items: release readiness and the first release's dry run.
+    """
+    return (
+        Item(
+            id=READINESS,
+            title="Immutable releases need the release workflow and environment",
+            why="A published release can't be fixed afterwards",
+            status=lowest,
+            kinds=(),
+            dormant=False,
+            tier="public",
+            check={"type": "release_readiness"},
+            fix={
+                "class": "maintainer",
+                "note": "add the release workflow and its environment before the next tag; never "
+                "publish a release by hand",
+            },
+            release_blocking=True,
+            visibility="private",
+            paths=(),
+        ),
+        Item(
+            id=DRY_RUN,
+            title="First-release dry run",
+            why="docs/releases.md of the kit",
+            status=lowest,
+            kinds=(),
+            dormant=False,
+            tier="public",
+            check={"type": "first_release"},
+            fix={
+                "class": "maintainer",
+                "note": "run the release workflow in a fork on a test tag (docs/releases.md of "
+                f"the kit) and record the run's link as a confirmation of `{DRY_RUN}`",
+            },
+            release_blocking=True,
+            visibility="public",
+            paths=(),
+        ),
+    )
+
+
 class SpecSource:
     """Where a spec was read from; resolves files next to it.
 
@@ -222,8 +304,10 @@ class Spec:
         repos: The repositories, by lower-case name.
         items: The items, in spec order.
         source: Where the spec was read from.
-        warnings: Non-fatal findings of the validation (expired and expiring
-            exceptions and confirmations).
+        warnings: Non-fatal findings of the validation (exceptions without a
+            usable decision; expired and expiring exceptions and
+            confirmations).
+        release: How repositories release.
     """
 
     org: str
@@ -233,9 +317,15 @@ class Spec:
     items: tuple[Item, ...]
     source: SpecSource
     warnings: tuple[str, ...] = ()
+    release: ReleaseProcess = field(default_factory=ReleaseProcess)
+
+    @property
+    def checked_items(self) -> tuple[Item, ...]:
+        """The spec's items, then the built-in release items."""
+        return (*self.items, *_builtin_items(self.lifecycle[0]))
 
     def item(self, item_id: str) -> Item:
-        """Return an item by ID.
+        """Return an item by ID, built-in release items included.
 
         Args:
             item_id: The item ID.
@@ -246,7 +336,7 @@ class Spec:
         Raises:
             KeyError: If there is no such item.
         """
-        for item in self.items:
+        for item in self.checked_items:
             if item.id == item_id:
                 return item
         raise KeyError(item_id)
@@ -300,17 +390,47 @@ def add_months(day: datetime.date, months: int) -> datetime.date:
     )
 
 
-def schema() -> dict[str, Any]:
-    """Return the JSON Schema of the spec.
+def schema_problems(data: Any, name: str) -> list[str]:  # noqa: ANN401 (parsed YAML)
+    """Validate data against a JSON Schema of this package.
+
+    Args:
+        data: The data, with dates as ISO strings.
+        name: The schema's name, e.g. ``repo-policy``.
 
     Returns:
-        The parsed schema.
+        One line per violation, with its location.
     """
-    text = (resources.files("repo_policy") / "schema" / "repo-policy.schema.json").read_text(
+    text = (resources.files("repo_policy") / "schema" / f"{name}.schema.json").read_text(
         encoding="utf-8"
     )
-    data: dict[str, Any] = json.loads(text)
-    return data
+    validator = jsonschema.Draft202012Validator(
+        json.loads(text), format_checker=jsonschema.Draft202012Validator.FORMAT_CHECKER
+    )
+    return [
+        f"{'.'.join(str(part) for part in error.absolute_path) or 'top level'}: {error.message}"
+        for error in sorted(validator.iter_errors(data), key=lambda e: list(e.absolute_path))
+    ]
+
+
+def read_yaml(text: str, label: str) -> Any:  # noqa: ANN401 (parsed YAML)
+    """Parse YAML text.
+
+    Args:
+        text: The text.
+        label: Where it was read from, for messages.
+
+    Returns:
+        The parsed value.
+
+    Raises:
+        SpecError: If the text isn't valid YAML.
+    """
+    try:
+        return yaml.safe_load(text)
+    except yaml.YAMLError as error:
+        raise SpecError([f"{label}: invalid YAML: {error}"]) from error
+    except ValueError as error:  # e.g. an impossible unquoted date (2026-02-30)
+        raise SpecError([f"{label}: invalid value: {error}"]) from error
 
 
 def _strings_in(value: Any) -> list[str]:  # noqa: ANN401 (parsed YAML)
@@ -343,7 +463,7 @@ def _date(value: str) -> datetime.date:
     return datetime.date.fromisoformat(value)
 
 
-def _normalize_dates(value: Any) -> Any:  # noqa: ANN401 (parsed YAML)
+def normalize_dates(value: Any) -> Any:  # noqa: ANN401 (parsed YAML)
     """Turn YAML dates into ISO strings so that the JSON Schema sees strings.
 
     Args:
@@ -355,9 +475,9 @@ def _normalize_dates(value: Any) -> Any:  # noqa: ANN401 (parsed YAML)
     if isinstance(value, datetime.date):
         return value.isoformat()
     if isinstance(value, dict):
-        return {key: _normalize_dates(inner) for key, inner in value.items()}
+        return {key: normalize_dates(inner) for key, inner in value.items()}
     if isinstance(value, list):
-        return [_normalize_dates(inner) for inner in value]
+        return [normalize_dates(inner) for inner in value]
     return value
 
 
@@ -381,6 +501,23 @@ def _regexes(item: dict[str, Any]) -> list[tuple[str, str]]:
     return found
 
 
+def _exception(entry: dict[str, Any]) -> PolicyException:
+    """Build an exception from its schema-valid entry.
+
+    Args:
+        entry: The raw entry.
+
+    Returns:
+        The exception.
+    """
+    return PolicyException(
+        item=entry["item"],
+        reason=entry["reason"],
+        decision=entry.get("decision"),
+        expires=_date(entry["expires"]),
+    )
+
+
 def _semantic(data: dict[str, Any], today: datetime.date) -> tuple[list[str], list[str]]:
     """Check what the schema can't: references, terms, regexes, credentials.
 
@@ -396,13 +533,17 @@ def _semantic(data: dict[str, Any], today: datetime.date) -> tuple[list[str], li
     lifecycle = data["lifecycle"]
     statuses = [*lifecycle, *BUILTIN_STATUSES]
     kinds = set(data["kinds"])
-    items = {item["id"]: item for item in data["items"]}
+    # Whether each item is release-blocking
+    items = {item["id"]: item["release_blocking"] for item in data["items"]}
+    builtin = {item.id: item.release_blocking for item in _builtin_items(lifecycle[0])}
     seen: set[str] = set()
     for item in data["items"]:
         where = f"items.{item['id']}"
         if item["id"] in seen:
             errors.append(f"{where}: duplicate ID")
         seen.add(item["id"])
+        if item["id"] in builtin:
+            errors.append(f"{where}: reserved for a built-in item")
         if item["applies"]["status"] not in lifecycle:
             errors.append(f"{where}.applies.status: not a lifecycle level of {lifecycle}")
         unknown = sorted(set(item["applies"].get("kinds") or []) - kinds)
@@ -415,6 +556,7 @@ def _semantic(data: dict[str, Any], today: datetime.date) -> tuple[list[str], li
                 re.compile(pattern)
             except re.error as error:
                 errors.append(f"{where}.check.{key}: invalid regex: {error}")
+    items |= builtin
     names: set[str] = set()
     limit = add_months(today, MAX_EXCEPTION_MONTHS)
     for name, repo in data["repos"].items():
@@ -446,8 +588,11 @@ def _semantic(data: dict[str, Any], today: datetime.date) -> tuple[list[str], li
                             f"{here}: expires {expires} is more than {MAX_EXCEPTION_MONTHS} "
                             f"months ahead (latest {limit})"
                         )
-                    if items[entry["item"]]["release_blocking"] and not entry.get("decision"):
+                    unusable = _exception(entry).unusable()
+                    if items[entry["item"]] and not entry.get("decision"):
                         errors.append(f"{here}: a release-blocking item needs a decision ID")
+                    elif unusable:
+                        warnings.append(f"{here}: undecided, doesn't count: {unusable}")
                 if expires < today:
                     warnings.append(f"{here}: expired on {expires}")
                 elif (expires - today).days <= EXPIRING_DAYS:
@@ -473,14 +618,8 @@ def parse(raw: Any, source: SpecSource, today: datetime.date) -> Spec:  # noqa: 
     Raises:
         SpecError: If the spec is invalid.
     """
-    data = _normalize_dates(raw)
-    validator = jsonschema.Draft202012Validator(
-        schema(), format_checker=jsonschema.Draft202012Validator.FORMAT_CHECKER
-    )
-    problems = [
-        f"{'.'.join(str(part) for part in error.absolute_path) or 'top level'}: {error.message}"
-        for error in sorted(validator.iter_errors(data), key=lambda e: list(e.absolute_path))
-    ]
+    data = normalize_dates(raw)
+    problems = schema_problems(data, "repo-policy")
     if problems:
         raise SpecError(problems)
     errors, warnings = _semantic(data, today)
@@ -492,15 +631,7 @@ def parse(raw: Any, source: SpecSource, today: datetime.date) -> Spec:  # noqa: 
             status=repo["status"],
             kinds=tuple(repo.get("kinds") or ()),
             vars=dict(repo.get("vars") or {}),
-            exceptions={
-                entry["item"]: PolicyException(
-                    item=entry["item"],
-                    reason=entry["reason"],
-                    decision=entry.get("decision"),
-                    expires=_date(entry["expires"]),
-                )
-                for entry in repo.get("exceptions") or []
-            },
+            exceptions={entry["item"]: _exception(entry) for entry in repo.get("exceptions") or []},
             confirmations={
                 entry["item"]: Confirmation(
                     item=entry["item"],
@@ -540,6 +671,7 @@ def parse(raw: Any, source: SpecSource, today: datetime.date) -> Spec:  # noqa: 
         items=items,
         source=source,
         warnings=tuple(warnings),
+        release=ReleaseProcess(**data.get("release", {})),
     )
 
 
@@ -557,13 +689,7 @@ def parse_text(text: str, source: SpecSource, today: datetime.date) -> Spec:
     Raises:
         SpecError: If the text isn't YAML or the spec is invalid.
     """
-    try:
-        raw = yaml.safe_load(text)
-    except yaml.YAMLError as error:
-        raise SpecError([f"{source.label}: invalid YAML: {error}"]) from error
-    except ValueError as error:  # e.g. an impossible unquoted date (2026-02-30)
-        raise SpecError([f"{source.label}: invalid value: {error}"]) from error
-    return parse(raw, source, today)
+    return parse(read_yaml(text, source.label), source, today)
 
 
 def load(location: str, gh: Gh, today: datetime.date) -> Spec:

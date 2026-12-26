@@ -1,0 +1,294 @@
+"""Tests of exceptions: they count only with the owner's recorded decision."""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+import pytest
+import yaml
+from conftest import (
+    DECISIONS,
+    ORG,
+    TODAY,
+    FakeRunner,
+    decision_data,
+    item_data,
+    make_spec,
+    serve_decisions,
+    spec_data,
+)
+
+from repo_policy.cli import main
+from repo_policy.decisions import load_decisions, names
+from repo_policy.engine import Engine, Result, Run
+from repo_policy.gh import Gh
+from repo_policy.plan import render_plan
+from repo_policy.report import render_markdown
+from repo_policy.spec import Spec, SpecError
+
+ITEM = "release.workflow"
+
+
+def _spec(expires: str = "2027-01-15", blocking: bool = True, **exception: Any) -> Spec:  # noqa: ANN401
+    """Return a spec whose ``alpha`` misses ``release.workflow``, with an exception.
+
+    Args:
+        expires: The exception's expiry.
+        blocking: Whether the item is release-blocking.
+        exception: Further fields of the exception (e.g. ``decision``).
+
+    Returns:
+        The spec.
+    """
+    items = [
+        item_data(
+            id=ITEM,
+            title="Release workflow",
+            check={"type": "file", "path": "release.yml"},
+            release_blocking=blocking,
+        )
+    ]
+    entry = {"item": ITEM, "reason": "no releases yet", "expires": expires, **exception}
+    return make_spec(
+        spec_data(items=items, repos={"alpha": {"status": "testbed", "exceptions": [entry]}})
+    )
+
+
+def _run(gh: Gh, runner: FakeRunner, spec: Spec, records: dict[str, Any] | None) -> Run:
+    """Check ``release.workflow`` of ``alpha``, which lacks the file.
+
+    Args:
+        gh: The client.
+        runner: The fake runner.
+        spec: The spec.
+        records: The decision records, or ``None`` for a run without them.
+
+    Returns:
+        The run.
+    """
+    runner.json(f"repos/{ORG}/alpha", {"private": False, "default_branch": "main"})
+    decisions = None
+    if records is not None:
+        serve_decisions(runner, records)
+        decisions = load_decisions(DECISIONS, gh)
+    return Engine(spec, gh, TODAY, decisions=decisions).run(["alpha"], items={ITEM})
+
+
+def _result(
+    gh: Gh, runner: FakeRunner, spec: Spec, records: dict[str, Any] | None = None
+) -> Result:
+    """Return the only result of :func:`_run`.
+
+    Args:
+        gh: The client.
+        runner: The fake runner.
+        spec: The spec.
+        records: The decision records, if any.
+
+    Returns:
+        The result.
+    """
+    [result] = _run(gh, runner, spec, records).results
+    return result
+
+
+def _assert_undecided(result: Result, why: str) -> None:
+    """Assert that a result is an undecided gap.
+
+    Args:
+        result: The result.
+        why: Text of the last detail.
+    """
+    assert result.status == "gap"
+    assert result.details[0] == "`release.yml` missing"
+    assert result.details[-1].startswith("undecided: ")
+    assert why in result.details[-1]
+    assert result.fix["class"] == "exception"
+    assert "`alpha`" in result.fix["question"]
+    assert f"`{ITEM}`" in result.fix["question"]
+    assert result.fix["options"][0] == "meet the item: agent PR (light lane)"
+    assert "owner" in result.fix["options"][1]
+    assert result.fix["recommendation"].startswith("(a)")
+
+
+def test_recorded_decision_excepts(gh: Gh, runner: FakeRunner) -> None:
+    """A decision whose question names repository and item excepts, and is quoted."""
+    question = f"Is `{ORG}/alpha` excepted from `{ITEM}`?"
+    result = _result(gh, runner, _spec(decision="D-7"), {"D-7": decision_data(question=question)})
+    assert result.status == "excepted"
+    assert result.exception is not None
+    assert result.exception["record"] == {
+        "question": question,
+        "by": "alice",
+        "date": "2026-11-20",
+        "source": DECISIONS,
+    }
+    assert result.fix["class"] == "agent-pr"
+
+
+def test_expired_with_decision(gh: Gh, runner: FakeRunner) -> None:
+    """After its last day, a decided exception is expired."""
+    spec = _spec(decision="D-7", expires="2026-11-30")
+    result = _result(gh, runner, spec, {"D-7": decision_data()})
+    assert result.status == "exception-expired"
+
+
+@pytest.mark.parametrize(
+    "decision", ["the owner's decision", "D", "owner", 'README.md "No overrides"', "D-7 (approved)"]
+)
+def test_free_text_is_no_decision(gh: Gh, runner: FakeRunner, decision: str) -> None:
+    """Free text is never an ID, whatever the records hold; validation warns."""
+    spec = _spec(decision=decision)
+    _assert_undecided(
+        _result(gh, runner, spec, {"D-7": decision_data()}), "isn't a decision ID or link"
+    )
+    assert any("isn't a decision ID or link" in warning for warning in spec.warnings)
+
+
+def test_no_decision(gh: Gh, runner: FakeRunner) -> None:
+    """An exception without a decision is undecided, release-blocking or not."""
+    spec = _spec(blocking=False)
+    _assert_undecided(
+        _result(gh, runner, spec, {"D-7": decision_data()}), "the exception cites no decision"
+    )
+    assert any("cites no decision" in warning for warning in spec.warnings)
+
+
+def test_unread_records(gh: Gh, runner: FakeRunner) -> None:
+    """Without the decision records, no exception counts."""
+    _assert_undecided(_result(gh, runner, _spec(decision="D-7")), "--decisions")
+
+
+def test_unknown_decision(gh: Gh, runner: FakeRunner) -> None:
+    """A made-up ID isn't in the records."""
+    _assert_undecided(
+        _result(gh, runner, _spec(decision="D-8"), {"D-7": decision_data()}),
+        "D-8 isn't in the decision records",
+    )
+
+
+@pytest.mark.parametrize(
+    ("question", "missing"),
+    [
+        ("How does alpha build its release assets?", f"`{ITEM}`"),
+        (f"Is alpha excepted from {ITEM}-assets?", f"`{ITEM}`"),
+        (f"Is alpha excepted from pre-{ITEM}?", f"`{ITEM}`"),
+        (f"Is alpha excepted from {ITEM}.name?", f"`{ITEM}`"),
+        (f"Is beta excepted from {ITEM}?", "`alpha`"),
+    ],
+)
+def test_neighbouring_decision(gh: Gh, runner: FakeRunner, question: str, missing: str) -> None:
+    """A decision on another topic or repository is a mismatch."""
+    _assert_undecided(
+        _result(gh, runner, _spec(decision="D-7"), {"D-7": decision_data(question=question)}),
+        f"question of decision D-7 doesn't name {missing}",
+    )
+
+
+def test_declined(gh: Gh, runner: FakeRunner) -> None:
+    """A decision against the exception leaves an ordinary gap."""
+    result = _result(gh, runner, _spec(decision="D-7"), {"D-7": decision_data(approved=False)})
+    assert (result.status, result.fix["class"]) == ("gap", "agent-pr")
+    assert result.details[-1] == "decision D-7 declines the exception"
+
+
+def test_link_as_decision(gh: Gh, runner: FakeRunner) -> None:
+    """A link is looked up in the records like an ID."""
+    link = "https://github.com/example-org/app/issues/3#issuecomment-1"
+    assert _result(gh, runner, _spec(decision=link), {link: decision_data()}).status == "excepted"
+    _assert_undecided(_result(gh, runner, _spec(decision=link), {}), "isn't in the decision")
+
+
+def test_names() -> None:
+    """Names match as whole tokens, in any case, also at the end of a sentence."""
+    assert names(f"Drop {ITEM}.", ITEM)
+    assert names(f"({ITEM.upper()})", ITEM)
+    assert names("In example-org/.github?", ".github")
+    assert not names("In .github/workflows?", ".github")
+
+
+def test_public_only_hides_the_record(gh: Gh, runner: FakeRunner) -> None:
+    """Public output has no question, person or place of a possibly private record."""
+    records = {"D-7": decision_data()}
+    run = _run(gh, runner, _spec(decision="D-7"), records)
+    [public] = run.to_json(public_only=True)["results"]
+    assert public["exception"]["record"] is None
+    assert public["exception"]["decision"] == "D-7"
+    assert "records/decisions" not in json.dumps(run.to_json(public_only=True))
+    text = render_markdown(run.to_json(public_only=True))
+    assert "exception until 2027-01-15, D-7: no releases yet" in text
+    assert run.to_json()["results"][0]["exception"]["record"]["by"] == "alice"
+
+
+def test_reports(gh: Gh, runner: FakeRunner) -> None:
+    """Reports quote the decision; plans ask the undecided question."""
+    data = _run(gh, runner, _spec(decision="D-7"), {"D-7": decision_data()}).to_json()
+    quoted = f'D-7 (alice, 2026-11-20, "Is alpha excepted from {ITEM}?", {DECISIONS})'
+    assert quoted in render_markdown(data)
+    assert quoted in render_plan(data, "alpha")
+    data = _run(gh, runner, _spec(decision="D-7"), None).to_json()
+    plan = render_plan(data, "alpha")
+    assert "## Exceptions to decide" in plan
+    for text in (plan, render_markdown(data)):
+        assert "Options: (a) meet the item: agent PR (light lane); (b) except it" in text
+        assert "Recommended: (a), unless the owner confirms the reason given" in text
+
+
+@pytest.mark.parametrize(
+    ("location", "message"),
+    [
+        ("decisions.yaml", "must be gh:"),
+        (f"{DECISIONS}@my-branch", "must be gh:"),
+        (f"gh:{ORG}/records/none.yaml", "not found"),
+        (f"gh:{ORG}/secret/decisions.yaml", "HTTP 404"),
+    ],
+)
+def test_records_location(gh: Gh, runner: FakeRunner, location: str, message: str) -> None:
+    """Records come from a repository's default branch only."""
+    serve_decisions(runner, {})
+    with pytest.raises(SpecError, match=message):
+        load_decisions(location, gh)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "a: [",
+        "date: 2026-02-30",
+        "[]",
+        yaml.safe_dump({"version": 1, "decisions": {"D-7": {"question": "q"}}}),
+        yaml.safe_dump({"version": 1, "decisions": {"owner": decision_data()}}),
+        yaml.safe_dump({"version": 1, "decisions": {7: decision_data()}}),
+        yaml.safe_dump({"version": 1, "decisions": {"D-7": decision_data(approved="yes")}}),
+    ],
+)
+def test_invalid_records(gh: Gh, runner: FakeRunner, text: str) -> None:
+    """Records that can't be read as decisions are refused."""
+    serve_decisions(runner, {})
+    runner.raw(f"{ORG}/records", "decisions.yaml", "main", text)
+    with pytest.raises(SpecError):
+        load_decisions(DECISIONS, gh)
+
+
+def test_cli(gh: Gh, runner: FakeRunner, tmp_path: Any, capsys: Any) -> None:  # noqa: ANN401
+    """``check --decisions`` reads the records; without it the exception doesn't count."""
+    items = [item_data(id=ITEM, check={"type": "file", "path": "release.yml"})]
+    exception = {"item": ITEM, "reason": "r", "decision": "D-7", "expires": "2027-01-15"}
+    spec = tmp_path / "spec.yaml"
+    spec.write_text(
+        yaml.safe_dump(
+            spec_data(items=items, repos={"a": {"status": "testbed", "exceptions": [exception]}})
+        ),
+        encoding="utf-8",
+    )
+    runner.json(f"repos/{ORG}/a", {"private": False, "default_branch": "main"})
+    serve_decisions(
+        runner, {"D-7": decision_data(question=f"Is example-org/a excepted from {ITEM}?")}
+    )
+    args = ["--date", str(TODAY), "check", "--spec", str(spec), "--repo", "a", "--format", "json"]
+    main([*args, "--decisions", DECISIONS], gh=gh)
+    assert json.loads(capsys.readouterr().out)["results"][0]["status"] == "excepted"
+    main(args, gh=gh)
+    assert json.loads(capsys.readouterr().out)["results"][0]["status"] == "gap"
+    assert main([*args, "--decisions", "x.yaml"], gh=gh) == 2

@@ -206,5 +206,13 @@
   },
   "repos/example-org/ui/contents/.github/dependabot.yml?ref=dev": {
     "raw": "version: 2\nupdates:\n- package-ecosystem: github-actions\n  directory: /\n  schedule:\n    interval: weekly\n  labels:\n  - 'type: dependencies'\n- package-ecosystem: npm\n  directory: /\n  schedule:\n    interval: weekly\n  labels:\n  - 'type: dependencies'\n"
+  },
+  "repos/example-org/ui/releases?per_page=100": {
+    "json": [
+      {
+        "tag_name": "v2.1.0",
+        "draft": false
+      }
+    ]
   }
 }
