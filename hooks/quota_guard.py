@@ -15,6 +15,9 @@ cutoff for each limit instead of leaving it to a rule:
   it carries a reminder not to hand out new work.
 - ``PostToolUse`` (every tool) and ``UserPromptSubmit``: one line of context when the session,
   or one of its subagents, crosses a cutoff; again only after a new crossing of that limit.
+- ``SessionStart``: one line of context with the current weekly and 5-hour readings (used
+  percentage, reset time) and the command that shows them (``quota-limit show``), or that no
+  reading exists yet, or how old a stale one is. Any error gives no line.
 
 The percentages come from the status line (``bin/claude-statusline``), which writes each
 session's reading with a timestamp to ``quota-<profile>/<session id>.json`` (weekly) and
@@ -137,11 +140,14 @@ class Usage(NamedTuple):
         percent: The highest current percentage, or None if there is none.
         resets_at: When that reading's window resets (seconds since the epoch), or None.
         warning: A one-line reason why there is no current reading, or None if that is normal.
+        seen_at: The file time of the newest reading of the limit (current or not), or None if
+            there is none.
     """
 
     percent: float | None
     resets_at: float | None
     warning: str | None
+    seen_at: float | None = None
 
 
 class Limit(NamedTuple):
@@ -377,6 +383,20 @@ def _reading(path: Path, now: float, quota: Quota) -> Reading:
     return Reading(percent, reset_at)
 
 
+def no_reading(env: Mapping[str, str], quota: Quota) -> str:
+    """Say that a limit has no reading at all.
+
+    Args:
+        env: The environment.
+        quota: The limit.
+
+    Returns:
+        The warning, naming the folder of the limit's readings.
+    """
+    readings = status_dir(env) / f"{quota.folder}-{profile_name(env)}"
+    return f"no reading of the {quota.label} quota yet ({readings} has none)"
+
+
 def read_usage(env: Mapping[str, str], now: float, quota: Quota) -> Usage:
     """Read the profile's current percentage of one limit.
 
@@ -408,11 +428,14 @@ def read_usage(env: Mapping[str, str], now: float, quota: Quota) -> Usage:
         entries = []
     found: list[Reading] = []
     problems: list[Reading] = []
+    seen: float | None = None
     for entry in entries:
         if not entry.name.endswith(".json"):
             continue
         try:
-            if now - entry.stat(follow_symlinks=False).st_mtime > STALE_AFTER:
+            mtime = entry.stat(follow_symlinks=False).st_mtime
+            seen = mtime if seen is None else max(seen, mtime)
+            if now - mtime > STALE_AFTER:
                 # Cheap skip of old sessions' files, before they are opened
                 problems.append(Reading(None, problem=NOT_CURRENT.format(label=quota.label)))
                 continue
@@ -422,17 +445,17 @@ def read_usage(env: Mapping[str, str], now: float, quota: Quota) -> Usage:
         (problems if reading.percent is None else found).append(reading)
     if found:
         best = max(found, key=lambda reading: reading.percent or 0.0)
-        return Usage(best.percent, best.resets_at, None)
+        return Usage(best.percent, best.resets_at, None, seen)
     # Why there is no current reading: a broken reading outweighs out-of-date ones, which are
     # normal for an optional limit
     for reading in problems:
         if reading.broken:
-            return Usage(None, None, reading.problem)
+            return Usage(None, None, reading.problem, seen)
     if quota.optional:
-        return Usage(None, None, None)
+        return Usage(None, None, None, seen)
     if problems:
-        return Usage(None, None, problems[-1].problem)
-    return Usage(None, None, f"no reading of the {quota.label} quota yet ({readings} has none)")
+        return Usage(None, None, problems[-1].problem, seen)
+    return Usage(None, None, no_reading(env, quota), seen)
 
 
 def _limit_file(env: Mapping[str, str], session: object) -> dict[str, Any]:
@@ -516,6 +539,73 @@ def reset_text(resets_at: float | None, now: float) -> str:
     except (OverflowError, OSError, ValueError):  # beyond the platform's clock
         return f" ({until(resets_at, now)})"
     return f" at {clock} ({until(resets_at, now)})"
+
+
+def duration(seconds: float) -> str:
+    """Say how long a span is, rounded down to whole minutes, in at most two units.
+
+    Args:
+        seconds: The span.
+
+    Returns:
+        E.g. ``2 d 1 h``, ``3 h 5 min``, ``1 h`` or ``16 min``.
+    """
+    minutes = max(0, math.floor(seconds / 60))
+    days, rest = divmod(minutes, 1440)
+    hours, minutes = divmod(rest, 60)
+    if days:
+        return f"{days} d" + (f" {hours} h" if hours else "")
+    if hours:
+        return f"{hours} h" + (f" {minutes} min" if minutes else "")
+    return f"{minutes} min"
+
+
+def usage_text(usage: Usage, now: float) -> str:
+    """Describe one limit's reading, for ``quota-limit show`` and the session start line.
+
+    Args:
+        usage: The reading.
+        now: The current time.
+
+    Returns:
+        E.g. ``61 %, resets at 14:30 (in 1 h 5 min)``, ``stale (the last reading is 2 h old)``,
+        ``unknown (<why>)`` or ``no current reading (no such limit, or not read yet)``.
+    """
+    if usage.percent is not None:
+        reset = reset_text(usage.resets_at, now)
+        return f"{fmt(usage.percent)} %" + (f", resets{reset}" if reset else "")
+    if usage.seen_at is not None and now - usage.seen_at > STALE_AFTER:
+        return f"stale (the last reading is {duration(now - usage.seen_at)} old)"
+    if usage.warning is not None:
+        return f"unknown ({usage.warning})"
+    return "no current reading (no such limit, or not read yet)"
+
+
+def start_line(env: Mapping[str, str], now: float) -> str:
+    """Build the line of context at session start.
+
+    Args:
+        env: The environment.
+        now: The current time.
+
+    Returns:
+        The current readings of every limit and the command that shows them, or that there is no
+        reading yet.
+    """
+    usages = [(quota, read_usage(env, now, quota)) for quota in QUOTAS]
+    show = "`quota-limit show` prints the current readings and cutoffs (how much quota is left)"
+    if all(
+        usage.percent is None
+        and usage.seen_at is None
+        and usage.warning in (None, no_reading(env, quota))
+        for quota, usage in usages
+    ):
+        return (
+            f"{PREFIX}no quota reading yet: the status line (claude-statusline) saves one when it "
+            f"first refreshes; then {show}."
+        )
+    parts = "; ".join(f"{quota.label} {usage_text(usage, now)}" for quota, usage in usages)
+    return f"{PREFIX}quota at session start: {parts}. {show}."
 
 
 def crossings(
@@ -800,6 +890,8 @@ def evaluate(event: object, env: Mapping[str, str], now: float) -> dict[str, Any
         return _pre(event, env, now)
     if name in ("PostToolUse", "UserPromptSubmit"):
         return _notice(event, env, now)
+    if name == "SessionStart":
+        return _output("SessionStart", additionalContext=start_line(env, now))
     return None
 
 
@@ -820,7 +912,8 @@ def main(
         now: The current time (default: the clock).
 
     Returns:
-        Always 0: the hook decides through its output and fails open.
+        Always 0: the hook decides through its output and fails open; at session start an error
+        gives no output.
     """
     event: object = None
     try:
@@ -983,14 +1076,7 @@ def _show(env: Mapping[str, str], session: str, now: float, stdout: TextIO) -> N
         name = quota.label.capitalize()
         usage = read_usage(env, now, quota)
         print(f"{name} cutoff: {fmt(limit.cutoff)} % ({limit.mode}, {limit.source})", file=stdout)
-        if usage.percent is not None:
-            reset = reset_text(usage.resets_at, now)
-            when = f", resets{reset}" if reset else ""
-            print(f"{name} quota: {fmt(usage.percent)} %{when}", file=stdout)
-        elif usage.warning is None:
-            print(f"{name} quota: no current reading (no such limit, or not read yet)", file=stdout)
-        else:
-            print(f"{name} quota: unknown ({usage.warning})", file=stdout)
+        print(f"{name} quota: {usage_text(usage, now)}", file=stdout)
 
 
 def cli(

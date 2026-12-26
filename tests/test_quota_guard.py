@@ -836,8 +836,8 @@ def test_read_five_hour_reading(env: dict[str, str]) -> None:
     """The 5-hour reading has its own folder, with its percentage and reset time."""
     reading(env, 40)
     five_hour(env, 60.5)
-    assert guard.read_usage(env, NOW, guard.FIVE_HOUR) == (60.5, NOW + 3_900, None)
-    assert guard.read_usage(env, NOW, guard.WEEKLY) == (40.0, NOW + 86_400, None)
+    assert guard.read_usage(env, NOW, guard.FIVE_HOUR)[:3] == (60.5, NOW + 3_900, None)
+    assert guard.read_usage(env, NOW, guard.WEEKLY)[:3] == (40.0, NOW + 86_400, None)
     assert weekly(env, NOW) == (40.0, None)
 
 
@@ -863,7 +863,7 @@ def test_read_five_hour_absent_is_quiet(env: dict[str, str], setup: str) -> None
         five_hour(env, 99, age=-guard.CLOCK_SKEW - 1)
     else:
         status(env)
-    assert guard.read_usage(env, NOW, guard.FIVE_HOUR) == (None, None, None)
+    assert guard.read_usage(env, NOW, guard.FIVE_HOUR)[:3] == (None, None, None)
 
 
 @pytest.mark.parametrize("setup", ["not-json", "symlinked"])
@@ -1239,7 +1239,10 @@ def test_hooks_json_registration() -> None:
     assert len(post) == 1
     assert post[0][0] == "*"
     assert len(commands("UserPromptSubmit")) == 1
-    for name in ("PreToolUse", "PostToolUse", "UserPromptSubmit"):
+    start = commands("SessionStart")
+    assert len(start) == 1
+    assert start[0][0] is None
+    for name in ("PreToolUse", "PostToolUse", "UserPromptSubmit", "SessionStart"):
         for _, command in commands(name):
             assert command.endswith("|| true")
 
@@ -1288,3 +1291,141 @@ def test_statusline_writes_reading(tmp_path: Path, config: str | None) -> None:
     # The 5-hour reading goes to its own folder
     usage = guard.read_usage(env, time.time(), guard.FIVE_HOUR)
     assert (usage.percent, usage.resets_at, usage.warning) == (5.0, None, None)
+
+
+# The quota line at session start
+
+
+def start(env: dict[str, str], now: float = NOW) -> str | None:
+    """Run the hook on a SessionStart event.
+
+    Args:
+        env: The environment.
+        now: The clock.
+
+    Returns:
+        The line of context, or None without output.
+    """
+    code, out, _ = hook({"session_id": SESSION, "hook_event_name": "SessionStart"}, env, now)
+    assert code == 0
+    if out is not None:
+        assert out["hookSpecificOutput"]["hookEventName"] == "SessionStart"
+    return context(out)
+
+
+def test_start_readings_present(env: dict[str, str]) -> None:
+    """Both readings: one line with used percentages, reset times and the command."""
+    reading(env, 61.5, resets_in=7_200)
+    five_hour(env, 42)
+    line = start(env)
+    assert line is not None
+    assert "\n" not in line
+    assert f"weekly 61.5 %, resets at {clock(NOW + 7_200)} (in 2 h)" in line
+    assert f"5-hour 42 %, resets at {clock(NOW + 3_900)} (in 1 h 5 min)" in line
+    assert "`quota-limit show`" in line
+
+
+def test_start_weekly_only(env: dict[str, str]) -> None:
+    """Without a 5-hour reading the line says so and still shows the weekly one."""
+    reading(env, 10, resets_in=None)
+    line = start(env) or ""
+    assert "weekly 10 %;" in line
+    assert "5-hour no current reading" in line
+
+
+def test_start_no_reading_yet(env: dict[str, str]) -> None:
+    """Without any reading the line says that none exists yet and names the command."""
+    line = start(env) or ""
+    assert "no quota reading yet" in line
+    assert "`quota-limit show`" in line
+    status(env)
+    assert "no quota reading yet" in (start(env) or "")
+
+
+@pytest.mark.parametrize(
+    ("age", "text"),
+    [(16 * 60, "16 min"), (3 * 3_600 + 300, "3 h 5 min"), (2 * 86_400 + 3_600, "2 d 1 h")],
+)
+def test_start_stale_reading(env: dict[str, str], age: float, text: str) -> None:
+    """A reading the status line hasn't refreshed is called stale, with its age."""
+    reading(env, 50, age=age)
+    line = start(env) or ""
+    assert f"weekly stale (the last reading is {text} old)" in line
+    assert "50 %" not in line
+
+
+def test_start_newest_reading_sets_the_age(env: dict[str, str]) -> None:
+    """With several stale readings, the age is that of the newest one."""
+    reading(env, 50, age=7_200)
+    reading(env, 60, age=1_200, session=OTHER)
+    assert "the last reading is 20 min old" in (start(env) or "")
+
+
+@pytest.mark.parametrize("content", ["{", "[]", '{"used_percentage": "x", "updated_at": 1}'])
+def test_start_malformed_reading(env: dict[str, str], content: str) -> None:
+    """A malformed reading makes the limit unknown, without failing the hook."""
+    overwrite(reading(env, 50), content)
+    line = start(env) or ""
+    assert "weekly unknown (" in line
+    assert "unreadable" in line
+
+
+def test_start_unsafe_directory(env: dict[str, str], tmp_path: Path) -> None:
+    """A status directory that is a link makes both limits unknown."""
+    real = tmp_path / "real"
+    real.mkdir()
+    Path(env["CLAUDE_STATUS_DIR"]).symlink_to(real)
+    line = start(env) or ""
+    assert "weekly unknown (" in line
+    assert "unsafe" in line
+
+
+def test_start_error_gives_no_line(env: dict[str, str], monkeypatch: pytest.MonkeyPatch) -> None:
+    """Any error at session start gives no line and exit status 0."""
+
+    def boom(*_args: object) -> None:
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(guard, "read_usage", boom)
+    assert start(env) is None
+
+
+def test_start_guard_turned_off(env: dict[str, str]) -> None:
+    """With the guard off there is no line."""
+    reading(env, 50)
+    env["LLOPING_LLAMA_QUOTA_GUARD"] = "off"
+    assert start(env) is None
+
+
+def test_start_hook_script(env: dict[str, str]) -> None:
+    """The hook script prints the line at session start as a command."""
+    reading(env, 12, age=0, updated_at=time.time())
+    done = subprocess.run(
+        [sys.executable, str(SCRIPT)],
+        input=json.dumps({"session_id": SESSION, "hook_event_name": "SessionStart"}),
+        env={**os.environ, **env},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert done.returncode == 0
+    assert "weekly 12 %" in (context(json.loads(done.stdout)) or "")
+
+
+def test_cli_show_stale_reading(env: dict[str, str]) -> None:
+    """``show`` gives the age of a stale reading, next to both cutoffs."""
+    reading(env, 50, age=3_600)
+    code, out, _ = cli(["show", "--session", SESSION], env)
+    assert code == 0
+    assert "Weekly cutoff: 98 %" in out
+    assert "5-hour cutoff: 95 %" in out
+    assert "Weekly quota: stale (the last reading is 1 h old)" in out
+
+
+@pytest.mark.parametrize(
+    ("seconds", "text"),
+    [(0, "0 min"), (59, "0 min"), (60, "1 min"), (3_600, "1 h"), (86_400 + 60, "1 d")],
+)
+def test_duration(seconds: float, text: str) -> None:
+    """Ages are rounded down, in at most two units."""
+    assert guard.duration(seconds) == text
