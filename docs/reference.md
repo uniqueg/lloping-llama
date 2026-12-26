@@ -117,6 +117,14 @@ pr-reply            python3    pr-reply --repo <owner>/<repo> --pr <n> --list: o
                                secret-like paths) and sends it on stdin, so no gh call
                                uploads a file; permissions: see below the table; module in
                                lib/pr_reply.py
+pr-mergeable        python3    pr-mergeable <owner>/<repo> <n>: one line per merge requirement
+                    >= 3.10,   (state, draft, conflicts, unresolved review threads with their
+                    gh         authors, reviews, each required check of the base branch's
+                               rules and classic protection, signed commits, behind the base,
+                               GitHub's own verdict), each ok, BLOCKS or UNKNOWN with the
+                               reason, plus notes; exit 1 if anything blocks or is unknown, 3
+                               if gh fails; read-only gh api calls (GET and GraphQL queries);
+                               see below the table; module in lib/pr_mergeable.py
 quota-limit         python3    quota-limit set [<percent>] [--five-hour <percent>] [--soft] |
                     >= 3.10    clear | show [--session <id>]: the weekly and 5-hour quota
                                cutoffs of the current session ($CLAUDE_CODE_SESSION_ID) for
@@ -166,6 +174,40 @@ they do (any path except the ones below), so its own checks are what protects yo
 - It replies to any thread of your own PR, but resolves only bot threads. Replying to a person's
   thread posts in your name: the global rules allow agents that only where the repository's profile
   or you allow posting. The [profile gate](profile-gate.md) doesn't see `pr-reply`'s `gh` calls.
+
+`pr-mergeable` names every requirement that keeps a pull request from merging, because GitHub's
+refusal ("base branch policy prohibits the merge") never names the failing rule. Run it before
+every merge or hand-over of a merge, and again after every `gh pr update-branch`, which re-triggers
+automated reviews (they may post new threads). It reads the rules of the base branch
+(`rules/branches/<base>`) and the required checks of classic branch protection
+(`branches/<base>`); classic protection's other settings (required reviews, signed commits) need
+admin rights to read, so where only classic protection requires them, the `reviews` line shows
+GitHub's review decision and the `github` line (`mergeStateStatus`) catches the rest:
+`BLOCKED for a reason not checked above` means GitHub refuses for a reason the other lines don't
+cover (e.g. a rule only bypass actors pass, required deployments). `UNKNOWN` means GitHub hasn't
+computed mergeability yet: run it again a few seconds later. Open review threads always block,
+because the coding workflow merges only without open threads; the line says whether the rules
+require resolved threads too.
+
+```text
+$ pr-mergeable uniqueg/lloping-llama 174
+ok      state      open
+ok      draft      not a draft
+ok      conflicts  no merge conflicts
+ok      threads    no unresolved review threads (required by the rules)
+ok      reviews    no review required
+ok      checks     CI passed: success (required)
+ok      signatures 1 commit, all verified (not required)
+BLOCKS  behind     2 commits behind the base (up to date required); gh pr update-branch, then
+                   run again (it re-triggers automated reviews)
+BLOCKS  github     BEHIND
+uniqueg/lloping-llama#174: 2 blocking (behind, github)
+```
+
+(The `behind` line is wrapped here; the command prints one line per requirement.) `pr-mergeable`
+only reads, so you can allow it without a prompt (`"Bash(pr-mergeable *)"` in
+`permissions.allow`). It runs `gh` with `gh`'s login: if your Bash tool runs in a sandbox that
+hides `gh`'s config folder, list `pr-mergeable *` in `sandbox.excludedCommands`, as for `pr-reply`.
 
 ## Output styles
 

@@ -61,8 +61,9 @@ hooks/            slack_send_guard.py (blocks Slack sends the people file doesn'
 workflows/        Workflow tool scripts: pre-release-review
 output-styles/    Terse: short replies, context only for decisions, minimal to-dos
 bin/              claude-statusline, agent-sweep, agent-ledger, claude-notify, pinned-docs, pr-reply,
-                  quota-limit (on the Bash tool's PATH while the plugin is enabled)
-lib/              pinned_docs.py, pr_reply.py: the modules behind bin/pinned-docs and bin/pr-reply
+                  pr-mergeable, quota-limit (on the Bash tool's PATH while the plugin is enabled)
+lib/              pinned_docs.py, pr_reply.py, pr_mergeable.py: the modules behind bin/pinned-docs,
+                  bin/pr-reply and bin/pr-mergeable
 sweeper/          Python package of agent-sweep and agent-ledger, with its tests
 policy/           repo-policy: checks repositories against an org's repository policy (read-only)
 rules/            global.md: generic global rules to import
