@@ -63,8 +63,10 @@ them. Each line says what goes wrong and what works. Copy the ones that apply in
   Editing a PR body reruns CI (`edited`), and `gh pr ready` starts a new run that cancels the old
   one: watch the new run.
 - **Commits through the contents API** (`gh api -X PUT …/contents/…`) are unsigned and fail a
-  required-signatures rule: commit from a clone. A PR that is "BLOCKED" with green checks: check
-  commit verification and `gh api repos/<owner>/<repo>/rules/branches/<branch>`.
+  required-signatures rule: commit from a clone. A PR that is "BLOCKED" with green checks, or a
+  merge refused with "base branch policy prohibits the merge": run
+  `pr-mergeable <owner>/<repo> <n>` (see [Reference](reference.md#bin)), which names the failing
+  requirement (threads, signatures, required checks, behind the base, merge method).
 - **Unsigned commits of contributors** block a squash merge under required signatures:
   cherry-pick or `git merge --squash` onto your own signed branch with `--author` kept, and close
   theirs with thanks.

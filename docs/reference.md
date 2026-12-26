@@ -51,9 +51,11 @@ wind-down          /lloping-llama:wind-down [reason]             the project's s
 the same for a GitHub issue, end to end, following the coding workflow of the
 [rules](rules.md), and merges or reports as the repository's profile allows. Its
 `scripts/codeowners.py <base>` prints the CODEOWNERS entries that cover the files changed since
-`<base>` (GitHub's matching rules, read from the base's CODEOWNERS file). `code-reviewer` reviews
-someone else's PR or branch read-only and reports to you; for your own branch before a push, use
-the [reviewer agents](reviewers.md).
+`<base>` (GitHub's matching rules, read from the base's CODEOWNERS file). Before every merge or
+hand-over of a merge, and after every `gh pr update-branch`, it runs `pr-mergeable` (see
+[bin](#bin)) and merges only the head commit that passed. `code-reviewer` reviews someone else's
+PR or branch read-only and reports to you, with a "Can it merge?" section from `pr-mergeable`; for
+your own branch before a push, use the [reviewer agents](reviewers.md).
 
 `message-drafts` turns messages into unsent Slack drafts; see [Messages](messages.md).
 
@@ -117,14 +119,17 @@ pr-reply            python3    pr-reply --repo <owner>/<repo> --pr <n> --list: o
                                secret-like paths) and sends it on stdin, so no gh call
                                uploads a file; permissions: see below the table; module in
                                lib/pr_reply.py
-pr-mergeable        python3    pr-mergeable <owner>/<repo> <n>: one line per merge requirement
-                    >= 3.10,   (state, draft, conflicts, unresolved review threads with their
-                    gh         authors, reviews, each required check of the base branch's
-                               rules and classic protection, signed commits, behind the base,
-                               GitHub's own verdict), each ok, BLOCKS or UNKNOWN with the
-                               reason, plus notes; exit 1 if anything blocks or is unknown, 3
-                               if gh fails; read-only gh api calls (GET and GraphQL queries);
-                               see below the table; module in lib/pr_mergeable.py
+pr-mergeable        python3    pr-mergeable <owner>/<repo> <n> [--method squash|merge|rebase]:
+                    >= 3.10,   one line per merge requirement (state, draft, conflicts,
+                    gh         unresolved review threads with their authors, reviews, each
+                               required check of the base branch's rules and classic
+                               protection, other checks that fail or run, signed commits,
+                               behind the base, the merge method, GitHub's own verdict), each
+                               ok, BLOCKS or UNKNOWN with the reason, plus notes, and a summary
+                               naming the head commit checked; exit 1 if anything blocks or is
+                               unknown, 2 on a usage error, 3 if gh fails; read-only gh api
+                               calls (GET and GraphQL queries); see below the table; module in
+                               lib/pr_mergeable.py
 quota-limit         python3    quota-limit set [<percent>] [--five-hour <percent>] [--soft] |
                     >= 3.10    clear | show [--session <id>]: the weekly and 5-hour quota
                                cutoffs of the current session ($CLAUDE_CODE_SESSION_ID) for
@@ -185,9 +190,15 @@ admin rights to read, so where only classic protection requires them, the `revie
 GitHub's review decision and the `github` line (`mergeStateStatus`) catches the rest:
 `BLOCKED for a reason not checked above` means GitHub refuses for a reason the other lines don't
 cover (e.g. a rule only bypass actors pass, required deployments). `UNKNOWN` means GitHub hasn't
-computed mergeability yet: run it again a few seconds later. Open review threads always block,
-because the coding workflow merges only without open threads; the line says whether the rules
-require resolved threads too.
+computed mergeability yet: run it again a few seconds later. Open review threads and checks that
+fail or still run always block, required or not, because the coding workflow merges only without
+open threads and on green CI; the lines say whether the rules require them. A required check
+pinned to an app counts only as a check run of that app. The `methods` line checks the merge
+method (`--method`, default `squash`) against the rules (allowed merge methods, linear history)
+and the repository's settings. Past 250 commits, which the REST API doesn't list, a required
+`signatures` line is `UNKNOWN`. The summary names the head commit it checked: merge only that
+commit (`gh pr merge <n> --squash --match-head-commit <sha>`), so nothing pushed after the check
+gets merged unchecked.
 
 ```text
 $ pr-mergeable uniqueg/lloping-llama 174
@@ -200,11 +211,13 @@ ok      checks     CI passed: success (required)
 ok      signatures 1 commit, all verified (not required)
 BLOCKS  behind     2 commits behind the base (up to date required); gh pr update-branch, then
                    run again (it re-triggers automated reviews)
+ok      methods    squash allowed: merge, squash, rebase (rules allow merge, squash, rebase)
 BLOCKS  github     BEHIND
-uniqueg/lloping-llama#174: 2 blocking (behind, github)
+uniqueg/lloping-llama#174 at 86833a3e413ffb2200126c86aad52ac15c777000: 2 blocking (behind,
+github)
 ```
 
-(The `behind` line is wrapped here; the command prints one line per requirement.) `pr-mergeable`
+(The long lines are wrapped here; the command prints one line per requirement.) `pr-mergeable`
 only reads, so you can allow it without a prompt (`"Bash(pr-mergeable *)"` in
 `permissions.allow`). It runs `gh` with `gh`'s login: if your Bash tool runs in a sandbox that
 hides `gh`'s config folder, list `pr-mergeable *` in `sandbox.excludedCommands`, as for `pr-reply`.
