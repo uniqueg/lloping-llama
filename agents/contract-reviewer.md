@@ -74,7 +74,7 @@ listed.
   that could not have produced the stated result, results reported for a
   commit other than the branch head without saying what changed since,
   and declined findings of an earlier review whose reasons contradict
-  the diff.
+  the diff or that are missing although the body says that review ran.
 
 ## Verify before reporting
 

@@ -49,8 +49,7 @@ wind-down          /lloping-llama:wind-down [reason]             the project's s
 `software-engineer` implements a change test first and ends in a draft PR; `implement-issue` does
 the same for a GitHub issue, end to end, following the coding workflow of the
 [rules](rules.md), and merges or reports as the repository's profile allows; as a subagent, it
-hands back after the last push, and the session that started it watches CI and marks the PR
-ready. Its `scripts/codeowners.py <base>` prints the CODEOWNERS entries that cover the files changed since
+hands back after the last push, and the main session watches CI and marks the PR ready. Its `scripts/codeowners.py <base>` prints the CODEOWNERS entries that cover the files changed since
 `<base>` (GitHub's matching rules, read from the base's CODEOWNERS file). Before every merge or
 hand-over of a merge, and after every `gh pr update-branch`, it runs `pr-mergeable` (see
 [bin](#bin)) and merges only the head commit that passed. `code-reviewer` reviews someone else's
