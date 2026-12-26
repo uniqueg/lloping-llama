@@ -79,11 +79,20 @@ case $? in
   0) echo '{"dependabot_alerts": true}' >"$OUT/dependabot-alerts.json"; echo "ok     dependabot-alerts.json" ;;
   1) echo '{"dependabot_alerts": false}' >"$OUT/dependabot-alerts.json"; echo "ok     dependabot-alerts.json" ;;
 esac
-# 404 = immutable releases off
+# 404 = immutable releases off for an admin, but maybe only hidden from others
 probe "repos/$R/immutable-releases" "$OUT/immutable-releases.json"
 case $? in
   0) echo "ok     immutable-releases.json" ;;
-  1) echo '{"enabled": false}' >"$OUT/immutable-releases.json"; echo "ok     immutable-releases.json" ;;
+  1)
+    if [[ $(gh api "repos/$R" --jq .permissions.admin 2>/dev/null) == true ]]; then
+      echo '{"enabled": false}' >"$OUT/immutable-releases.json"
+      echo "ok     immutable-releases.json"
+    else
+      rm -f "${OUT:?}/immutable-releases.json"
+      echo "error  immutable-releases.json: HTTP 404 without admin access may mean hidden"
+      ERRORS=$((ERRORS + 1))
+    fi
+    ;;
   *) rm -f "${OUT:?}/immutable-releases.json" ;;
 esac
 get actions-permissions.json "repos/$R/actions/permissions"

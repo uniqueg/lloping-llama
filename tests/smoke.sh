@@ -60,6 +60,7 @@ cat >"$work/bin/gh" <<'EOF'
 case "$*" in
   *rulesets*|*environments*) echo "gh: Forbidden (HTTP 403)" >&2; exit 1 ;;
   *vulnerability-alerts*) echo "gh: Server Error (HTTP 500)" >&2; exit 1 ;;
+  *permissions.admin*) echo "${STUB_ADMIN:-true}" ;;
   *immutable-releases*) echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;;
   *branches/main/protection*) echo "gh: Branch not protected (HTTP 404)" >&2; exit 1 ;;
   *branches/dev/protection*) echo "gh: Upgrade to GitHub Pro or make this repository public (HTTP 403)" >&2; exit 1 ;;
@@ -81,6 +82,11 @@ check "export-settings treats 404 and plan 403 as no classic rule" \
   fails ls "$work/export"/classic-protection-*
 check "export-settings exports immutable releases as off on a 404" \
   test "$(jq -c . "$work/export/immutable-releases.json")" = '{"enabled":false}'
+out=$(STUB_ADMIN=false PATH="$work/bin:$PATH" bash "$scripts/export-settings.sh" \
+  example-org/example-repo "$work/export2" 2>&1) || true
+check "export-settings doesn't call immutable releases off without admin access" \
+  test ! -e "$work/export2/immutable-releases.json"
+check "export-settings reports the hidden setting" grep -q '(4 errors)' <<<"$out"
 check "export-settings lists all names" test "$(jq -c . "$work/export/actions-secrets.json")" = '["A","B"]'
 check "export-settings lists empty names as []" test "$(jq -c . "$work/export/actions-variables.json")" = '[]'
 check "export-settings writes general.json" test -s "$work/export/general.json"

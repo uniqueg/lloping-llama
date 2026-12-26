@@ -16,7 +16,8 @@ Entry format:
     the gap as undecided)
 -->
 
-Decision records: <!-- where align-repo reads your decisions, e.g. a decisions.md or a board -->
+Decision records: <!-- where align-repo reads your decisions, e.g. a decisions.md or a board; the
+repo-policy engine reads only a YAML file of its own format, see docs/policy.md, "Exceptions" -->
 
 Reference repositories: <!-- e.g. example-org/example-service for Python services -->
 
