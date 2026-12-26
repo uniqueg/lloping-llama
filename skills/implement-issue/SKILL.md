@@ -26,7 +26,7 @@ repository's profile add to them.
    repository's integration branch (e.g. `origin/dev`) where PRs target it.
 4. **Implement** following the `software-engineer` skill: test first, the smallest change, the
    docs the change affects, and the project's **existing** tests, linters, type checks and build
-   green.
+   green. A tool that deletes data needs a design review first ("Tools that delete data" below).
 5. **Commit** in small logical steps, with Conventional Commit subjects of at most 50 characters
    (convention `K-COMMIT`; `conventions-for <repo> --artefact commit` lists it and your org's
    and the repository's own); reference the issue (`Refs #<n>`) in the body.
@@ -131,3 +131,19 @@ too) get task-unique names, e.g. `<repo>-<issue>-<purpose>.md`. GraphQL queries 
 - CI: `glab ci status` for the branch's pipeline, `glab ci view` for its jobs and logs.
 - Name the project with its host: `--repo https://<host>/<group>/<project>` (e.g. a profiles entry
   `gitlab.example.org/group/project`), or `GITLAB_HOST` set for the command.
+
+## Tools that delete data
+
+For a tool or script that deletes or overwrites data that can't be rebuilt (cleanup, pruning,
+migration), or a change to what one deletes:
+
+1. **Design before code:** write a threat model (what could be deleted wrongly, by which input,
+   race or failure) and the list of **states to preserve**, e.g. unpushed work, items in use, items
+   someone else owns, items it can't read or classify. The `adversarial-reviewer` reviews this text
+   before you write code (give it the file's path and say that there is no diff yet); the PR body
+   carries it.
+2. **Dry run by default;** deleting needs an explicit flag. What it can't classify, it keeps.
+3. **One fixture test per state,** each proving that the state survives a real (not a dry) run.
+4. **Review until clean:** the one exception to the single review round. After fixes, the
+   `adversarial-reviewer` runs again until it confirms no high or medium finding. The time box
+   still ends the work: then hand back BLOCKED ("review outstanding").

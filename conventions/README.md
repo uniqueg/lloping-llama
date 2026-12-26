@@ -54,7 +54,8 @@ Who calls it:
   `conventions-for --artefact release-notes` or `conventions-for --path .github/workflows/ci.yml`.
 
 Artefact kinds of the kit: `commit` (commit messages), `pull-request` (PR title and body),
-`release-notes`, `changelog`, `issue` (issue texts). Overlay entries may add kinds.
+`release-notes`, `changelog`, `issue` (issue texts), `runbook`, `command-block` (commands for a
+person to run), `bulk-change` (scripts that report, then apply). Overlay entries may add kinds.
 
 ## Format
 
