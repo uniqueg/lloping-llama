@@ -290,7 +290,10 @@ def test_public_only_hides_the_record(gh: Gh, runner: FakeRunner) -> None:
 def test_reports(gh: Gh, runner: FakeRunner) -> None:
     """Reports quote the decision; plans ask the undecided question."""
     data = _run(gh, runner, _spec(decision="D-7"), {"D-7": decision_data()}).to_json()
-    quoted = f'D-7 (alice, 2026-11-20, valid until 2027-01-15, "Is alpha excepted from {ITEM}?", {DECISIONS})'
+    quoted = (
+        'D-7 (alice, 2026-11-20, valid until 2027-01-15, "Is alpha excepted from '
+        f'{ITEM}?", {DECISIONS})'
+    )
     assert quoted in render_markdown(data)
     assert quoted in render_plan(data, "alpha")
     data = _run(gh, runner, _spec(decision="D-7"), None).to_json()
