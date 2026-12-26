@@ -639,13 +639,19 @@ def test_values_put_in_single_quotes_dont_hide_a_mutation(
 ) -> None:
     """In single quotes gh sends $c as it is: a value that closes a string hides nothing."""
     value = '"}) {clientMutationId} } query { viewer { login } } #'
-    for name in ("mergePullRequest", "updateRef"):
+    for name, verdict in (("mergePullRequest", "deny"), ("updateRef", "ask")):
         query = (
             'mutation { addComment(input:{subjectId:"I_1", body:"$c"}) {clientMutationId} '
             f'{name}(input:{{pullRequestId:"PR_1"}}) {{clientMutationId}} }}'
         )
         command = f"c='{value}'; gh api graphql -f query='{query}'"
         result = run(command, tmp_path, profiles_list)
+        assert result is not None, name
+        assert result[0] == verdict, (name, result)
+        # In double quotes, the shell puts the value in: the parser finds no
+        # merge, the name in the text still asks
+        quoted = query.replace('"', '\\"')
+        result = run(f"c='{value}'; gh api graphql -f query=\"{quoted}\"", tmp_path, profiles_list)
         assert result is not None, name
         assert result[0] == "ask", (name, result)
 

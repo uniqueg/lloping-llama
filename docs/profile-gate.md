@@ -156,8 +156,9 @@ file, always ask, because they name their target by node ID; merging ones (`merg
 denies](#hard-denies)). A JSON body is decoded, and `\uXXXX` escapes are decoded in bodies that
 aren't strict JSON too, so escapes don't hide a name. `updatePullRequest` asks when it sets
 `baseRefName`, a change of the PR's base. So does a `query` the gate can't read: `query="$(cat f)"`
-(also in backquotes, quoted or not, or as `${ cat f; }`), `query="$Q"`, `-F query=@-`, a file that
-doesn't exist, isn't a regular file (`/dev/stdin`, a FIFO) or is larger than 1 MB, a field whose
+(also in backquotes, quoted or not, or as `${ cat f; }`), `query="$Q"` with a `Q` it doesn't know,
+`-F query=@-`, a file that doesn't exist, isn't a regular file (`/dev/stdin`, a FIFO) or is larger
+than 1 MB, a field whose
 name isn't expanded such as `-f "$F"` (for `glab api graphql` too), and a GraphQL URL with a query
 string (`graphql?query=...`), which may carry the query itself; GraphQL variables such as `$id` are
 fine. A `PATCH pulls/<n>` with a field whose name isn't
@@ -632,7 +633,16 @@ no entry named `~` and, for `-C`, no earlier `-C` came first. Elsewhere `~` stay
 before.
 Variables assigned or exported earlier in the same command
 (`S=/tmp/x; git -C $S/work push origin HEAD:feat`) are expanded, also from the hook's
-environment. A variable counts as unknown when it is set by `read`, `unset`, `mapfile`,
+environment, where the shell expands them: outside quotes and in double quotes, not in single quotes
+or `$'...'` nor after a backslash (`'$B'`, `\$B`). A quote also ends a name (`$B"x"` is `$B` and
+`x`). A `$` that the shell keeps counts as a variable the gate doesn't know: `git push origin '$B'`
+asks whatever `B` holds, and a command or subcommand named literally `$x` (`'$G' push`, `git '$V'`)
+isn't a gated one, since the shell doesn't put a value in. A script that a second shell reads (`bash -c`,
+`eval`, `trap`, a here-document for a shell) is judged as that shell expands it, with the script's
+own assignments (`bash -c 'B=main; git push origin $B'`), and once more with every known value put
+in whatever its quotes, since that shell also splits a value into words (`C='git push origin main';
+eval '$C'`) and the first shell expands a here-document's body also in quotes; the stricter verdict counts.
+A variable counts as unknown when it is set by `read`, `unset`, `mapfile`,
 `readarray`, `getopts`, `printf -v` (zsh: `print -v`) or a command substitution, by an append or
 an array element (`B+=in`, `B[0]=main`, also with `export`, `declare` or `local`), or where the
 assignment may not run in the command's own shell: after `&&` or `||`, in a pipeline, a subshell,
@@ -645,6 +655,14 @@ expands them where the function is called, and a variable the body assigns stays
 rest of the line, also after a later assignment (`g() { B=main; }; B=feat; g; ...`). After a
 `DEBUG`, `ERR` or `RETURN` trap, every variable and the directory may count as unknown (see
 [Pushes after other commands](#pushes-after-other-commands)).
+
+Changed in the first release after 0.17.1: before, known values were also put in for `$B` in single
+quotes and after a backslash, so a push of `'$B'` was judged by the value of `B`; `$B"x"` was read
+as the variable `Bx`; and a script's own assignments didn't count where the line had set the same
+variable (`B=feat; bash -c 'B=main; git push origin $B'` passed). A literal `$` in a value
+(`Q='mutation($id: ID!) {...}'`) made the variable unknown, so `-f query="$Q"` asked; the value is
+read now. A script that takes several arguments of a push from one variable
+(`C='origin feat'; bash -c 'git push $C'`) passed and asks now: write them out.
 
 A `for` loop over a literal list (`for r in a b; do gh pr merge 1 --repo org/$r; done`) is checked
 once per value, with the loop variable set to that value, and the strictest verdict counts: the
@@ -671,7 +689,8 @@ Under `env -C <dir>`, `sudo -D <dir>` and `--chdir`, the wrapped command is judg
 and in the shell's own, and the stricter verdict counts. A directory the gate can't tell (an unknown
 variable, a glob, `sudo -i`, `sudo -R`, a substitution such as `env -C $(...)`) is treated like an
 unknown `git -C`; so is an unquoted substitution in `git -C` itself and in `--git-dir` and
-`--work-tree`. `env -S '<string>'` is read as the words of its string. Changed in 0.17.1: before,
+`--work-tree`. `env -S '<string>'` is read as the words of its string, with
+known values put in whatever its quotes, since `env` expands `${x}` itself. Changed in 0.17.1: before,
 only the shell's directory counted, and the string of `env -S` and a push after `git -C $(...)`
 weren't read.
 
