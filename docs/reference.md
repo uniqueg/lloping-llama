@@ -54,24 +54,26 @@ Its `scripts/codeowners.py <base>` prints the CODEOWNERS entries that cover the 
 `<base>` (GitHub's matching rules, read from the base's CODEOWNERS file). Before every merge or
 hand-over of a merge, and after every `gh pr update-branch`, it runs `pr-mergeable` (see
 [bin](#bin)) and merges only the head commit that passed. `code-reviewer` reviews someone else's
-PR or branch read-only and reports to you, with a "Can it merge?" section from `pr-mergeable`; for
-your own branch, use the [reviewer agents](reviewers.md).
+PR or branch read-only and reports to you: it leaves the bug hunt to Claude Code's `/code-review`,
+checks scope, tests, architecture and docs itself, and adds a "Can it merge?" section from
+`pr-mergeable`; for your own branch, use the [reviewer agents](reviewers.md).
 
 `message-drafts` turns messages into unsent Slack drafts; see [Messages](messages.md).
 
 `wind-down` ends a session before a quota reset, a break or a switch of profile so that nothing
 lives only in it: it stops or finishes agents, pushes all work (draft PRs for unfinished work),
 syncs the to-do board, updates the project's state and decision records, saves memory and
-learnings, moves paused issues on the GitHub boards, checks that nothing is left, reports what
-waits on whom with the exact first prompt for the next session ("Catch me up"), and sends a push
-notification. It writes no handover notes: it leaves everything where "Catch me up" in the next
+learnings, moves paused issues on the GitHub boards, checks that nothing is left, sends a push
+notification, and reports what waits on whom, ending with one startup message to paste into the next
+session (usually "Catch me up"). It writes no handover notes: it leaves everything where "Catch me up" in the next
 session can find it (the state record, the boards, the open PRs); the rules' catch-up line doesn't
 list those sources yet (a planned rules change). It acts only on this session's agents and
 clones.
 
 `align-repo` ships `scripts/export-settings.sh` (read-only export of repository settings, run by the
 repository owner) and `scripts/bulk-template.sh` (a resumable, dry-run-by-default skeleton for bulk
-changes).
+changes that logs `WOULD CHANGE` or `CHANGED` with the result, sums up, and exits non-zero if a
+change failed; convention `K-BULK`).
 
 ## bin
 
@@ -110,6 +112,10 @@ conventions-for     python3    conventions-for [<repo> [<base>]] [--path <path>]
                                and org layers and the repository's own guides, most
                                specific first (exit 1 if an entry is invalid); see
                                Conventions; module in lib/conventions_for.py
+runbook-lint        python3    runbook-lint <file.md>...: lines of prose in the files' command
+                    >= 3.10    blocks (convention K-RUNBOOK), only clear cases; exit 1 with
+                               findings, 2 if a file can't be read; module in
+                               lib/runbook_lint.py
 pr-reply            python3    pr-reply --repo <owner>/<repo> --pr <n> --list: open review
                     >= 3.10,   threads (first comment ID, author, bot or user, path:line);
                     gh         pr-reply ... --comment <id> --body-file <file> [--no-resolve]:
