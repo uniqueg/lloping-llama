@@ -1,8 +1,9 @@
 """Name every requirement that keeps a pull request from merging.
 
-Run as ``pr-mergeable <owner>/<repo> <n>`` (``bin/pr-mergeable``). GitHub's refusal of a merge
-never names the rule that failed ("base branch policy prohibits the merge"); this command reads
-the PR, the rules of its base branch and the state of its checks with read-only ``gh api`` calls
+Run as ``pr-mergeable <owner>/<repo> <n> [--method squash|merge|rebase]``
+(``bin/pr-mergeable``). GitHub's refusal of a merge never names the rule that failed ("base
+branch policy prohibits the merge"); this command reads the PR, the rules of its base branch,
+the repository's merge settings and the state of its checks with read-only ``gh api`` calls
 (``GET`` and GraphQL queries, never a mutation) and prints one line per requirement:
 
 - ``state``: the PR is open;
@@ -11,17 +12,21 @@ the PR, the rules of its base branch and the state of its checks with read-only 
 - ``threads``: no unresolved review threads, with their authors (GraphQL ``reviewThreads``);
 - ``reviews``: the review decision, with the approvals and code-owner reviews the rules require;
 - ``checks``: each required check of the base branch's rules (``rules/branches/<base>``) and
-  classic branch protection, with its state;
+  classic branch protection, with its state; checks that aren't required block too while they
+  fail or run, because the coding workflow merges only on green CI;
 - ``signatures``: the PR's commits are signed (``verification.verified``) where the rules require
-  signed commits;
+  signed commits (``UNKNOWN`` beyond the 250 commits the REST API lists);
 - ``behind``: how far the head is behind the base (``compare``), and whether the rules require an
   up-to-date branch;
+- ``methods``: the merge method (``--method``, default ``squash``) is allowed by the rules (merge
+  methods, linear history) and the repository's settings;
 - ``github``: GitHub's own verdict (``mergeStateStatus``), which also catches what the lines above
   don't check (e.g. rules only bypass actors may pass).
 
 Each line starts with ``ok``, ``BLOCKS`` or ``UNKNOWN`` (GitHub hasn't computed it yet: run again
-in a few seconds); ``note`` lines add facts that don't block (failed checks that aren't required,
-allowed merge methods, rules this command doesn't check). The last line sums up.
+in a few seconds); ``note`` lines add facts that don't block (a merge queue, rules this command
+doesn't check). The last line sums up, with the head commit checked: merge that commit only
+(``gh pr merge --match-head-commit <sha>``).
 
 Exit status: 0 if nothing blocks, 1 if something blocks or is unknown, 2 on usage errors, 3 if
 ``gh`` fails or answers something unexpected.
@@ -46,8 +51,12 @@ BLOCKS = "BLOCKS"
 UNKNOWN = "UNKNOWN"
 NOTE = "note"
 
-# Merge methods GitHub offers; a rule that allows all of them limits nothing
-ALL_METHODS = frozenset({"merge", "squash", "rebase"})
+# Merge methods GitHub offers, with the repository setting that allows each
+METHOD_SETTINGS = {
+    "merge": "allow_merge_commit",
+    "squash": "allow_squash_merge",
+    "rebase": "allow_rebase_merge",
+}
 
 REPO_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9._-]+$")
 
@@ -76,10 +85,11 @@ query($owner: String!, $name: String!, $number: Int!) {
     pullRequest(number: $number) {
       state isDraft mergeable mergeStateStatus reviewDecision baseRefName headRefOid
       commits(last: 1) {
+        totalCount
         nodes {
           commit {
             statusCheckRollup {
-              contexts(first: 100) {
+              contexts(first: MAX_CONTEXTS) {
                 pageInfo { hasNextPage }
                 nodes {
                   __typename
@@ -98,7 +108,7 @@ query($owner: String!, $name: String!, $number: Int!) {
     }
   }
 }
-"""
+""".replace("MAX_CONTEXTS", str(MAX_CONTEXTS))
 
 THREADS_QUERY = """
 query($owner: String!, $name: String!, $number: Int!, $cursor: String) {
@@ -113,8 +123,11 @@ query($owner: String!, $name: String!, $number: Int!, $cursor: String) {
 }
 """
 
+# Most commits the REST API lists for a PR, even with --paginate
+MAX_COMMITS = 250
+
 # A function that runs one gh call: a label naming the call (pull, threads, commits, rules,
-# branch, compare), then gh's arguments; it returns the parsed JSON
+# branch, repo, compare), then gh's arguments; it returns the parsed JSON
 Caller = Callable[[str, list[str]], Any]
 
 
@@ -150,7 +163,7 @@ class Rules:
     """What the base branch's rules and classic protection require.
 
     Attributes:
-        checks: Required check names, each with its app ID or None for any app.
+        checks: Required checks: name and app ID (None for any app), without duplicates.
         strict: Whether the head must be up to date with the base.
         signatures: Whether commits must be signed.
         threads: Whether review threads must be resolved.
@@ -158,10 +171,11 @@ class Rules:
         code_owners: Whether code owners must approve.
         last_push: Whether someone other than the last pusher must approve.
         merge_methods: The merge methods all rules allow, or None if no rule limits them.
+        linear: Whether the rules require linear history (no merge commits).
         notes: Facts about the rules that don't block by themselves.
     """
 
-    checks: dict[str, int | None] = field(default_factory=dict)
+    checks: list[tuple[str, int | None]] = field(default_factory=list)
     strict: bool = False
     signatures: bool = False
     threads: bool = False
@@ -169,6 +183,18 @@ class Rules:
     code_owners: bool = False
     last_push: bool = False
     merge_methods: list[str] | None = None
+    linear: bool = False
+
+    def require(self, name: str, app: int | None) -> None:
+        """Add a required check unless it is listed already.
+
+        Args:
+            name: The check's name (check run name or status context).
+            app: The app that must report it, or None for any app.
+        """
+        if (name, app) not in self.checks:
+            self.checks.append((name, app))
+
     notes: list[str] = field(default_factory=list)
 
 
@@ -267,7 +293,7 @@ def read_rules(rules: Iterable[Any], branch: Any) -> Rules:  # noqa: ANN401 (par
         if kind == "required_status_checks":
             out.strict = out.strict or bool(params.get("strict_required_status_checks_policy"))
             for check in params.get("required_status_checks") or []:
-                out.checks.setdefault(check["context"], check.get("integration_id"))
+                out.require(check["context"], check.get("integration_id"))
         elif kind == "required_signatures":
             out.signatures = True
         elif kind == "pull_request":
@@ -282,7 +308,7 @@ def read_rules(rules: Iterable[Any], branch: Any) -> Rules:  # noqa: ANN401 (par
                 known = methods if out.merge_methods is None else out.merge_methods
                 out.merge_methods = [m for m in known if m in methods]
         elif kind == "required_linear_history":
-            out.notes.append("linear history required: squash or rebase, no merge commits")
+            out.linear = True
         elif kind == "merge_queue":
             out.notes.append("merges go through the merge queue")
         if kind not in HANDLED_RULES:
@@ -292,9 +318,10 @@ def read_rules(rules: Iterable[Any], branch: Any) -> Rules:  # noqa: ANN401 (par
     classic = protection.get("required_status_checks") or {}
     if protection.get("enabled") and classic.get("enforcement_level", "off") != "off":
         for check in classic.get("checks") or []:
-            out.checks.setdefault(check["context"], check.get("app_id"))
+            out.require(check["context"], check.get("app_id"))
         for context in classic.get("contexts") or []:
-            out.checks.setdefault(context, None)
+            if not any(name == context for name, _ in out.checks):
+                out.require(context, None)
     return out
 
 
@@ -349,7 +376,10 @@ def context_app(node: Any) -> int | None:  # noqa: ANN401 (parsed JSON)
 
 
 def check_lines(rules: Rules, contexts: list[Any], truncated: bool) -> list[Line]:
-    """Report the required checks, and failed checks that aren't required.
+    """Report the required checks, then the checks that aren't required but fail or run.
+
+    A check pinned to an app counts only as a check run of that app; a status context of the
+    same name doesn't stand in for it.
 
     Args:
         rules: What the base branch requires.
@@ -357,17 +387,19 @@ def check_lines(rules: Rules, contexts: list[Any], truncated: bool) -> list[Line
         truncated: Whether GitHub had more contexts than were read.
 
     Returns:
-        One line per required check, then notes.
+        One line per required check, then one per other check that isn't green.
     """
-    required = dict(rules.checks)
+    required = list(rules.checks)
     for node in contexts:
-        if node.get("isRequired"):
-            required.setdefault(context_name(node), None)
+        name = context_name(node)
+        if node.get("isRequired") and not any(n == name for n, _ in required):
+            required.append((name, None))
+    names = {name for name, _ in required}
     lines: list[Line] = []
-    for name, app in required.items():
+    for name, app in required:
         matches = [n for n in contexts if context_name(n) == name]
         if app is not None:
-            matches = [n for n in matches if context_app(n) in (app, None)]
+            matches = [n for n in matches if context_app(n) == app]
         if not matches:
             lines.append(Line(BLOCKS, "checks", f"{name}: not reported yet (required)"))
             continue
@@ -380,8 +412,9 @@ def check_lines(rules: Rules, contexts: list[Any], truncated: bool) -> list[Line
     for node in contexts:
         name = context_name(node)
         status, text = check_state(node)
-        if name not in required and status == BLOCKS:
-            lines.append(Line(NOTE, "checks", f"{name}: {text} (not required)"))
+        if name not in names and status == BLOCKS:
+            reason = f"{name}: {text} (not required; merge only on green CI)"
+            lines.append(Line(BLOCKS, "checks", reason))
     if truncated:
         lines.append(Line(NOTE, "checks", f"only the first {MAX_CONTEXTS} checks were read"))
     return lines
@@ -455,11 +488,12 @@ def plural(count: int, word: str) -> str:
     return f"{count} {word}{'' if count == 1 else 's'}"
 
 
-def signature_line(commits: list[Any], required: bool) -> Line:
+def signature_line(commits: list[Any], total: int, required: bool) -> Line:
     """Report the PR's unsigned commits.
 
     Args:
         commits: The answer of ``pulls/<n>/commits`` (all pages joined).
+        total: The PR's number of commits (GraphQL ``totalCount``).
         required: Whether the base branch's rules require signed commits.
 
     Returns:
@@ -470,6 +504,13 @@ def signature_line(commits: list[Any], required: bool) -> Line:
         for c in commits
         if not ((c.get("commit") or {}).get("verification") or {}).get("verified")
     ]
+    if required and total > len(commits):
+        return Line(
+            UNKNOWN,
+            "signatures",
+            f"only {len(commits)} of {plural(total, 'commit')} readable (the REST API lists at "
+            f"most {MAX_COMMITS}); check the rest on GitHub (required by the rules)",
+        )
     if not unsigned:
         rule = "required" if required else "not required"
         return Line(OK, "signatures", f"{plural(len(commits), 'commit')}, all verified ({rule})")
@@ -503,6 +544,32 @@ def behind_line(compare: Any, strict: bool, merge_state: str) -> Line:  # noqa: 
             "again (it re-triggers automated reviews)",
         )
     return Line(OK, "behind", f"{plural(behind, 'commit')} behind the base ({rule})")
+
+
+def method_line(method: str, rules: Rules, settings: Any) -> Line:  # noqa: ANN401
+    """Report whether the merge method is allowed.
+
+    Args:
+        method: The merge method (``merge``, ``squash`` or ``rebase``).
+        rules: What the base branch requires.
+        settings: The answer of ``repos/<owner>/<repo>`` (``allow_*`` fields may be missing).
+
+    Returns:
+        The line.
+    """
+    allowed = [m for m in METHOD_SETTINGS if settings.get(METHOD_SETTINGS[m]) is not False]
+    why = []
+    if rules.merge_methods is not None:
+        allowed = [m for m in allowed if m in rules.merge_methods]
+        why.append("rules allow " + (", ".join(rules.merge_methods) or "none"))
+    if rules.linear:
+        allowed = [m for m in allowed if m != "merge"]
+        why.append("linear history required")
+    names = ", ".join(allowed) or "none"
+    reason = f"allowed: {names}" + (f" ({'; '.join(why)})" if why else "")
+    if method in allowed:
+        return Line(OK, "methods", f"{method} {reason}")
+    return Line(BLOCKS, "methods", f"{method} not allowed; {reason}")
 
 
 def github_line(merge_state: str, blocked: bool) -> Line:
@@ -567,16 +634,19 @@ def conflict_line(mergeable: str) -> Line:
     return Line(UNKNOWN, "conflicts", "not computed yet; run again shortly")
 
 
-def collect(repo: str, number: int, call: Caller = run_gh) -> list[Line]:
+def collect(
+    repo: str, number: int, call: Caller = run_gh, method: str = "squash"
+) -> tuple[list[Line], str | None]:
     """Read the PR and its base branch's rules, and report every requirement.
 
     Args:
         repo: The repository (``owner/name``).
         number: The PR number.
         call: The function that runs one gh call.
+        method: The merge method to check.
 
     Returns:
-        The report's lines.
+        The report's lines, and the head commit they are about (None for a closed PR).
 
     Raises:
         Failed: If gh fails or answers something unexpected.
@@ -586,7 +656,7 @@ def collect(repo: str, number: int, call: Caller = run_gh) -> list[Line]:
         if pr is None:
             raise Failed(f"{repo}#{number} not found")
         if pr["state"] != "OPEN":
-            return [Line(BLOCKS, "state", f"{pr['state'].lower()}: nothing to merge")]
+            return [Line(BLOCKS, "state", f"{pr['state'].lower()}: nothing to merge")], None
         threads = read_threads(repo, number, call)
         base = quote(pr["baseRefName"], safe="/")
         paged = ["api", "--paginate", "--slurp"]
@@ -595,6 +665,7 @@ def collect(repo: str, number: int, call: Caller = run_gh) -> list[Line]:
             flatten(call("rules", [*paged, f"repos/{repo}/rules/branches/{base}"])),
             call("branch", ["api", f"repos/{repo}/branches/{base}"]),
         )
+        settings = call("repo", ["api", f"repos/{repo}"])
         compare = call(
             "compare", ["api", f"repos/{repo}/compare/{base}...{pr['headRefOid']}?per_page=1"]
         )
@@ -613,17 +684,16 @@ def collect(repo: str, number: int, call: Caller = run_gh) -> list[Line]:
         lines.append(thread_line(threads, rules.threads))
         lines.append(review_line(pr["reviewDecision"], rules))
         lines += check_lines(rules, contexts, truncated)
-        lines.append(signature_line(commits, rules.signatures))
+        total = int(pr["commits"]["totalCount"])
+        lines.append(signature_line(commits, total, rules.signatures))
         lines.append(behind_line(compare, rules.strict, pr["mergeStateStatus"]))
-        if rules.merge_methods is not None and set(rules.merge_methods) != ALL_METHODS:
-            methods = ", ".join(rules.merge_methods) or "none (the rules contradict each other)"
-            lines.append(Line(NOTE, "rules", f"allowed merge methods: {methods}"))
+        lines.append(method_line(method, rules, settings))
         lines += [Line(NOTE, "rules", note) for note in rules.notes]
         blocked = any(line.status in (BLOCKS, UNKNOWN) for line in lines)
         lines.append(github_line(pr["mergeStateStatus"], blocked))
-    except (KeyError, TypeError, ValueError, IndexError):
+    except (KeyError, TypeError, ValueError, IndexError, AttributeError):
         raise Failed("unexpected answer from gh") from None
-    return lines
+    return lines, pr["headRefOid"]
 
 
 def positive(value: str) -> int:
@@ -690,19 +760,25 @@ def main(
     parser = argparse.ArgumentParser(prog=PROG, description=__doc__.splitlines()[0])
     parser.add_argument("repo", type=repository, help="<owner>/<repo>")
     parser.add_argument("number", type=positive, help="the PR number")
+    parser.add_argument(
+        "--method",
+        choices=sorted(METHOD_SETTINGS),
+        default="squash",
+        help="the merge method to check (default: squash)",
+    )
     args = parser.parse_args(sys.argv[1:] if argv is None else argv)
     try:
-        lines = collect(args.repo, args.number, call)
+        lines, head = collect(args.repo, args.number, call, args.method)
     except Failed as exc:
         error(f"{PROG}: {exc}")
         return 3
     for line in lines:
         out(str(line))
     blockers = [line for line in lines if line.status in (BLOCKS, UNKNOWN)]
-    where = f"{args.repo}#{args.number}"
+    where = f"{args.repo}#{args.number}" + (f" at {head}" if head else "")
     if blockers:
         names = ", ".join(dict.fromkeys(line.name for line in blockers))
         out(f"{where}: {len(blockers)} blocking ({names})")
         return 1
-    out(f"{where}: nothing blocks the merge")
+    out(f"{where}: nothing blocks the merge (merge only this commit: --match-head-commit)")
     return 0

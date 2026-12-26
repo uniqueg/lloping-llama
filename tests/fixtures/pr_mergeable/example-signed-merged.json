@@ -1,5 +1,5 @@
 {
- "repo": "elixir-cloud-aai/foca",
+ "repo": "example-org/example-repo",
  "number": 858,
  "answers": {
   "pull": [
@@ -15,6 +15,7 @@
        "headRefOid": "fd79fd84b4e5be750a98dfe71a5d22e56d505584",
        "reviewDecision": null,
        "commits": {
+        "totalCount": 9,
         "nodes": [
          {
           "commit": {
@@ -362,7 +363,7 @@
               },
               {
                "__typename": "StatusContext",
-               "context": "docs/readthedocs.org:foca",
+               "context": "docs/readthedocs.org:example-repo",
                "state": "SUCCESS",
                "isRequired": false
               }
@@ -609,8 +610,8 @@
      {
       "type": "required_linear_history",
       "ruleset_source_type": "Repository",
-      "ruleset_source": "elixir-cloud-aai/foca",
-      "ruleset_id": 25304255
+      "ruleset_source": "example-org/example-repo",
+      "ruleset_id": 1
      },
      {
       "type": "required_status_checks",
@@ -625,8 +626,8 @@
        ]
       },
       "ruleset_source_type": "Repository",
-      "ruleset_source": "elixir-cloud-aai/foca",
-      "ruleset_id": 25304255
+      "ruleset_source": "example-org/example-repo",
+      "ruleset_id": 1
      },
      {
       "type": "pull_request",
@@ -647,32 +648,32 @@
        ]
       },
       "ruleset_source_type": "Repository",
-      "ruleset_source": "elixir-cloud-aai/foca",
-      "ruleset_id": 25304255
+      "ruleset_source": "example-org/example-repo",
+      "ruleset_id": 1
      },
      {
       "type": "deletion",
       "ruleset_source_type": "Repository",
-      "ruleset_source": "elixir-cloud-aai/foca",
-      "ruleset_id": 25304255
+      "ruleset_source": "example-org/example-repo",
+      "ruleset_id": 1
      },
      {
       "type": "non_fast_forward",
       "ruleset_source_type": "Repository",
-      "ruleset_source": "elixir-cloud-aai/foca",
-      "ruleset_id": 25304255
+      "ruleset_source": "example-org/example-repo",
+      "ruleset_id": 1
      },
      {
       "type": "creation",
       "ruleset_source_type": "Repository",
-      "ruleset_source": "elixir-cloud-aai/foca",
-      "ruleset_id": 25304255
+      "ruleset_source": "example-org/example-repo",
+      "ruleset_id": 1
      },
      {
       "type": "required_signatures",
       "ruleset_source_type": "Repository",
-      "ruleset_source": "elixir-cloud-aai/foca",
-      "ruleset_id": 25304255
+      "ruleset_source": "example-org/example-repo",
+      "ruleset_id": 1
      }
     ]
    ]
@@ -696,6 +697,13 @@
     "status": "diverged",
     "ahead_by": 9,
     "behind_by": 10
+   }
+  ],
+  "repo": [
+   {
+    "allow_merge_commit": false,
+    "allow_squash_merge": true,
+    "allow_rebase_merge": false
    }
   ]
  }

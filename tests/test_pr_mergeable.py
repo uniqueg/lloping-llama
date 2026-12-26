@@ -2,9 +2,10 @@
 
 The answers come from GitHub, recorded with read-only ``gh`` calls and trimmed to the fields the
 command reads (``tests/fixtures/pr_mergeable/``): uniqueg/lloping-llama#174 (open, behind its
-base) and elixir-cloud-aai/foca#858 (merged; its base requires signed commits). The other
-scenarios change one recorded answer each. No test reaches GitHub: in-process tests pass a fake
-caller, and the end-to-end tests put a ``gh`` stub first on a restricted ``PATH``.
+base) and a merged PR whose base requires signed commits, squash merges and linear history
+(``example-signed-merged``, recorded from a real repository, names replaced by placeholders).
+The other scenarios change one recorded answer each. No test reaches GitHub: in-process tests
+pass a fake caller, and the end-to-end tests put a ``gh`` stub first on a restricted ``PATH``.
 """
 
 from __future__ import annotations
@@ -25,6 +26,8 @@ import pr_mergeable
 ROOT = Path(__file__).resolve().parent.parent
 ENTRY = ROOT / "bin" / "pr-mergeable"
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "pr_mergeable"
+# Head commit of the recorded lloping-llama#174
+SHA = "86833a3e413ffb2200126c86aad52ac15c777000"
 
 STUB = """\
 #!{python}
@@ -52,8 +55,10 @@ elif "/rules/" in joined:
     label = "rules"
 elif "/pulls/" in joined:
     label = "commits"
-else:
+elif "/branches/" in joined:
     label = "branch"
+else:
+    label = "repo"
 print(json.dumps(answers[label][0]))
 """
 
@@ -93,13 +98,13 @@ def green() -> dict[str, Any]:
     return fx
 
 
-def foca_open() -> dict[str, Any]:
-    """Give foca#858 as if it were still open and clean (its base requires signed commits).
+def signed_open() -> dict[str, Any]:
+    """Give the signed-commits PR as if it were still open and clean.
 
     Returns:
         The fixture.
     """
-    fx = copy.deepcopy(load("foca-858-merged"))
+    fx = copy.deepcopy(load("example-signed-merged"))
     pr = pull(fx)
     pr.update(state="OPEN", mergeable="MERGEABLE", mergeStateStatus="CLEAN")
     fx["answers"]["compare"][0]["behind_by"] = 0
@@ -277,11 +282,13 @@ def test_recorded_behind() -> None:
     assert line(out, "signatures") == "ok signatures 1 commit, all verified (not required)"
     assert line(out, "threads") == "ok threads no unresolved review threads (required by the rules)"
     assert line(out, "reviews") == "ok reviews no review required"
-    assert out[-1] == "uniqueg/lloping-llama#174: 2 blocking (behind, github)"
-    # All merge methods allowed: no note
+    assert line(out, "methods") == (
+        "ok methods squash allowed: merge, squash, rebase (rules allow merge, squash, rebase)"
+    )
+    assert out[-1] == f"uniqueg/lloping-llama#174 at {SHA}: 2 blocking (behind, github)"
     assert not lines(out, "rules")
     labels = [label for label, _ in fake.calls]
-    assert labels == ["pull", "threads", "commits", "rules", "branch", "compare"]
+    assert labels == ["pull", "threads", "commits", "rules", "branch", "repo", "compare"]
     assert (
         "repos/uniqueg/lloping-llama/compare/main...86833a3e413ffb2200126c86aad52ac15c777000"
         "?per_page=1" in fake.calls[-1][1]
@@ -289,12 +296,12 @@ def test_recorded_behind() -> None:
 
 
 def test_recorded_merged() -> None:
-    """foca#858 as recorded: merged, so only the state line, after a single call."""
-    status, out, _, fake = run(load("foca-858-merged"))
+    """The signed-commits PR as recorded: merged, so only the state line, after one call."""
+    status, out, _, fake = run(load("example-signed-merged"))
     assert status == 1
     assert out == [
         "BLOCKS  state      merged: nothing to merge",
-        "elixir-cloud-aai/foca#858: 1 blocking (state)",
+        "example-org/example-repo#858: 1 blocking (state)",
     ]
     assert [label for label, _ in fake.calls] == ["pull"]
 
@@ -305,16 +312,31 @@ def test_all_green() -> None:
     assert status == 0
     assert all(o.split()[0] == "ok" for o in out[:-1])
     assert line(out, "github") == "ok github CLEAN"
-    assert out[-1] == "uniqueg/lloping-llama#174: nothing blocks the merge"
+    assert out[-1] == (
+        f"uniqueg/lloping-llama#174 at {SHA}: nothing blocks the merge "
+        "(merge only this commit: --match-head-commit)"
+    )
 
 
 def test_calls_are_read_only() -> None:
-    """Every gh call is a GET or a GraphQL query."""
+    """The exact gh calls: GraphQL queries and REST GETs (no flag that turns gh api into POST)."""
     _, _, _, fake = run(green())
+    base = "repos/uniqueg/lloping-llama"
+    rest = [args for label, args in fake.calls if args[:2] != ["api", "graphql"]]
+    assert rest == [
+        ["api", "--paginate", "--slurp", f"{base}/pulls/174/commits"],
+        ["api", "--paginate", "--slurp", f"{base}/rules/branches/main"],
+        ["api", f"{base}/branches/main"],
+        ["api", base],
+        ["api", f"{base}/compare/main...{SHA}?per_page=1"],
+    ]
     for _, args in fake.calls:
-        assert "--method" not in args
-        assert "-X" not in args
+        assert not {"--method", "-X", "--input"} & set(args)
         assert not any("mutation" in a for a in args)
+    for args in (a for _, a in fake.calls if a[:2] == ["api", "graphql"]):
+        assert args[2::2] == ["-f", "-f", "-f", "-F"]
+        assert args[3].startswith("query=\nquery(")
+        assert args[4:] == ["-f", "owner=uniqueg", "-f", "name=lloping-llama", "-F", "number=174"]
 
 
 # Threads
@@ -373,8 +395,8 @@ def test_threads_paged() -> None:
 
 
 def test_unsigned_commits_required() -> None:
-    """Unsigned commits block where the rules require signed commits (foca#858's base)."""
-    fx = foca_open()
+    """Unsigned commits block where the rules require signed commits."""
+    fx = signed_open()
     pages = fx["answers"]["commits"][0]
     for commit in pages[0][:6]:
         commit["commit"]["verification"]["verified"] = False
@@ -384,18 +406,18 @@ def test_unsigned_commits_required() -> None:
     assert line(out, "signatures") == (
         f"BLOCKS signatures 6 of 9 commits not verified: {shas} (required by the rules)"
     )
-    assert out[-1] == "elixir-cloud-aai/foca#858: 1 blocking (signatures)"
+    assert out[-1].endswith(": 1 blocking (signatures)")
 
 
 def test_signed_commits_required() -> None:
-    """Signed commits pass a rule that requires them; foca's rules add notes."""
-    status, out, _, _ = run(foca_open())
+    """Signed commits pass a rule that requires them; squash passes its method rules."""
+    status, out, _, _ = run(signed_open())
     assert status == 0
     assert line(out, "signatures") == "ok signatures 9 commits, all verified (required)"
-    assert lines(out, "rules") == [
-        "note rules allowed merge methods: squash",
-        "note rules linear history required: squash or rebase, no merge commits",
-    ]
+    assert line(out, "methods") == (
+        "ok methods squash allowed: squash (rules allow squash; linear history required)"
+    )
+    assert not lines(out, "rules")
 
 
 def test_unsigned_commits_not_required() -> None:
@@ -418,6 +440,18 @@ def test_commits_paged() -> None:
     _, out, _, fake = run(fx)
     assert "2 commits, all verified" in line(out, "signatures")
     assert fake.calls[2][1][:3] == ["api", "--paginate", "--slurp"]
+
+
+def test_more_commits_than_readable() -> None:
+    """Over 250 commits where signatures are required: the rest is UNKNOWN."""
+    fx = signed_open()
+    pull(fx)["commits"]["totalCount"] = 300
+    status, out, _, _ = run(fx)
+    assert status == 1
+    assert line(out, "signatures") == (
+        "UNKNOWN signatures only 9 of 300 commits readable (the REST API lists at most 250); "
+        "check the rest on GitHub (required by the rules)"
+    )
 
 
 # Behind
@@ -461,7 +495,7 @@ def test_draft() -> None:
     assert status == 1
     assert line(out, "draft") == "BLOCKS draft draft: mark it ready"
     assert line(out, "github") == "BLOCKS github DRAFT"
-    assert out[-1] == "uniqueg/lloping-llama#174: 2 blocking (draft, github)"
+    assert out[-1] == f"uniqueg/lloping-llama#174 at {SHA}: 2 blocking (draft, github)"
 
 
 def test_conflicts() -> None:
@@ -481,7 +515,7 @@ def test_not_computed_yet() -> None:
     assert status == 1
     assert line(out, "conflicts") == "UNKNOWN conflicts not computed yet; run again shortly"
     assert line(out, "github").startswith("UNKNOWN github UNKNOWN: GitHub is still computing")
-    assert out[-1] == "uniqueg/lloping-llama#174: 2 blocking (conflicts, github)"
+    assert out[-1] == f"uniqueg/lloping-llama#174 at {SHA}: 2 blocking (conflicts, github)"
 
 
 def test_closed() -> None:
@@ -547,7 +581,7 @@ def test_review_blocks(decision: str, text: str) -> None:
 
 
 def test_required_check_failed_and_optional_failures() -> None:
-    """A failed required check blocks; failed optional checks are notes."""
+    """Failed or running checks block, required or not (merge only on green CI)."""
     fx = green()
     nodes = contexts(fx)
     gate = next(n for n in nodes if n.get("name") == "CI passed")
@@ -561,8 +595,9 @@ def test_required_check_failed_and_optional_failures() -> None:
     assert status == 1
     assert lines(out, "checks") == [
         "BLOCKS checks CI passed: failure (required)",
-        "note checks Lint: pending (not required)",
-        "note checks docs/readthedocs.org:lloping-llama: error (not required)",
+        "BLOCKS checks Lint: pending (not required; merge only on green CI)",
+        "BLOCKS checks docs/readthedocs.org:lloping-llama: error (not required; merge only on "
+        "green CI)",
     ]
 
 
@@ -592,12 +627,13 @@ def test_required_check_from_other_app() -> None:
 
 
 def test_required_check_without_app() -> None:
-    """A check run without an app (e.g. a deleted app) still matches its name."""
+    """A check pinned to an app isn't satisfied by a run without an app or a status context."""
     fx = green()
     gate = next(n for n in contexts(fx) if n.get("name") == "CI passed")
     gate["checkSuite"] = None
+    contexts(fx).append({"__typename": "StatusContext", "context": "CI passed", "state": "SUCCESS"})
     _, out, _, _ = run(fx)
-    assert line(out, "checks") == "ok checks CI passed: success (required)"
+    assert line(out, "checks") == "BLOCKS checks CI passed: not reported yet (required)"
 
 
 def test_required_status_context_states() -> None:
@@ -650,7 +686,8 @@ def test_classic_protection_checks() -> None:
             "contexts": ["Docs", "Legacy"],
             "checks": [
                 {"context": "Docs", "app_id": 15368},
-                {"context": "docs/readthedocs.org:lloping-llama", "app_id": 5},
+                {"context": "CI passed", "app_id": 15368},
+                {"context": "docs/readthedocs.org:lloping-llama"},
             ],
         },
     }
@@ -687,25 +724,77 @@ def test_truncated_contexts() -> None:
 
 
 def test_rule_notes() -> None:
-    """Merge queue, unknown rule types and contradicting merge methods become notes."""
+    """Merge queue and unknown rule types become notes."""
     fx = green()
     rules(fx).extend(
         [
             {"type": "merge_queue", "parameters": {}},
             {"type": "update", "ruleset_source": "org/x"},
             {"type": "required_deployments"},
-            {"type": "pull_request", "parameters": {"allowed_merge_methods": ["squash"]}},
-            {"type": "pull_request", "parameters": {"allowed_merge_methods": ["rebase"]}},
             {"type": "pull_request", "parameters": {}},
         ]
     )
     _, out, _, _ = run(fx)
     assert lines(out, "rules") == [
-        "note rules allowed merge methods: none (the rules contradict each other)",
         "note rules merges go through the merge queue",
         "note rules rule update (ruleset of org/x) not checked: see the github line",
         "note rules rule required_deployments (ruleset of ?) not checked: see the github line",
     ]
+
+
+def test_method_forbidden_by_rules() -> None:
+    """Squash where the rules allow only merge commits blocks, even if GitHub says CLEAN."""
+    fx = green()
+    rule(fx, "pull_request")["allowed_merge_methods"] = ["merge"]
+    status, out, _, _ = run(fx)
+    assert status == 1
+    assert line(out, "methods") == (
+        "BLOCKS methods squash not allowed; allowed: merge (rules allow merge)"
+    )
+
+
+def test_methods_contradicting_rules() -> None:
+    """Rules whose merge methods don't overlap allow no merge at all."""
+    fx = green()
+    rules(fx).extend(
+        [
+            {"type": "pull_request", "parameters": {"allowed_merge_methods": ["squash"]}},
+            {"type": "pull_request", "parameters": {"allowed_merge_methods": ["rebase"]}},
+        ]
+    )
+    _, out, _, _ = run(fx)
+    assert line(out, "methods") == (
+        "BLOCKS methods squash not allowed; allowed: none (rules allow none)"
+    )
+
+
+def test_merge_commit_with_linear_history() -> None:
+    """--method merge under a linear-history rule blocks."""
+    fx = signed_open()
+    out: list[str] = []
+    status = pr_mergeable.main(
+        [fx["repo"], "858", "--method", "merge"], out=out.append, call=Fake(fx)
+    )
+    assert status == 1
+    assert line(out, "methods") == (
+        "BLOCKS methods merge not allowed; allowed: squash "
+        "(rules allow squash; linear history required)"
+    )
+
+
+def test_method_off_in_repository_settings() -> None:
+    """A method the repository's settings turn off blocks; unknown settings don't."""
+    fx = green()
+    fx["answers"]["repo"][0] = {"allow_squash_merge": False}
+    _, out, _, _ = run(fx)
+    assert line(out, "methods").startswith(
+        "BLOCKS methods squash not allowed; allowed: merge, rebase"
+    )
+    fx = green()
+    fx["answers"]["repo"][0] = {}
+    del rule(fx, "pull_request")["allowed_merge_methods"]
+    _, out, _, _ = run(fx)
+    assert line(out, "methods") == "ok methods squash allowed: merge, squash, rebase"
 
 
 def test_rules_paged() -> None:
@@ -834,9 +923,9 @@ def test_entry_point(stub: Path) -> None:
     )
     assert result.returncode == 1, result.stderr
     assert "BLOCKS  behind" in result.stdout
-    assert result.stdout.endswith("uniqueg/lloping-llama#174: 2 blocking (behind, github)\n")
+    assert result.stdout.endswith(f"#174 at {SHA}: 2 blocking (behind, github)\n")
     calls = [json.loads(c) for c in stub.read_text().splitlines()]
-    assert len(calls) == 6
+    assert len(calls) == 7
     assert all("--method" not in c and "-X" not in c for c in calls)
 
 
@@ -848,7 +937,7 @@ def test_gh_success(stub: Path) -> None:
     """
     out: list[str] = []
     assert pr_mergeable.main(["uniqueg/lloping-llama", "174"], out=out.append) == 1
-    assert out[-1] == "uniqueg/lloping-llama#174: 2 blocking (behind, github)"
+    assert out[-1] == f"uniqueg/lloping-llama#174 at {SHA}: 2 blocking (behind, github)"
 
 
 @pytest.mark.parametrize(
