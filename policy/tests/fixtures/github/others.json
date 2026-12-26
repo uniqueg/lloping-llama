@@ -260,5 +260,8 @@
   },
   "repos/example-org/old-lib/contents/.dockerignore?ref=main": {
     "raw": "**/.env*\n"
+  },
+  "repos/example-org/newthing/releases?per_page=100": {
+    "json": []
   }
 }

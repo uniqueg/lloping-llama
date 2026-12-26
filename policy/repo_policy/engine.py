@@ -13,15 +13,17 @@ import contextlib
 import datetime
 import fnmatch
 from collections.abc import Collection, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
 from repo_policy.checks import CHECKS, FILE_CHECKS, Context, NotChecked
 from repo_policy.checks.activity import activity_cutoff, dormant_activity
+from repo_policy.decisions import Decisions, Undecided, decide
 from repo_policy.files import ApiFiles, Files, LocalFiles
+from repo_policy.fixes import undecided_fix
 from repo_policy.gh import Fetcher, Gh, GhError, http_get_json
-from repo_policy.spec import EXPIRING_DAYS, TIERS, Item, RepoEntry, Spec
+from repo_policy.spec import EXPIRING_DAYS, TIERS, Item, PolicyException, RepoEntry, Spec
 
 OK = "ok"
 GAP = "gap"
@@ -38,6 +40,11 @@ RESULTS_VERSION = 1
 
 #: Key of ``private_counts`` for all repositories that aren't public.
 PRIVATE_REPOS = "(private repositories)"
+
+#: What public-only output says of decision records that the spec doesn't name.
+UNNAMED_RECORDS = "(withheld: the spec doesn't name them)"
+#: What public-only output says instead of what the decision records say.
+WITHHELD = "no recorded decision counts for the exception"
 
 #: Built-in item IDs.
 CLASSIFY = "lifecycle.classify"
@@ -59,8 +66,12 @@ class Result:
         release_blocking: Whether the release gate checks the item.
         visibility: ``public`` or ``private``.
         fix: How to fix a gap, with templates filled in.
-        exception: The exception that applies, if any.
+        exception: The exception the spec records, if any; it counts only if
+            the status is ``excepted``.
         note: Extra information (e.g. an unused exception).
+        public_fix: Set if the last detail and the fix tell what the decision
+            records say; public-only output leaves that detail out and has
+            this fix instead.
     """
 
     repo: str
@@ -74,6 +85,19 @@ class Result:
     fix: dict[str, Any] = field(default_factory=dict)
     exception: dict[str, Any] | None = None
     note: str | None = None
+    public_fix: dict[str, Any] | None = None
+
+    def public(self) -> Result:
+        """Return the result without what the decision records say.
+
+        Returns:
+            A copy for public-only output.
+        """
+        exception = self.exception and self.exception | {"record": None}
+        if self.public_fix is None:
+            return replace(self, exception=exception)
+        details = [*self.details[:-1], WITHHELD]
+        return replace(self, details=details, fix=self.public_fix, exception=exception)
 
     def to_json(self) -> dict[str, Any]:
         """Return the result as JSON data.
@@ -110,6 +134,8 @@ class Run:
         expiring: Exceptions and confirmations that expire within 30 days.
         private_repos: Repositories that aren't public, or whose visibility
             couldn't be read; public-only output hides them entirely.
+        decisions: Where the decision records came from, if any were read.
+        decisions_named: Whether the spec names that place.
     """
 
     org: str
@@ -120,6 +146,8 @@ class Run:
     results: list[Result] = field(default_factory=list)
     expiring: list[dict[str, Any]] = field(default_factory=list)
     private_repos: set[str] = field(default_factory=set)
+    decisions: str | None = None
+    decisions_named: bool = False
 
     def exit_code(self) -> int:
         """Return the exit status of the run.
@@ -152,6 +180,7 @@ class Run:
                 repository that isn't public; count them per repository and
                 status instead, with all non-public repositories under one
                 key (``PRIVATE_REPOS``) so that their names don't appear.
+                Decision records may be private: leave out what they say.
 
         Returns:
             The run as a mapping (``format``, ``version`` and the fields).
@@ -159,13 +188,16 @@ class Run:
         results = self.results
         expiring = self.expiring
         private: dict[str, dict[str, int]] = {}
+        decisions = self.decisions
         if public_only:
+            if decisions and not self.decisions_named:
+                decisions = UNNAMED_RECORDS
             for result in results:
                 if self._hidden(result.repo, result.visibility):
                     key = PRIVATE_REPOS if result.repo in self.private_repos else result.repo
                     counts = private.setdefault(key, {})
                     counts[result.status] = counts.get(result.status, 0) + 1
-            results = [r for r in results if not self._hidden(r.repo, r.visibility)]
+            results = [r.public() for r in results if not self._hidden(r.repo, r.visibility)]
             expiring = [e for e in expiring if not self._hidden(e["repo"], e["visibility"])]
         return {
             "format": RESULTS_FORMAT,
@@ -176,6 +208,7 @@ class Run:
             "gate": self.gate,
             "tier": self.tier,
             "public_only": public_only,
+            "decisions": decisions,
             "results": [result.to_json() for result in results],
             "private_counts": private,
             "expiring": expiring,
@@ -228,6 +261,7 @@ class Engine:
         tier: str = "public",
         gate: str = "align",
         fetch: Fetcher = http_get_json,
+        decisions: Decisions | None = None,
     ) -> None:
         """Initialize the engine.
 
@@ -238,6 +272,8 @@ class Engine:
             tier: The highest tier the run can read.
             gate: ``release``, ``align`` or ``all``.
             fetch: The reader of public HTTPS APIs.
+            decisions: The owner's decision records; without them no
+                exception counts.
         """
         self.spec = spec
         self.gh = gh
@@ -245,6 +281,7 @@ class Engine:
         self.tier = tier
         self.gate = gate
         self._fetch = fetch
+        self._decisions = decisions
         self._cache: dict[str, Any] = {}
         self._listed_public: dict[str, bool] = {}
 
@@ -295,9 +332,9 @@ class Engine:
                 checks read it instead of the API.
             changed: Only check items whose ``paths`` match one of these
                 files (the soft gate on PRs); ``None`` for all items.
-            items: Only check the spec items with these IDs; ``None`` for
-                all. The built-in items (classify, archived, dormant) aren't
-                filtered.
+            items: Only check the items with these IDs; ``None`` for all.
+                The built-in lifecycle items (classify, archived, dormant)
+                aren't filtered.
             public_repos_only: Check nothing of a repository that isn't
                 public (it is only listed in ``private_repos``).
 
@@ -310,6 +347,8 @@ class Engine:
             date=self.today,
             gate=self.gate,
             tier=self.tier,
+            decisions=self._decisions.source if self._decisions else None,
+            decisions_named=self.spec.decisions is not None,
         )
         for entry, unknown in self.targets(names):
             ctx = self._context(entry, clone)
@@ -336,7 +375,7 @@ class Engine:
                 run.results.append(self._archived(ctx))
             if entry.status == "dormant" and changed is None and self.gate != "release":
                 run.results.append(self._dormant(ctx))
-            for item in self.spec.items:
+            for item in self.spec.checked_items:
                 if items is not None and item.id not in items:
                     continue
                 result = self._result(ctx, item, clone, changed)
@@ -501,15 +540,7 @@ class Engine:
             release_blocking=item.release_blocking,
             visibility=item.visibility,
             fix=self._fix(ctx, item),
-            exception=(
-                {
-                    "reason": exception.reason,
-                    "decision": exception.decision,
-                    "expires": exception.expires.isoformat(),
-                }
-                if exception
-                else None
-            ),
+            exception=self._exception(exception) if exception else None,
         )
         if not self.spec.applies(item, entry):
             return result if self.gate == "all" else None
@@ -546,11 +577,53 @@ class Engine:
                 )
         elif exception is None:
             result.status = GAP
-        elif exception.expires >= self.today:
-            result.status = EXCEPTED
         else:
-            result.status = EXPIRED
+            self._judge(result, item, exception)
         return result
+
+    def _exception(self, exception: PolicyException) -> dict[str, Any]:
+        """Return an exception as JSON data, with its decision's record.
+
+        Args:
+            exception: The exception.
+
+        Returns:
+            The fields; ``record`` is ``None`` without a recorded decision.
+        """
+        found = self._decisions
+        decision = found.records.get(exception.decision) if found else None
+        return {
+            "reason": exception.reason,
+            "decision": exception.decision,
+            "expires": exception.expires.isoformat(),
+            "record": decision.to_json() if decision else None,
+        }
+
+    def _judge(self, result: Result, item: Item, exception: PolicyException) -> None:
+        """Set the status of a gap that has an exception.
+
+        Only a decision of the owner that approves this exception makes the
+        gap ``excepted``; everything else stays a gap.
+
+        Args:
+            result: The result, with the gaps as details; changed in place.
+            item: The item.
+            exception: The exception.
+        """
+        decision = decide(exception, result.repo, self._decisions)
+        question = undecided_fix(result.repo, item, exception, result.fix, self.today)
+        if isinstance(decision, Undecided):
+            result.status = GAP
+            result.details = [*result.details, f"undecided: {decision.why}"]
+            result.fix = question
+            result.public_fix = question if decision.from_records else None
+        elif not decision.approved:
+            result.status = GAP
+            declined = f"decision {exception.decision} declines the exception"
+            result.details = [*result.details, declined]
+            result.public_fix = question
+        else:
+            result.status = EXCEPTED if exception.expires >= self.today else EXPIRED
 
     def _fix(self, ctx: Context, item: Item) -> dict[str, Any]:
         """Return an item's fix with the templates filled for the repository.

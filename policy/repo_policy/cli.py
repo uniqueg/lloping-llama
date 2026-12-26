@@ -14,6 +14,7 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
+from repo_policy.decisions import load_decisions
 from repo_policy.engine import GATES, Engine
 from repo_policy.files import changed_paths
 from repo_policy.gh import Fetcher, Gh, GhError, http_get_json
@@ -58,6 +59,12 @@ def _parser() -> argparse.ArgumentParser:
         "--paths-from",
         metavar="BASE",
         help="only items whose paths the clone changed against BASE (needs --clone)",
+    )
+    check.add_argument(
+        "--decisions",
+        metavar="gh:OWNER/REPO/PATH",
+        help="the owner's decision records, read from the default branch; without them no "
+        "exception counts",
     )
     check.add_argument("--format", choices=("md", "json", "github"), default="md")
     check.add_argument(
@@ -148,7 +155,13 @@ def _check(args: argparse.Namespace, gh: Gh, today: datetime.date, fetch: Fetche
         return 2
     spec = load(args.spec, gh, today)
     changed = changed_paths(args.clone, args.paths_from) if args.paths_from else None
-    engine = Engine(spec, gh, today, tier=args.tier, gate=args.gate, fetch=fetch)
+    if args.decisions and spec.decisions and args.decisions != spec.decisions:
+        print(f"error: the spec reads decisions from {spec.decisions} only", file=sys.stderr)
+        return 2
+    decisions = load_decisions(args.decisions, gh, today) if args.decisions else None
+    engine = Engine(
+        spec, gh, today, tier=args.tier, gate=args.gate, fetch=fetch, decisions=decisions
+    )
     run = engine.run(args.repo, clone=args.clone, changed=changed)
     # Annotations land in Actions logs, which may be public
     data = run.to_json(public_only=args.public_only or args.format == "github")

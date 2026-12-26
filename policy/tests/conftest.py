@@ -22,6 +22,7 @@ HERE = Path(__file__).parent
 FIXTURES = HERE / "fixtures"
 EXAMPLES = HERE.parent / "examples"
 SAMPLE_SPEC = EXAMPLES / "repo-policy.yaml"
+SAMPLE_DECISIONS = EXAMPLES / "decisions.yaml"
 
 
 class FakeRunner:
@@ -186,6 +187,43 @@ def item_data(**changes: Any) -> dict[str, Any]:  # noqa: ANN401
     return data
 
 
+#: Where :func:`serve_decisions` puts the decision records.
+DECISIONS = f"gh:{ORG}/records/decisions.yaml"
+
+
+def decision_data(**changes: Any) -> dict[str, Any]:  # noqa: ANN401
+    """Return a decision that excepts ``alpha`` from ``release.workflow``.
+
+    Args:
+        changes: Fields to replace.
+
+    Returns:
+        The decision record.
+    """
+    return {
+        "question": "Is alpha excepted from release.workflow?",
+        "repos": ["alpha"],
+        "items": ["release.workflow"],
+        "approved": True,
+        "by": "alice",
+        "date": "2026-11-20",
+        "expires": "2027-01-15",
+        **changes,
+    }
+
+
+def serve_decisions(runner: FakeRunner, records: dict[str, Any]) -> None:
+    """Answer the requests for the decision records at :data:`DECISIONS`.
+
+    Args:
+        runner: The fake runner.
+        records: The decisions, by ID.
+    """
+    runner.json(f"repos/{ORG}/records", {"private": True, "default_branch": "main"})
+    text = json.dumps({"version": 1, "decisions": records})  # JSON is YAML
+    runner.raw(f"{ORG}/records", "decisions.yaml", "main", text)
+
+
 def make_spec(data: dict[str, Any], source: SpecSource | None = None) -> Spec:
     """Parse spec data as of :data:`TODAY`.
 
@@ -274,4 +312,7 @@ def recorded(runner: FakeRunner) -> FakeRunner:
     """
     for name in RECORDED:
         runner.load(name)
+    serve_decisions(runner, {})
+    text = SAMPLE_DECISIONS.read_text(encoding="utf-8")
+    runner.raw(f"{ORG}/records", "decisions.yaml", "main", text)
     return runner

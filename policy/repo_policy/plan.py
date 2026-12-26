@@ -10,6 +10,7 @@ from __future__ import annotations
 from typing import Any
 
 from repo_policy.engine import EXCEPTED, FAILING, NOT_CHECKED, RESULTS_FORMAT, RESULTS_VERSION
+from repo_policy.fixes import fix_text
 from repo_policy.report import _details
 
 
@@ -120,4 +121,6 @@ def _entry(kind: str, result: dict[str, Any]) -> str:
         return f"{head}. Where: {fix['path']}"
     if kind == "agent-pr":
         return f"{head} ({fix.get('lane', 'full')} lane)"
+    if "question" in fix:
+        return f"{head}. {fix_text(fix)}"
     return head
