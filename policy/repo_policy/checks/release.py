@@ -92,8 +92,8 @@ def check_first_release(ctx: Context, item: Item) -> list[str]:
     return [f"the recorded dry run {link[0]} doesn't count: {'; '.join(problems)}"]
 
 
-def _tag_exists(ctx: Context, repo: str, tag: str) -> bool:
-    """Return whether a repository has a tag (a run names tags and branches alike).
+def _tag_commit(ctx: Context, repo: str, tag: str) -> str | None:
+    """Return the commit of a tag (a run names tags and branches alike).
 
     Args:
         ctx: The repository context, for its API client.
@@ -101,15 +101,17 @@ def _tag_exists(ctx: Context, repo: str, tag: str) -> bool:
         tag: The tag name.
 
     Returns:
-        Whether it exists.
+        The SHA, or ``None`` if there is no such tag.
     """
     try:
-        ctx.gh.json(f"repos/{repo}/git/ref/tags/{urllib.parse.quote(tag)}")
+        target = ctx.gh.json(f"repos/{repo}/git/ref/tags/{urllib.parse.quote(tag)}")["object"]
     except GhError as error:
         if error.status != 404:
             raise
-        return False
-    return True
+        return None
+    if target["type"] == "tag":  # annotated
+        target = ctx.gh.json(f"repos/{repo}/git/tags/{target['sha']}")["object"]
+    return str(target["sha"])
 
 
 def _run_problems(ctx: Context, fork: str, run_id: str) -> list[str]:
@@ -144,8 +146,11 @@ def _run_problems(ctx: Context, fork: str, run_id: str) -> list[str]:
     tag = run["head_branch"] or ""
     if not fnmatch.fnmatchcase(tag, release.tag_pattern):
         problems.append(f"it ran on `{tag}`, which isn't a tag like `{release.tag_pattern}`")
-    elif not _tag_exists(ctx, fork, tag):
-        problems.append(f"`{fork}` has no tag `{tag}` (keep the test tag until the first release)")
+    elif _tag_commit(ctx, fork, tag) != run["head_sha"]:
+        problems.append(
+            f"`{fork}` has no tag `{tag}` on the run's commit (keep the test tag until the first "
+            "release)"
+        )
     if run["conclusion"] != "success":
         problems.append(f"its conclusion is {run['conclusion']} (want success)")
     return problems

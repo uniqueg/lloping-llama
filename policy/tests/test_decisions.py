@@ -213,6 +213,18 @@ def test_decision_term(gh: Gh, runner: FakeRunner) -> None:
     )
 
 
+def test_decision_without_or_with_long_term(gh: Gh, runner: FakeRunner) -> None:
+    """A decision holds for 6 months at most, whatever its own term says."""
+    for record in (
+        decision_data(date="2026-07-14", expires="2099-12-31"),
+        {k: v for k, v in decision_data(date="2026-07-14").items() if k != "expires"},
+    ):
+        _assert_undecided(
+            _result(gh, runner, _spec(decision="D-7"), {"D-7": record}),
+            "decision D-7 holds until 2027-01-14, the exception until 2027-01-15",
+        )
+
+
 def test_expired_undecided(gh: Gh, runner: FakeRunner) -> None:
     """The question on an expired entry asks for a new date."""
     result = _result(gh, runner, _spec(expires="2026-11-30", decision="D-7"))
@@ -227,6 +239,7 @@ def test_public_only_withholds_the_outcome(
     run = _run(gh, runner, _spec(decision="D-7"), {"D-7": decision_data(**change)})
     data = run.to_json(public_only=True)
     assert data["results"][0]["details"][-1] == "no recorded decision counts for the exception"
+    assert data["results"][0]["fix"]["class"] == "exception"
     assert data["decisions"] == UNNAMED_RECORDS
     assert "claimed exception until 2027-01-15, D-7 (alice" in render_markdown(run.to_json())
     assert "alice" not in render_markdown(data)
@@ -236,7 +249,12 @@ def test_public_only_withholds_the_outcome(
 
 def test_declined(gh: Gh, runner: FakeRunner) -> None:
     """A decision against the exception leaves an ordinary gap."""
-    result = _result(gh, runner, _spec(decision="D-7"), {"D-7": decision_data(approved=False)})
+    result = _result(
+        gh,
+        runner,
+        _spec(decision="D-7"),
+        {"D-7": decision_data(approved=False, expires="2026-11-20")},
+    )
     assert (result.status, result.fix["class"]) == ("gap", "agent-pr")
     assert result.details[-1] == "decision D-7 declines the exception"
 
@@ -272,7 +290,7 @@ def test_public_only_hides_the_record(gh: Gh, runner: FakeRunner) -> None:
 def test_reports(gh: Gh, runner: FakeRunner) -> None:
     """Reports quote the decision; plans ask the undecided question."""
     data = _run(gh, runner, _spec(decision="D-7"), {"D-7": decision_data()}).to_json()
-    quoted = f'D-7 (alice, 2026-11-20, "Is alpha excepted from {ITEM}?", {DECISIONS})'
+    quoted = f'D-7 (alice, 2026-11-20, valid until 2027-01-15, "Is alpha excepted from {ITEM}?", {DECISIONS})'
     assert quoted in render_markdown(data)
     assert quoted in render_plan(data, "alpha")
     data = _run(gh, runner, _spec(decision="D-7"), None).to_json()
@@ -288,7 +306,7 @@ def test_reports(gh: Gh, runner: FakeRunner) -> None:
     [
         ("decisions.yaml", "must be gh:"),
         (f"{DECISIONS}@my-branch", "must be gh:"),
-        (f"gh:{ORG}/records/none.yaml", "not found"),
+        (f"gh:{ORG}/records/none.yaml", "file not found"),
         (f"gh:{ORG}/secret/decisions.yaml", "HTTP 404"),
     ],
 )
@@ -303,6 +321,8 @@ def test_records_location(gh: Gh, runner: FakeRunner, location: str, message: st
     "text",
     [
         "a: [",
+        "version: 1\ndecisions: {D-7: {question: Is a excepted: secret}}",
+        yaml.safe_dump({"version": 1, "decisions": {"D-7": decision_data(question=["secret"])}}),
         "date: 2026-02-30",
         "[]",
         yaml.safe_dump({"version": 1, "decisions": {"D-7": {"question": "q"}}}),
@@ -316,8 +336,11 @@ def test_invalid_records(gh: Gh, runner: FakeRunner, text: str) -> None:
     """Records that can't be read as decisions are refused."""
     serve_decisions(runner, {})
     runner.raw(f"{ORG}/records", "decisions.yaml", "main", text)
-    with pytest.raises(SpecError):
+    with pytest.raises(SpecError) as error:
         load_decisions(DECISIONS, gh)
+    # The records may be private, and errors land in public logs
+    for quoted in ("records/decisions", "secret", "excepted", "yes", "owner"):
+        assert quoted not in str(error.value)
 
 
 def test_cli(gh: Gh, runner: FakeRunner, tmp_path: Any, capsys: Any) -> None:  # noqa: ANN401

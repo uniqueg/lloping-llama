@@ -63,8 +63,9 @@ def undecided_fix(
         ),
         "options": [
             f"meet the item: {fix_text(fix)}",
-            f"except it: the owner records a decision whose question names `{repo}` and "
-            f"`{item.id}`, and the exception cites its ID and ends no later",
+            f"except it: the owner records an approved decision whose question, `repos` and "
+            f"`items` name `{repo}` and `{item.id}`, and the exception cites its ID and ends no "
+            "later",
         ],
         "recommendation": "(a), unless the owner confirms the reason given",
     }

@@ -13,7 +13,7 @@
       "propertyNames": {"type": "string", "pattern": "^([A-Za-z]+-?[0-9]+|https://\\S+)$"},
       "additionalProperties": {
         "type": "object",
-        "required": ["question", "repos", "items", "approved", "by", "date", "expires"],
+        "required": ["question", "repos", "items", "approved", "by", "date"],
         "additionalProperties": false,
         "properties": {
           "question": {"type": "string", "minLength": 1, "description": "The question as the owner answered it; it names the repositories and the policy items."},
@@ -22,7 +22,7 @@
           "approved": {"type": "boolean", "description": "Whether the owner approved the exception."},
           "by": {"type": "string", "minLength": 1, "description": "Who decided."},
           "date": {"type": "string", "format": "date", "pattern": "^\\d{4}-\\d{2}-\\d{2}$"},
-          "expires": {"type": "string", "format": "date", "pattern": "^\\d{4}-\\d{2}-\\d{2}$", "description": "The last day an exception may cite the decision."}
+          "expires": {"type": "string", "format": "date", "pattern": "^\\d{4}-\\d{2}-\\d{2}$", "description": "The last day an exception may cite the decision; at most, and by default, 6 months after its date."}
         }
       }
     }

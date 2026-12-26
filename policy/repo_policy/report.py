@@ -70,7 +70,8 @@ def _details(result: dict[str, Any]) -> str:
         if record := exception.get("record"):
             # Quoted in full, so that a decision nobody made stands out
             decision += (
-                f' ({record["by"]}, {record["date"]}, "{record["question"]}", {record["source"]})'
+                f" ({record['by']}, {record['date']}, valid until {record['expires']}, "
+                f'"{record["question"]}", {record["source"]})'
             )
         kind = "exception" if result["status"] in (EXCEPTED, EXPIRED) else "claimed exception"
         parts.append(f"{kind} until {exception['expires']}{decision}: {exception['reason']}")

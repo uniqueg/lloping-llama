@@ -392,12 +392,18 @@ def add_months(day: datetime.date, months: int) -> datetime.date:
     )
 
 
-def schema_problems(data: Any, name: str) -> list[str]:  # noqa: ANN401 (parsed YAML)
+def schema_problems(
+    data: Any,  # noqa: ANN401 (parsed YAML)
+    name: str,
+    quote: bool = True,
+) -> list[str]:
     """Validate data against a JSON Schema of this package.
 
     Args:
         data: The data, with dates as ISO strings.
         name: The schema's name, e.g. ``repo-policy``.
+        quote: Whether messages may quote the data; otherwise they only name
+            the rule that is violated.
 
     Returns:
         One line per violation, with its location.
@@ -409,18 +415,18 @@ def schema_problems(data: Any, name: str) -> list[str]:  # noqa: ANN401 (parsed 
         json.loads(text), format_checker=jsonschema.Draft202012Validator.FORMAT_CHECKER
     )
     return [
-        f"{'.'.join(str(part) for part in error.absolute_path) or 'top level'}: {error.message}"
+        f"{'.'.join(str(part) for part in error.absolute_path) or 'top level'}: "
+        + (error.message if quote else f"violates `{error.validator}` of the schema")
         for error in sorted(validator.iter_errors(data), key=lambda e: list(e.absolute_path))
     ]
 
 
-def read_yaml(text: str, label: str, loader: type[yaml.SafeLoader] = yaml.SafeLoader) -> Any:  # noqa: ANN401 (parsed YAML)
+def read_yaml(text: str, label: str) -> Any:  # noqa: ANN401 (parsed YAML)
     """Parse YAML text.
 
     Args:
         text: The text.
         label: Where it was read from, for messages.
-        loader: The safe loader to use.
 
     Returns:
         The parsed value.
@@ -429,7 +435,7 @@ def read_yaml(text: str, label: str, loader: type[yaml.SafeLoader] = yaml.SafeLo
         SpecError: If the text isn't valid YAML.
     """
     try:
-        return yaml.load(text, Loader=loader)  # noqa: S506 (a SafeLoader)
+        return yaml.safe_load(text)
     except yaml.YAMLError as error:
         raise SpecError([f"{label}: invalid YAML: {error}"]) from error
     except ValueError as error:  # e.g. an impossible unquoted date (2026-02-30)

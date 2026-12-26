@@ -69,8 +69,9 @@ class Result:
         exception: The exception the spec records, if any; it counts only if
             the status is ``excepted``.
         note: Extra information (e.g. an unused exception).
-        withhold: Whether the last detail tells what the decision records
-            say, which public-only output leaves out.
+        public_fix: Set if the last detail and the fix tell what the decision
+            records say; public-only output leaves that detail out and has
+            this fix instead.
     """
 
     repo: str
@@ -84,7 +85,7 @@ class Result:
     fix: dict[str, Any] = field(default_factory=dict)
     exception: dict[str, Any] | None = None
     note: str | None = None
-    withhold: bool = False
+    public_fix: dict[str, Any] | None = None
 
     def public(self) -> Result:
         """Return the result without what the decision records say.
@@ -92,11 +93,11 @@ class Result:
         Returns:
             A copy for public-only output.
         """
-        return replace(
-            self,
-            details=[*self.details[:-1], WITHHELD] if self.withhold else self.details,
-            exception=self.exception and self.exception | {"record": None},
-        )
+        exception = self.exception and self.exception | {"record": None}
+        if self.public_fix is None:
+            return replace(self, exception=exception)
+        details = [*self.details[:-1], WITHHELD]
+        return replace(self, details=details, fix=self.public_fix, exception=exception)
 
     def to_json(self) -> dict[str, Any]:
         """Return the result as JSON data.
@@ -610,16 +611,17 @@ class Engine:
             exception: The exception.
         """
         decision = decide(exception, result.repo, self._decisions)
+        question = undecided_fix(result.repo, item, exception, result.fix, self.today)
         if isinstance(decision, Undecided):
             result.status = GAP
             result.details = [*result.details, f"undecided: {decision.why}"]
-            result.withhold = decision.from_records
-            result.fix = undecided_fix(result.repo, item, exception, result.fix, self.today)
+            result.fix = question
+            result.public_fix = question if decision.from_records else None
         elif not decision.approved:
             result.status = GAP
             declined = f"decision {exception.decision} declines the exception"
             result.details = [*result.details, declined]
-            result.withhold = True
+            result.public_fix = question
         else:
             result.status = EXCEPTED if exception.expires >= self.today else EXPIRED
 

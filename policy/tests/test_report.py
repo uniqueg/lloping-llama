@@ -45,7 +45,7 @@ def test_markdown(data: dict[str, Any]) -> None:
         "| `branching.model` main only, or dev (default) + main | excepted | no branching model "
         "matches: model 1 (main): default `dev` (want `main`); `dev` exists \\| "
         "model 2 (dev, main): `main` is not an ancestor of `dev`; exception until 2027-03-31, "
-        'D-1 (alice, 2026-10-05, "Is `ui` excepted from `branching.model` (extra deployment '
+        'D-1 (alice, 2026-10-05, valid until 2027-03-31, "Is `ui` excepted from `branching.model` (extra deployment '
         f'branches) until the maintainers agree on a migration?", {DECISIONS}): Extra deployment '
         "branches until the maintainers agree on a migration | owner: `git push "
         "git@github.com:example-org/ui.git <sha>:main` |"

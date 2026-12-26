@@ -165,8 +165,9 @@ reserved. The owner can except a repository from them like from any item (see
   release workflow in a fork, on a test tag (see [Releases](releases.md#dry-runs)). Record it as a
   confirmation of `release.dry-run` whose `evidence` holds the link of the workflow run. The engine
   reads that run and counts it only if it belongs to a fork of the repository, ran the release
-  workflow, was started by a push of a tag that matches `tag_pattern` and still exists, and
-  succeeded: keep the fork, the run and the tag until the first release. The first published release
+  workflow, was started by a push of a tag that matches `tag_pattern` and is still on the run's
+  commit, and succeeded: keep the fork, the run and the tag until the first release. GitHub doesn't
+  tell a pushed tag from a branch of the same name on the same commit. The first published release
   closes the item.
 
   ```yaml
@@ -234,8 +235,8 @@ decisions:
   neighbouring topic, or for another repository, doesn't count;
 - `items` and `repos` list them too, because a question can mention a name in passing (a decision
   covers each of its items for each of its repositories; otherwise record two decisions);
-- the exception's `expires` isn't later than the decision's, so that extending an exception needs a
-  new decision;
+- the exception's `expires` isn't later than 6 months after the decision's `date`, or than its
+  `expires` (optional) if that is earlier, so that extending an exception needs a new decision;
 - the owner approved it (`approved: true`).
 
 Otherwise the gap stays a `gap`. If the owner declined, it keeps its own fix class. In every other
@@ -249,7 +250,8 @@ Reports therefore quote the question, who decided, the date and the source, so t
 owner never made stands out, and the repository's history shows who added it. Protect that file as
 the spec itself (for example with a code owner), and name its place in the spec (`decisions`), so
 that a run can't be pointed at other records. As the records may be private, output made with
-`--public-only` leaves out the quotes and why a recorded decision doesn't count; it names the place
+`--public-only` leaves out the quotes and why a recorded decision doesn't count (a declined
+exception looks undecided there), and error messages never quote the records; it names the place
 of the records only if the spec does, and otherwise says that it is withheld.
 
 More rules:

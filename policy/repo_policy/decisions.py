@@ -4,11 +4,13 @@ An exception counts only with a recorded decision: the spec cites an ID, and
 the records say what was asked and whether it was approved. The records are
 read from the default branch of a GitHub repository only. A local file or
 another branch could be written in passing by whoever wants the exception;
-the default branch shows who added a decision, and when.
+the default branch shows who added a decision, and when. The records may be
+private: error messages never quote them or say where they are.
 """
 
 from __future__ import annotations
 
+import datetime
 import re
 from collections import Counter
 from collections.abc import Hashable
@@ -19,11 +21,12 @@ import yaml
 
 from repo_policy.gh import Gh, GhError
 from repo_policy.spec import (
+    MAX_EXCEPTION_MONTHS,
     PolicyException,
     SpecError,
+    add_months,
     normalize_dates,
     parse_date,
-    read_yaml,
     schema_problems,
 )
 
@@ -66,8 +69,9 @@ class Decision:
         approved: Whether the owner approved the exception.
         by: Who decided.
         date: When (ISO).
-        expires: The last day an exception may cite it (ISO).
         source: The records it was read from.
+        expires: The last day an exception may cite it (ISO), if limited to
+            less than the longest term of an exception.
     """
 
     question: str
@@ -76,8 +80,18 @@ class Decision:
     approved: bool
     by: str
     date: str
-    expires: str
     source: str
+    expires: str | None = None
+
+    def until(self) -> datetime.date:
+        """Return the last day an exception may cite the decision.
+
+        Returns:
+            The longest term of an exception after the decision's date, or
+            ``expires`` if that is earlier.
+        """
+        longest = add_months(parse_date(self.date), MAX_EXCEPTION_MONTHS)
+        return min(longest, parse_date(self.expires)) if self.expires else longest
 
     def to_json(self) -> dict[str, str]:
         """Return what reports quote of the decision.
@@ -89,7 +103,7 @@ class Decision:
             "question": self.question,
             "by": self.by,
             "date": self.date,
-            "expires": self.expires,
+            "expires": self.until().isoformat(),
             "source": self.source,
         }
 
@@ -139,21 +153,28 @@ def load_decisions(location: str, gh: Gh) -> Decisions:
     if match is None:
         raise SpecError(
             [
-                f"{location}: decision records must be gh:<owner>/<repo>/<path>, read from the "
-                "default branch (no local file, no ref)"
+                "decision records must be gh:<owner>/<repo>/<path>, read from the default "
+                "branch (no local file, no ref)"
             ]
         )
     try:
         branch = gh.json(f"repos/{match['repo']}")["default_branch"]
         text = gh.raw_file(match["repo"], match["path"], branch)
     except GhError as error:
-        raise SpecError([f"{location}: {error.message}"]) from error
+        raise SpecError([f"decision records: {error.message}"]) from error
     if text is None:
-        raise SpecError([f"{location}: not found on {branch}"])
-    data = normalize_dates(read_yaml(text, location, _UniqueKeyLoader))
-    problems = schema_problems(data, "decisions")
+        raise SpecError(["decision records: file not found"])
+    try:
+        raw = yaml.load(text, Loader=_UniqueKeyLoader)  # noqa: S506 (a SafeLoader)
+    except (yaml.YAMLError, ValueError) as error:  # ValueError: an impossible date
+        mark = getattr(error, "problem_mark", None)
+        where = f" (line {mark.line + 1})" if mark else ""
+        # Not chained: the original message quotes the records
+        raise SpecError([f"decision records: invalid YAML or duplicate key{where}"]) from None
+    data = normalize_dates(raw)
+    problems = schema_problems(data, "decisions", quote=False)
     if problems:
-        raise SpecError([f"{location}: {problem}" for problem in problems])
+        raise SpecError([f"decision records: {problem}" for problem in problems])
     records = data["decisions"].items()
     return Decisions(location, {key: Decision(**value, source=location) for key, value in records})
 
@@ -209,9 +230,9 @@ def decide(
             f"decision {cited} isn't about `{exception.item}` of `{repo}` (its `items`, `repos`)",
             from_records=True,
         )
-    if exception.expires > parse_date(decision.expires):
+    if decision.approved and exception.expires > decision.until():
         return Undecided(
-            f"decision {cited} holds until {decision.expires}, the exception until "
+            f"decision {cited} holds until {decision.until()}, the exception until "
             f"{exception.expires}",
             from_records=True,
         )

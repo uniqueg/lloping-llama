@@ -13,6 +13,7 @@ from repo_policy.spec import DRY_RUN, READINESS, SpecError
 
 ALPHA = f"repos/{ORG}/alpha"
 FORK = "alice/alpha"
+TAG = {"object": {"type": "commit", "sha": "a" * 40}}
 RUN = f"https://github.com/{FORK}/actions/runs/42"
 
 
@@ -130,9 +131,10 @@ def _fork_run(runner: FakeRunner, **changes: Any) -> None:  # noqa: ANN401
     """
     runner.json(f"{ALPHA}/releases?per_page=100", [])
     runner.json(f"repos/{FORK}", {"fork": True, "source": {"full_name": f"{ORG}/alpha"}})
-    runner.json(f"repos/{FORK}/git/ref/tags/v0.0.1-test", {"ref": "refs/tags/v0.0.1-test"})
+    runner.json(f"repos/{FORK}/git/ref/tags/v0.0.1-test", TAG)
     run = {
         "event": "push",
+        "head_sha": "a" * 40,
         "conclusion": "success",
         "head_branch": "v0.0.1-test",
         "path": ".github/workflows/release.yml",
@@ -201,6 +203,18 @@ def test_dry_run_in_fork_of_a_fork(gh: Gh, runner: FakeRunner) -> None:
     origins = {"parent": {"full_name": f"{ORG}/alpha"}, "source": {"full_name": "upstream/alpha"}}
     runner.json(f"repos/{FORK}", origins)
     assert _check(gh, DRY_RUN, confirmations=_dry_run()).status == "ok"
+
+
+def test_dry_run_tag_commit(gh: Gh, runner: FakeRunner) -> None:
+    """The tag must be on the run's commit; annotated tags are resolved."""
+    _fork_run(runner)
+    tag = f"repos/{FORK}/git/ref/tags/v0.0.1-test"
+    runner.json(tag, {"object": {"type": "tag", "sha": "c" * 40}})
+    runner.json(f"repos/{FORK}/git/tags/{'c' * 40}", TAG)
+    assert _check(gh, DRY_RUN, confirmations=_dry_run()).status == "ok"
+    runner.json(tag, {"object": {"type": "commit", "sha": "b" * 40}})
+    [detail] = _check(gh, DRY_RUN, confirmations=_dry_run()).details
+    assert "has no tag `v0.0.1-test` on the run's commit" in detail
 
 
 def test_dry_run_tag_unreadable(gh: Gh, runner: FakeRunner) -> None:
