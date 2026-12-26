@@ -404,7 +404,8 @@ quota_guard.py  PreToolUse (Agent, Task,   python3 (3.10+); the  refuses new age
 ```
 
 How much quota is left? `quota-limit show` prints both cutoffs and both current readings (used
-percentage and reset time, or why there is none: no reading yet, stale with its age, unknown).
+percentage and reset time, or why there is none: no reading yet, stale with its age, window
+reset since the last reading, unknown).
 
 Agents that keep starting near the end of a quota can use it up: at the weekly limit you can't
 send a last message, and at the 5-hour limit every session of the profile stops mid-work. The
@@ -434,13 +435,13 @@ guard enforces a cutoff for each limit instead of leaving it to a rule:
   follows every limit above its cutoff, so a 5-hour crossing after the hard weekly one keeps the
   weekly wind-down. If Claude Code passes a subagent's `agent_id` to the hook (not yet confirmed
   in a live session), each subagent gets its own notice; otherwise subagents share the session's.
-- At session start (also after `/clear` and compaction), the session gets one line of context
-  with the current weekly and 5-hour readings and the command `quota-limit show`, e.g.
-  `quota at session start: weekly 61 %, resets at 06:00 (in 75 h 3 min); 5-hour 42 %, resets at
-  14:30 (in 2 h 5 min)`. Without any reading it says that none exists yet; a reading the status
-  line hasn't refreshed for 15 minutes is called stale, with its age; a broken one is unknown,
-  with the reason. The line reads only local files and never fails the start: any error gives
-  no line.
+- At session start (also on resume, after `/clear` and compaction), the session gets one line of
+  context with the current weekly and 5-hour readings and the command `quota-limit show`, e.g.
+  `lloping-llama quota_guard: quota at session start: weekly 61 %, resets at 06:00 (in 75 h 3
+  min); 5-hour 42 %, resets at 14:30 (in 2 h 5 min). ...`. Without any reading it says `no quota
+  reading yet` and names the command; a reading the status line hasn't refreshed for 15 minutes
+  is called stale, with its age; a broken one is unknown, with the reason. The line reads only
+  local files and never fails the start: any error gives no line.
 
 The percentages come from the status line, which writes each session's readings with a
 timestamp to `quota-<profile>/<session id>.json` (weekly) and `quota5h-<profile>/<session

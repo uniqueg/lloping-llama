@@ -1429,3 +1429,12 @@ def test_cli_show_stale_reading(env: dict[str, str]) -> None:
 def test_duration(seconds: float, text: str) -> None:
     """Ages are rounded down, in at most two units."""
     assert guard.duration(seconds) == text
+
+
+@pytest.mark.parametrize("quota", [guard.WEEKLY, guard.FIVE_HOUR])
+def test_start_window_reset(env: dict[str, str], quota: guard.Quota) -> None:
+    """A fresh reading whose window has reset says so, not "no such limit"."""
+    reading(env, 99, resets_in=-600, quota=quota)
+    line = start(env) or ""
+    assert f"{quota.label} reset since the last reading" in line
+    assert "no such limit" not in line.split(";")[0 if quota is guard.WEEKLY else 1]

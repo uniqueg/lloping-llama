@@ -142,12 +142,17 @@ class Usage(NamedTuple):
         warning: A one-line reason why there is no current reading, or None if that is normal.
         seen_at: The file time of the newest reading of the limit (current or not), or None if
             there is none.
+        missing: True if the limit has no reading at all and that is not normal (the weekly
+            limit without readings, in a safe status directory).
+        window_reset: True if the window has reset since the last current reading.
     """
 
     percent: float | None
     resets_at: float | None
     warning: str | None
     seen_at: float | None = None
+    missing: bool = False
+    window_reset: bool = False
 
 
 class Limit(NamedTuple):
@@ -336,12 +341,14 @@ class Reading(NamedTuple):
         resets_at: When its window resets, or None.
         problem: Why it doesn't count (one line), or None.
         broken: True if it is unreadable; False if it is only out of date.
+        reset: True if its window has reset since the reading.
     """
 
     percent: float | None
     resets_at: float | None = None
     problem: str | None = None
     broken: bool = False
+    reset: bool = False
 
 
 def _reading(path: Path, now: float, quota: Quota) -> Reading:
@@ -378,23 +385,24 @@ def _reading(path: Path, now: float, quota: Quota) -> Reading:
         return Reading(None, problem=NOT_CURRENT.format(label=quota.label))
     if reset_at is not None and reset_at <= now:
         return Reading(
-            None, problem=f"the {quota.label} window has reset since the last quota reading"
+            None,
+            problem=f"the {quota.label} window has reset since the last quota reading",
+            reset=True,
         )
     return Reading(percent, reset_at)
 
 
-def no_reading(env: Mapping[str, str], quota: Quota) -> str:
-    """Say that a limit has no reading at all.
+def readings_dir(env: Mapping[str, str], quota: Quota) -> Path:
+    """Return the profile's folder of readings of one limit.
 
     Args:
         env: The environment.
         quota: The limit.
 
     Returns:
-        The warning, naming the folder of the limit's readings.
+        ``<status dir>/<folder>-<profile>``.
     """
-    readings = status_dir(env) / f"{quota.folder}-{profile_name(env)}"
-    return f"no reading of the {quota.label} quota yet ({readings} has none)"
+    return status_dir(env) / f"{quota.folder}-{profile_name(env)}"
 
 
 def read_usage(env: Mapping[str, str], now: float, quota: Quota) -> Usage:
@@ -414,7 +422,7 @@ def read_usage(env: Mapping[str, str], now: float, quota: Quota) -> Usage:
         None when the reading is only missing or out of date.
     """
     folder = status_dir(env)
-    readings = folder / f"{quota.folder}-{profile_name(env)}"
+    readings = readings_dir(env, quota)
     for path in (folder, readings):
         if dir_state(path) == "unsafe":
             return Usage(
@@ -451,11 +459,14 @@ def read_usage(env: Mapping[str, str], now: float, quota: Quota) -> Usage:
     for reading in problems:
         if reading.broken:
             return Usage(None, None, reading.problem, seen)
+    reset = any(reading.reset for reading in problems)
     if quota.optional:
-        return Usage(None, None, None, seen)
+        return Usage(None, None, None, seen, window_reset=reset)
     if problems:
-        return Usage(None, None, problems[-1].problem, seen)
-    return Usage(None, None, no_reading(env, quota), seen)
+        return Usage(None, None, problems[-1].problem, seen, window_reset=reset)
+    return Usage(
+        None, None, f"no reading of the {quota.label} quota yet ({readings} has none)", seen, True
+    )
 
 
 def _limit_file(env: Mapping[str, str], session: object) -> dict[str, Any]:
@@ -576,6 +587,8 @@ def usage_text(usage: Usage, now: float) -> str:
         return f"{fmt(usage.percent)} %" + (f", resets{reset}" if reset else "")
     if usage.seen_at is not None and now - usage.seen_at > STALE_AFTER:
         return f"stale (the last reading is {duration(now - usage.seen_at)} old)"
+    if usage.window_reset:
+        return "reset since the last reading (a new window has started)"
     if usage.warning is not None:
         return f"unknown ({usage.warning})"
     return "no current reading (no such limit, or not read yet)"
@@ -595,10 +608,8 @@ def start_line(env: Mapping[str, str], now: float) -> str:
     usages = [(quota, read_usage(env, now, quota)) for quota in QUOTAS]
     show = "`quota-limit show` prints the current readings and cutoffs (how much quota is left)"
     if all(
-        usage.percent is None
-        and usage.seen_at is None
-        and usage.warning in (None, no_reading(env, quota))
-        for quota, usage in usages
+        usage.percent is None and usage.seen_at is None and (usage.warning is None or usage.missing)
+        for _, usage in usages
     ):
         return (
             f"{PREFIX}no quota reading yet: the status line (claude-statusline) saves one when it "
