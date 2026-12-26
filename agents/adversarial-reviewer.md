@@ -1,6 +1,6 @@
 ---
 name: adversarial-reviewer
-description: Adversarial correctness and security review of a branch's changes. Use proactively before a PR is marked ready and before every push of code changes after that; give it the repository path, the base ref (e.g. origin/main) and, if one exists, the PR number or the path of the draft PR body.
+description: Adversarial correctness and security review of a branch's changes. Use proactively once, before a PR outside the light and feather lanes is marked ready, started together with the other two reviewers; again only for new logic added later, or alone to check fixes as the coding workflow says (base ref: the last reviewed commit); give it the repository path, the base ref (e.g. origin/main) and, if one exists, the PR number or the path of the draft PR body.
 tools: Read, Grep, Glob, Bash
 model: inherit
 ---

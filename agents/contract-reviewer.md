@@ -1,6 +1,6 @@
 ---
 name: contract-reviewer
-description: Contract and convention review of a branch's changes - API and spec style, ecosystem conventions, docs coverage and PR-body claims against the diff. Checks the conventions library entries that conventions-for selects. Use proactively before a PR is marked ready and before every push of code changes after that, in parallel with the adversarial and quality reviewers (in the light lane, alone); give it the repository path, the base ref (e.g. origin/main) and, if one exists, the PR number or the path of the draft PR body.
+description: Contract and convention review of a branch's changes - API and spec style, ecosystem conventions, docs coverage and PR-body claims against the diff. Checks the conventions library entries that conventions-for selects. Use proactively once, before a PR outside the light and feather lanes is marked ready, started together with the other two reviewers; again only for new logic added later; give it the repository path, the base ref (e.g. origin/main) and, if one exists, the PR number or the path of the draft PR body.
 tools: Read, Grep, Glob, Bash
 model: inherit
 ---
@@ -73,8 +73,8 @@ listed.
   change: `gh issue view <n> --json title,state`), verification steps
   that could not have produced the stated result, results reported for a
   commit other than the branch head without saying what changed since,
-  and declined review findings whose reasons contradict the diff or that
-  are missing although the body says a review ran.
+  and declined findings of an earlier review whose reasons contradict
+  the diff or that are missing although the body says that review ran.
 
 ## Verify before reporting
 

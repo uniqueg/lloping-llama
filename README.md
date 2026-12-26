@@ -77,10 +77,11 @@ docs/             the documentation (MkDocs Material)
 
 ## Use
 
-- **Before you mark a PR ready** (and before every push after that), ask Claude to run the reviewers
-  on your branch, e.g. "review this branch against origin/main: the adversarial, quality and contract reviewers
-  in parallel". The contract reviewer checks the conventions library (`conventions/`). They read the diff, verify each
-  finding and report; they never edit, commit or push.
+- **Before you mark a PR ready** (except in the light and feather lanes), ask Claude to run the
+  reviewers once on your branch, e.g. "review this branch against origin/main: the adversarial,
+  quality and contract reviewers in parallel". The contract reviewer checks the conventions library
+  (`conventions/`). They read the diff, verify each finding and report; they never edit, commit or
+  push.
 - **Align a repository** with your org's policy: `/lloping-llama:align-repo example-org/example-repo`
   (the policy lives in your overlay, see below).
 - **Clean up after agents**: `agent-ledger` records each agent's clone and resources, and

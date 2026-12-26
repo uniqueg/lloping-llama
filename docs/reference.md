@@ -20,9 +20,8 @@ All three take a repository path and a base ref (e.g. `origin/main`); the advers
 reviewers also take a PR number or a draft PR body. They review only `git diff <base>...HEAD`,
 verify each finding before reporting it, report at most 10 findings, and never edit, commit, push
 or post. Their prompts make them read-only; their `Bash` tool is needed for `git diff` and for
-running checks. Run them before a PR is marked ready, and before every push of code changes after
-that: all three in parallel (in the light lane, the contract reviewer alone). See
-[Reviewers](reviewers.md).
+running checks. Run them once, all three at the same time, before a PR outside the
+light and feather lanes, which run none, is marked ready. See [Reviewers](reviewers.md).
 
 ## Skills
 
@@ -49,13 +48,14 @@ wind-down          /lloping-llama:wind-down [reason]             the project's s
 `architect` designs cloud, zero-trust and standards-based architectures and writes ADRs.
 `software-engineer` implements a change test first and ends in a draft PR; `implement-issue` does
 the same for a GitHub issue, end to end, following the coding workflow of the
-[rules](rules.md), and merges or reports as the repository's profile allows. Its
-`scripts/codeowners.py <base>` prints the CODEOWNERS entries that cover the files changed since
+[rules](rules.md), and merges or reports as the repository's profile allows; as a subagent, it
+hands back after the last push, and the main session watches CI and marks the PR ready.
+Its `scripts/codeowners.py <base>` prints the CODEOWNERS entries that cover the files changed since
 `<base>` (GitHub's matching rules, read from the base's CODEOWNERS file). Before every merge or
 hand-over of a merge, and after every `gh pr update-branch`, it runs `pr-mergeable` (see
 [bin](#bin)) and merges only the head commit that passed. `code-reviewer` reviews someone else's
 PR or branch read-only and reports to you, with a "Can it merge?" section from `pr-mergeable`; for
-your own branch before a push, use the [reviewer agents](reviewers.md).
+your own branch, use the [reviewer agents](reviewers.md).
 
 `message-drafts` turns messages into unsent Slack drafts; see [Messages](messages.md).
 

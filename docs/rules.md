@@ -27,6 +27,7 @@ names and gate job, release notes, commits,   K-GHA, K-RELNOTES, K-COMMIT, K-PRB
 PR bodies, Python and TypeScript style)
 Body files, review threads (bin/pr-reply),  skills/implement-issue/SKILL.md, "GitHub and GitLab
 CI iterations, Sourcery, glab commands      recipes"
+Hand-back of agents, time box               skills/implement-issue/SKILL.md, step 8 and after 9
 Missing test levels or docs                 skills/software-engineer/SKILL.md, step 2
 Release steps                               Releases (docs/releases.md)
 GitHub API pitfalls                         Gotchas (docs/gotchas.md), "gh and GitHub"
