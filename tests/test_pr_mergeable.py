@@ -1,0 +1,887 @@
+"""Tests of the pr-mergeable command (``lib/pr_mergeable.py``, run as ``bin/pr-mergeable``).
+
+The answers come from GitHub, recorded with read-only ``gh`` calls and trimmed to the fields the
+command reads (``tests/fixtures/pr_mergeable/``): uniqueg/lloping-llama#174 (open, behind its
+base) and elixir-cloud-aai/foca#858 (merged; its base requires signed commits). The other
+scenarios change one recorded answer each. No test reaches GitHub: in-process tests pass a fake
+caller, and the end-to-end tests put a ``gh`` stub first on a restricted ``PATH``.
+"""
+
+from __future__ import annotations
+
+import copy
+import json
+import os
+import subprocess
+import sys
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+import pr_mergeable
+
+ROOT = Path(__file__).resolve().parent.parent
+ENTRY = ROOT / "bin" / "pr-mergeable"
+FIXTURES = Path(__file__).resolve().parent / "fixtures" / "pr_mergeable"
+
+STUB = """\
+#!{python}
+import json, os, sys
+argv = sys.argv[1:]
+with open(os.environ["GH_STUB_LOG"], "a") as f:
+    f.write(json.dumps(argv) + "\\n")
+mode = os.environ.get("GH_STUB_MODE", "fixture")
+if mode == "fail":
+    sys.stderr.write("HTTP 404: Not Found\\n")
+    sys.exit(1)
+if mode == "fail-silent":
+    sys.exit(4)
+if mode == "garbage":
+    print("not json")
+    sys.exit(0)
+with open(os.environ["GH_STUB_FIXTURE"]) as f:
+    answers = json.load(f)["answers"]
+joined = " ".join(argv)
+if argv[:2] == ["api", "graphql"]:
+    label = "threads" if "reviewThreads" in joined else "pull"
+elif "/compare/" in joined:
+    label = "compare"
+elif "/rules/" in joined:
+    label = "rules"
+elif "/pulls/" in joined:
+    label = "commits"
+else:
+    label = "branch"
+print(json.dumps(answers[label][0]))
+"""
+
+
+def load(name: str) -> dict[str, Any]:
+    """Load a recorded fixture.
+
+    Args:
+        name: The fixture's file name without ``.json``.
+
+    Returns:
+        The fixture (``repo``, ``number``, ``answers`` by call label).
+    """
+    with (FIXTURES / f"{name}.json").open() as f:
+        data: dict[str, Any] = json.load(f)
+    return data
+
+
+def behind() -> dict[str, Any]:
+    """Give a copy of lloping-llama#174 as recorded: open, 2 commits behind, all checks green.
+
+    Returns:
+        The fixture.
+    """
+    return copy.deepcopy(load("lloping-llama-174-behind"))
+
+
+def green() -> dict[str, Any]:
+    """Give lloping-llama#174 as if it were up to date: nothing blocks.
+
+    Returns:
+        The fixture.
+    """
+    fx = behind()
+    pull(fx)["mergeStateStatus"] = "CLEAN"
+    fx["answers"]["compare"][0]["behind_by"] = 0
+    return fx
+
+
+def foca_open() -> dict[str, Any]:
+    """Give foca#858 as if it were still open and clean (its base requires signed commits).
+
+    Returns:
+        The fixture.
+    """
+    fx = copy.deepcopy(load("foca-858-merged"))
+    pr = pull(fx)
+    pr.update(state="OPEN", mergeable="MERGEABLE", mergeStateStatus="CLEAN")
+    fx["answers"]["compare"][0]["behind_by"] = 0
+    return fx
+
+
+def pull(fx: dict[str, Any]) -> dict[str, Any]:
+    """Give the pull request part of a fixture's pull answer.
+
+    Args:
+        fx: The fixture.
+
+    Returns:
+        The pullRequest object (changes go into the fixture).
+    """
+    pr: dict[str, Any] = fx["answers"]["pull"][0]["data"]["repository"]["pullRequest"]
+    return pr
+
+
+def contexts(fx: dict[str, Any]) -> list[dict[str, Any]]:
+    """Give the head commit's check contexts of a fixture.
+
+    Args:
+        fx: The fixture.
+
+    Returns:
+        The context nodes (changes go into the fixture).
+    """
+    nodes: list[dict[str, Any]] = pull(fx)["commits"]["nodes"][0]["commit"]["statusCheckRollup"][
+        "contexts"
+    ]["nodes"]
+    return nodes
+
+
+def rules(fx: dict[str, Any]) -> list[dict[str, Any]]:
+    """Give the base branch's rules of a fixture (first page).
+
+    Args:
+        fx: The fixture.
+
+    Returns:
+        The rules (changes go into the fixture).
+    """
+    page: list[dict[str, Any]] = fx["answers"]["rules"][0][0]
+    return page
+
+
+def rule(fx: dict[str, Any], kind: str) -> dict[str, Any]:
+    """Give one rule of a fixture by type.
+
+    Args:
+        fx: The fixture.
+        kind: The rule's type.
+
+    Returns:
+        The rule's parameters (changes go into the fixture).
+    """
+    found = next(r for r in rules(fx) if r["type"] == kind)
+    params: dict[str, Any] = found["parameters"]
+    return params
+
+
+def thread_node(login: str | None, *, resolved: bool = False) -> dict[str, Any]:
+    """Build a review thread node.
+
+    Args:
+        login: The first comment's author, or None for a deleted account.
+        resolved: Whether the thread is resolved.
+
+    Returns:
+        The node.
+    """
+    author = None if login is None else {"login": login}
+    return {"isResolved": resolved, "comments": {"nodes": [{"author": author}]}}
+
+
+def threads_page(nodes: list[dict[str, Any]], cursor: str | None = None) -> dict[str, Any]:
+    """Build one page of the threads answer.
+
+    Args:
+        nodes: The thread nodes.
+        cursor: The next page's cursor, or None on the last page.
+
+    Returns:
+        The answer.
+    """
+    info = {"hasNextPage": cursor is not None, "endCursor": cursor}
+    connection = {"pageInfo": info, "nodes": nodes}
+    return {"data": {"repository": {"pullRequest": {"reviewThreads": connection}}}}
+
+
+class Fake:
+    """A gh caller that answers from a fixture and records every call."""
+
+    def __init__(self, fx: dict[str, Any]) -> None:
+        """Keep the fixture's answers.
+
+        Args:
+            fx: The fixture.
+        """
+        self.answers = {label: list(values) for label, values in fx["answers"].items()}
+        self.calls: list[tuple[str, list[str]]] = []
+
+    def __call__(self, label: str, args: list[str]) -> Any:  # noqa: ANN401 (parsed JSON)
+        """Answer one call with the label's next recorded answer.
+
+        Args:
+            label: The call's name.
+            args: The gh arguments.
+
+        Returns:
+            The answer.
+        """
+        self.calls.append((label, args))
+        return self.answers[label].pop(0)
+
+
+def run(fx: dict[str, Any]) -> tuple[int, list[str], list[str], Fake]:
+    """Run the command in-process against a fixture.
+
+    Args:
+        fx: The fixture.
+
+    Returns:
+        The exit status, the output lines, the error lines and the caller.
+    """
+    out: list[str] = []
+    err: list[str] = []
+    fake = Fake(fx)
+    status = pr_mergeable.main(
+        [fx["repo"], str(fx["number"])], out=out.append, err=err.append, call=fake
+    )
+    return status, out, err, fake
+
+
+def line(out: list[str], name: str) -> str:
+    """Give the first output line of a requirement, with spaces collapsed.
+
+    Args:
+        out: The output lines.
+        name: The requirement.
+
+    Returns:
+        The line.
+    """
+    return next(" ".join(o.split()) for o in out if o.split()[1:2] == [name])
+
+
+def lines(out: list[str], name: str) -> list[str]:
+    """Give all output lines of a requirement, with spaces collapsed.
+
+    Args:
+        out: The output lines.
+        name: The requirement.
+
+    Returns:
+        The lines.
+    """
+    return [" ".join(o.split()) for o in out if o.split()[1:2] == [name]]
+
+
+# Recorded scenarios
+
+
+def test_recorded_behind() -> None:
+    """lloping-llama#174 as recorded: behind a base that requires up-to-date branches."""
+    status, out, err, fake = run(behind())
+    assert status == 1
+    assert not err
+    assert line(out, "behind").startswith(
+        "BLOCKS behind 2 commits behind the base (up to date required); gh pr update-branch"
+    )
+    assert line(out, "github") == "BLOCKS github BEHIND"
+    assert line(out, "checks") == "ok checks CI passed: success (required)"
+    assert line(out, "signatures") == "ok signatures 1 commit, all verified (not required)"
+    assert line(out, "threads") == "ok threads no unresolved review threads (required by the rules)"
+    assert line(out, "reviews") == "ok reviews no review required"
+    assert out[-1] == "uniqueg/lloping-llama#174: 2 blocking (behind, github)"
+    # All merge methods allowed: no note
+    assert not lines(out, "rules")
+    labels = [label for label, _ in fake.calls]
+    assert labels == ["pull", "threads", "commits", "rules", "branch", "compare"]
+    assert (
+        "repos/uniqueg/lloping-llama/compare/main...86833a3e413ffb2200126c86aad52ac15c777000"
+        "?per_page=1" in fake.calls[-1][1]
+    )
+
+
+def test_recorded_merged() -> None:
+    """foca#858 as recorded: merged, so only the state line, after a single call."""
+    status, out, _, fake = run(load("foca-858-merged"))
+    assert status == 1
+    assert out == [
+        "BLOCKS  state      merged: nothing to merge",
+        "elixir-cloud-aai/foca#858: 1 blocking (state)",
+    ]
+    assert [label for label, _ in fake.calls] == ["pull"]
+
+
+def test_all_green() -> None:
+    """Up to date, checks green, no threads: nothing blocks, exit 0."""
+    status, out, _, _ = run(green())
+    assert status == 0
+    assert all(o.split()[0] == "ok" for o in out[:-1])
+    assert line(out, "github") == "ok github CLEAN"
+    assert out[-1] == "uniqueg/lloping-llama#174: nothing blocks the merge"
+
+
+def test_calls_are_read_only() -> None:
+    """Every gh call is a GET or a GraphQL query."""
+    _, _, _, fake = run(green())
+    for _, args in fake.calls:
+        assert "--method" not in args
+        assert "-X" not in args
+        assert not any("mutation" in a for a in args)
+
+
+# Threads
+
+
+def test_threads_open() -> None:
+    """Unresolved threads block and name their authors; resolved ones don't count."""
+    fx = green()
+    nodes = [
+        thread_node("sourcery-ai"),
+        thread_node("sourcery-ai"),
+        thread_node(None),
+        thread_node("copilot", resolved=True),
+        {"isResolved": False, "comments": {"nodes": []}},
+    ]
+    fx["answers"]["threads"] = [threads_page(nodes)]
+    pull(fx)["mergeStateStatus"] = "BLOCKED"
+    status, out, _, _ = run(fx)
+    assert status == 1
+    assert line(out, "threads") == (
+        "BLOCKS threads 4 unresolved, by ghost (2), sourcery-ai (2) "
+        "(required by the rules); see pr-reply --list"
+    )
+    # Something above blocks already: the github line names only the state
+    assert line(out, "github") == "BLOCKS github BLOCKED"
+
+
+def test_threads_not_required_still_block() -> None:
+    """Open threads block even where the rules don't require resolved threads."""
+    fx = green()
+    rule(fx, "pull_request")["required_review_thread_resolution"] = False
+    fx["answers"]["threads"] = [threads_page([thread_node("someone")])]
+    _, out, _, _ = run(fx)
+    assert line(out, "threads") == (
+        "BLOCKS threads 1 unresolved, by someone (1) (not required by the rules); "
+        "see pr-reply --list"
+    )
+
+
+def test_threads_paged() -> None:
+    """Threads are read page by page, with the cursor of the previous page."""
+    fx = green()
+    fx["answers"]["threads"] = [
+        threads_page([thread_node("a", resolved=True)], cursor="CUR1"),
+        threads_page([thread_node("b")]),
+    ]
+    _, out, _, fake = run(fx)
+    assert "1 unresolved, by b (1)" in line(out, "threads")
+    pages = [args for label, args in fake.calls if label == "threads"]
+    assert len(pages) == 2
+    assert "cursor=CUR1" not in pages[0]
+    assert "cursor=CUR1" in pages[1]
+
+
+# Signatures
+
+
+def test_unsigned_commits_required() -> None:
+    """Unsigned commits block where the rules require signed commits (foca#858's base)."""
+    fx = foca_open()
+    pages = fx["answers"]["commits"][0]
+    for commit in pages[0][:6]:
+        commit["commit"]["verification"]["verified"] = False
+    status, out, _, _ = run(fx)
+    assert status == 1
+    shas = ", ".join(c["sha"][:7] for c in pages[0][:6])
+    assert line(out, "signatures") == (
+        f"BLOCKS signatures 6 of 9 commits not verified: {shas} (required by the rules)"
+    )
+    assert out[-1] == "elixir-cloud-aai/foca#858: 1 blocking (signatures)"
+
+
+def test_signed_commits_required() -> None:
+    """Signed commits pass a rule that requires them; foca's rules add notes."""
+    status, out, _, _ = run(foca_open())
+    assert status == 0
+    assert line(out, "signatures") == "ok signatures 9 commits, all verified (required)"
+    assert lines(out, "rules") == [
+        "note rules allowed merge methods: squash",
+        "note rules linear history required: squash or rebase, no merge commits",
+    ]
+
+
+def test_unsigned_commits_not_required() -> None:
+    """Unsigned commits don't block where the rules don't require signatures."""
+    fx = green()
+    commit = fx["answers"]["commits"][0][0][0]
+    commit["commit"]["verification"] = None
+    _, out, _, _ = run(fx)
+    sha = commit["sha"][:7]
+    assert line(out, "signatures") == (
+        f"ok signatures 1 of 1 commit not verified: {sha} (not required)"
+    )
+
+
+def test_commits_paged() -> None:
+    """Commits of all pages count."""
+    fx = green()
+    page = fx["answers"]["commits"][0][0]
+    fx["answers"]["commits"][0] = [page, copy.deepcopy(page)]
+    _, out, _, fake = run(fx)
+    assert "2 commits, all verified" in line(out, "signatures")
+    assert fake.calls[2][1][:3] == ["api", "--paginate", "--slurp"]
+
+
+# Behind
+
+
+def test_behind_not_required() -> None:
+    """Behind the base without a rule for up-to-date branches doesn't block."""
+    fx = behind()
+    rule(fx, "required_status_checks")["strict_required_status_checks_policy"] = False
+    pull(fx)["mergeStateStatus"] = "CLEAN"
+    status, out, _, _ = run(fx)
+    assert status == 0
+    assert line(out, "behind") == ("ok behind 2 commits behind the base (up to date not required)")
+
+
+def test_behind_by_github_only() -> None:
+    """GitHub says BEHIND although compare counts 0 (e.g. a race): it blocks."""
+    fx = green()
+    pull(fx)["mergeStateStatus"] = "BEHIND"
+    fx["answers"]["compare"][0]["behind_by"] = 0
+    _, out, _, _ = run(fx)
+    assert line(out, "behind").startswith("BLOCKS behind 0 commits behind the base")
+
+
+def test_one_commit_behind() -> None:
+    """One commit behind, in singular."""
+    fx = behind()
+    fx["answers"]["compare"][0]["behind_by"] = 1
+    _, out, _, _ = run(fx)
+    assert line(out, "behind").startswith("BLOCKS behind 1 commit behind the base")
+
+
+# Draft, conflicts, state
+
+
+def test_draft() -> None:
+    """A draft blocks."""
+    fx = green()
+    pull(fx).update(isDraft=True, mergeStateStatus="DRAFT")
+    status, out, _, _ = run(fx)
+    assert status == 1
+    assert line(out, "draft") == "BLOCKS draft draft: mark it ready"
+    assert line(out, "github") == "BLOCKS github DRAFT"
+    assert out[-1] == "uniqueg/lloping-llama#174: 2 blocking (draft, github)"
+
+
+def test_conflicts() -> None:
+    """Merge conflicts block."""
+    fx = green()
+    pull(fx).update(mergeable="CONFLICTING", mergeStateStatus="DIRTY")
+    _, out, _, _ = run(fx)
+    assert line(out, "conflicts") == "BLOCKS conflicts merge conflicts with the base"
+    assert line(out, "github") == "BLOCKS github DIRTY"
+
+
+def test_not_computed_yet() -> None:
+    """GitHub hasn't computed mergeability: UNKNOWN, which also exits 1."""
+    fx = green()
+    pull(fx).update(mergeable="UNKNOWN", mergeStateStatus="UNKNOWN")
+    status, out, _, _ = run(fx)
+    assert status == 1
+    assert line(out, "conflicts") == "UNKNOWN conflicts not computed yet; run again shortly"
+    assert line(out, "github").startswith("UNKNOWN github UNKNOWN: GitHub is still computing")
+    assert out[-1] == "uniqueg/lloping-llama#174: 2 blocking (conflicts, github)"
+
+
+def test_closed() -> None:
+    """A closed PR has nothing to merge."""
+    fx = green()
+    pull(fx)["state"] = "CLOSED"
+    _, out, _, _ = run(fx)
+    assert out[0] == "BLOCKS  state      closed: nothing to merge"
+
+
+@pytest.mark.parametrize("state", ["HAS_HOOKS", "UNSTABLE"])
+def test_github_states_that_pass(state: str) -> None:
+    """GitHub states that allow the merge."""
+    fx = green()
+    pull(fx)["mergeStateStatus"] = state
+    status, out, _, _ = run(fx)
+    assert status == 0
+    assert line(out, "github") == f"ok github {state}"
+
+
+def test_blocked_for_unchecked_reason() -> None:
+    """GitHub blocks although every checked line passes: say so."""
+    fx = green()
+    pull(fx)["mergeStateStatus"] = "BLOCKED"
+    status, out, _, _ = run(fx)
+    assert status == 1
+    assert line(out, "github").startswith("BLOCKS github BLOCKED for a reason not checked above")
+
+
+# Reviews
+
+
+def test_review_approved_with_rules() -> None:
+    """Approved; the line names what the rules require."""
+    fx = green()
+    params = rule(fx, "pull_request")
+    params.update(
+        required_approving_review_count=2,
+        require_code_owner_review=True,
+        require_last_push_approval=True,
+    )
+    pull(fx)["reviewDecision"] = "APPROVED"
+    _, out, _, _ = run(fx)
+    assert line(out, "reviews") == (
+        "ok reviews approved (rules: 2 approvals, code owners, approval after the last push)"
+    )
+
+
+@pytest.mark.parametrize(
+    ("decision", "text"),
+    [("CHANGES_REQUESTED", "changes requested"), ("REVIEW_REQUIRED", "review required")],
+)
+def test_review_blocks(decision: str, text: str) -> None:
+    """Requested changes and missing reviews block."""
+    fx = green()
+    rule(fx, "pull_request")["required_approving_review_count"] = 1
+    pull(fx)["reviewDecision"] = decision
+    _, out, _, _ = run(fx)
+    assert line(out, "reviews") == f"BLOCKS reviews {text} (rules: 1 approval)"
+
+
+# Checks
+
+
+def test_required_check_failed_and_optional_failures() -> None:
+    """A failed required check blocks; failed optional checks are notes."""
+    fx = green()
+    nodes = contexts(fx)
+    gate = next(n for n in nodes if n.get("name") == "CI passed")
+    gate["conclusion"] = "FAILURE"
+    lint = next(n for n in nodes if n.get("name") == "Lint")
+    lint["status"] = "IN_PROGRESS"
+    lint["conclusion"] = None
+    docs = next(n for n in nodes if n["__typename"] == "StatusContext")
+    docs["state"] = "ERROR"
+    status, out, _, _ = run(fx)
+    assert status == 1
+    assert lines(out, "checks") == [
+        "BLOCKS checks CI passed: failure (required)",
+        "note checks Lint: pending (not required)",
+        "note checks docs/readthedocs.org:lloping-llama: error (not required)",
+    ]
+
+
+def test_required_check_missing() -> None:
+    """A required check that hasn't reported yet blocks."""
+    fx = green()
+    pull(fx)["commits"]["nodes"][0]["commit"]["statusCheckRollup"] = None
+    _, out, _, _ = run(fx)
+    assert lines(out, "checks") == ["BLOCKS checks CI passed: not reported yet (required)"]
+
+
+def test_no_head_commit() -> None:
+    """No commits node at all: required checks are missing."""
+    fx = green()
+    pull(fx)["commits"]["nodes"] = []
+    _, out, _, _ = run(fx)
+    assert "not reported yet" in line(out, "checks")
+
+
+def test_required_check_from_other_app() -> None:
+    """A check of the required name from another app doesn't count."""
+    fx = green()
+    gate = next(n for n in contexts(fx) if n.get("name") == "CI passed")
+    gate["checkSuite"] = {"app": {"databaseId": 999}}
+    _, out, _, _ = run(fx)
+    assert line(out, "checks") == "BLOCKS checks CI passed: not reported yet (required)"
+
+
+def test_required_check_without_app() -> None:
+    """A check run without an app (e.g. a deleted app) still matches its name."""
+    fx = green()
+    gate = next(n for n in contexts(fx) if n.get("name") == "CI passed")
+    gate["checkSuite"] = None
+    _, out, _, _ = run(fx)
+    assert line(out, "checks") == "ok checks CI passed: success (required)"
+
+
+def test_required_status_context_states() -> None:
+    """Required status contexts: success passes, pending blocks."""
+    fx = green()
+    rule(fx, "required_status_checks")["required_status_checks"].append(
+        {"context": "docs/readthedocs.org:lloping-llama"}
+    )
+    _, out, _, _ = run(fx)
+    assert "ok checks docs/readthedocs.org:lloping-llama: success (required)" in lines(
+        out, "checks"
+    )
+    docs = next(n for n in contexts(fx) if n["__typename"] == "StatusContext")
+    docs["state"] = "PENDING"
+    _, out, _, _ = run(fx)
+    assert "BLOCKS checks docs/readthedocs.org:lloping-llama: pending (required)" in lines(
+        out, "checks"
+    )
+
+
+def test_required_by_github_only() -> None:
+    """A check GitHub marks required that no readable rule names (e.g. classic protection)."""
+    fx = green()
+    rules(fx).remove(next(r for r in rules(fx) if r["type"] == "required_status_checks"))
+    lint = next(n for n in contexts(fx) if n.get("name") == "Lint")
+    lint["isRequired"] = True
+    gate = next(n for n in contexts(fx) if n.get("name") == "CI passed")
+    gate["isRequired"] = False
+    _, out, _, _ = run(fx)
+    assert lines(out, "checks") == ["ok checks Lint: success (required)"]
+
+
+def test_no_required_checks() -> None:
+    """No rule and no GitHub flag requires a check."""
+    fx = green()
+    rules(fx).remove(next(r for r in rules(fx) if r["type"] == "required_status_checks"))
+    for node in contexts(fx):
+        node["isRequired"] = False
+    _, out, _, _ = run(fx)
+    assert lines(out, "checks") == ["ok checks no required checks"]
+
+
+def test_classic_protection_checks() -> None:
+    """Classic branch protection adds required checks and contexts."""
+    fx = green()
+    fx["answers"]["branch"][0]["protection"] = {
+        "enabled": True,
+        "required_status_checks": {
+            "enforcement_level": "non_admins",
+            "contexts": ["Docs", "Legacy"],
+            "checks": [
+                {"context": "Docs", "app_id": 15368},
+                {"context": "docs/readthedocs.org:lloping-llama", "app_id": 5},
+            ],
+        },
+    }
+    _, out, _, _ = run(fx)
+    assert lines(out, "checks") == [
+        "ok checks CI passed: success (required)",
+        "ok checks Docs: success (required)",
+        "ok checks docs/readthedocs.org:lloping-llama: success (required)",
+        "BLOCKS checks Legacy: not reported yet (required)",
+    ]
+
+
+def test_classic_protection_off() -> None:
+    """Classic protection with enforcement off adds nothing."""
+    fx = green()
+    fx["answers"]["branch"][0]["protection"] = {
+        "enabled": True,
+        "required_status_checks": {"enforcement_level": "off", "contexts": ["Legacy"]},
+    }
+    _, out, _, _ = run(fx)
+    assert lines(out, "checks") == ["ok checks CI passed: success (required)"]
+
+
+def test_truncated_contexts() -> None:
+    """More than 100 contexts: say that only the first ones were read."""
+    fx = green()
+    rollup = pull(fx)["commits"]["nodes"][0]["commit"]["statusCheckRollup"]
+    rollup["contexts"]["pageInfo"]["hasNextPage"] = True
+    _, out, _, _ = run(fx)
+    assert "note checks only the first 100 checks were read" in lines(out, "checks")
+
+
+# Rules
+
+
+def test_rule_notes() -> None:
+    """Merge queue, unknown rule types and contradicting merge methods become notes."""
+    fx = green()
+    rules(fx).extend(
+        [
+            {"type": "merge_queue", "parameters": {}},
+            {"type": "update", "ruleset_source": "org/x"},
+            {"type": "required_deployments"},
+            {"type": "pull_request", "parameters": {"allowed_merge_methods": ["squash"]}},
+            {"type": "pull_request", "parameters": {"allowed_merge_methods": ["rebase"]}},
+            {"type": "pull_request", "parameters": {}},
+        ]
+    )
+    _, out, _, _ = run(fx)
+    assert lines(out, "rules") == [
+        "note rules allowed merge methods: none (the rules contradict each other)",
+        "note rules merges go through the merge queue",
+        "note rules rule update (ruleset of org/x) not checked: see the github line",
+        "note rules rule required_deployments (ruleset of ?) not checked: see the github line",
+    ]
+
+
+def test_rules_paged() -> None:
+    """Rules of all pages count."""
+    fx = green()
+    page = rules(fx)
+    fx["answers"]["rules"][0] = [page[:1], page[1:]]
+    _, out, _, _ = run(fx)
+    assert line(out, "checks") == "ok checks CI passed: success (required)"
+
+
+def test_base_with_special_characters() -> None:
+    """The base branch name is quoted in REST paths; slashes stay."""
+    fx = green()
+    pull(fx)["baseRefName"] = "release/1.0#x"
+    _, _, _, fake = run(fx)
+    paths = [args[-1] for label, args in fake.calls if label in ("rules", "branch", "compare")]
+    assert paths[0] == "repos/uniqueg/lloping-llama/rules/branches/release/1.0%23x"
+    assert paths[1] == "repos/uniqueg/lloping-llama/branches/release/1.0%23x"
+    assert paths[2].startswith("repos/uniqueg/lloping-llama/compare/release/1.0%23x...")
+
+
+# Failures and usage
+
+
+def test_not_found() -> None:
+    """A PR that doesn't exist: exit 3."""
+    fx = green()
+    fx["answers"]["pull"][0]["data"]["repository"]["pullRequest"] = None
+    status, out, err, _ = run(fx)
+    assert status == 3
+    assert not out
+    assert err == ["pr-mergeable: uniqueg/lloping-llama#174 not found"]
+
+
+@pytest.mark.parametrize(
+    "spoil",
+    [
+        lambda fx: fx["answers"]["pull"][0].pop("data"),
+        lambda fx: fx["answers"]["commits"].__setitem__(0, {"not": "pages"}),
+        lambda fx: fx["answers"]["compare"][0].__setitem__("behind_by", "many"),
+    ],
+)
+def test_unexpected_answer(spoil: Callable[[dict[str, Any]], object]) -> None:
+    """Answers of an unexpected shape: exit 3.
+
+    Args:
+        spoil: Changes one answer.
+    """
+    fx = green()
+    spoil(fx)
+    status, _, err, _ = run(fx)
+    assert status == 3
+    assert err == ["pr-mergeable: unexpected answer from gh"]
+
+
+@pytest.mark.parametrize("argv", [["owner", "1"], ["o/r", "0"], ["o/r", "x"], ["o/r"]])
+def test_usage(argv: list[str], capsys: pytest.CaptureFixture[str]) -> None:
+    """Bad arguments exit with 2.
+
+    Args:
+        argv: The arguments.
+        capsys: pytest's output capture.
+    """
+    with pytest.raises(SystemExit) as exc:
+        pr_mergeable.main(argv, call=Fake(green()))
+    assert exc.value.code == 2
+    assert "usage: pr-mergeable" in capsys.readouterr().err
+
+
+def test_main_defaults(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    """Without arguments, main reads sys.argv and prints errors to stderr.
+
+    Args:
+        monkeypatch: pytest's monkeypatch.
+        capsys: pytest's output capture.
+    """
+    fx = green()
+    pull(fx)
+    fx["answers"]["pull"][0]["data"]["repository"]["pullRequest"] = None
+    monkeypatch.setattr(sys, "argv", ["pr-mergeable", "uniqueg/lloping-llama", "174"])
+    assert pr_mergeable.main(call=Fake(fx)) == 3
+    assert "not found" in capsys.readouterr().err
+
+
+# End to end, with a gh stub
+
+
+@pytest.fixture
+def stub(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Put a gh stub first on a restricted PATH.
+
+    Args:
+        tmp_path: pytest's temporary folder.
+        monkeypatch: pytest's monkeypatch.
+
+    Returns:
+        The stub's call log.
+    """
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    gh = bindir / "gh"
+    gh.write_text(STUB.format(python=sys.executable))
+    gh.chmod(0o755)
+    log = tmp_path / "calls.jsonl"
+    fixture = tmp_path / "fixture.json"
+    fixture.write_text(json.dumps(behind()))
+    monkeypatch.setenv("PATH", str(bindir))
+    monkeypatch.setenv("GH_STUB_LOG", str(log))
+    monkeypatch.setenv("GH_STUB_FIXTURE", str(fixture))
+    return log
+
+
+def test_entry_point(stub: Path) -> None:
+    """bin/pr-mergeable runs gh and prints the report.
+
+    Args:
+        stub: The stub's call log.
+    """
+    result = subprocess.run(
+        [sys.executable, str(ENTRY), "uniqueg/lloping-llama", "174"],
+        capture_output=True,
+        text=True,
+        check=False,
+        env=dict(os.environ),
+    )
+    assert result.returncode == 1, result.stderr
+    assert "BLOCKS  behind" in result.stdout
+    assert result.stdout.endswith("uniqueg/lloping-llama#174: 2 blocking (behind, github)\n")
+    calls = [json.loads(c) for c in stub.read_text().splitlines()]
+    assert len(calls) == 6
+    assert all("--method" not in c and "-X" not in c for c in calls)
+
+
+def test_gh_success(stub: Path) -> None:
+    """The real caller parses gh's JSON.
+
+    Args:
+        stub: The stub's call log.
+    """
+    out: list[str] = []
+    assert pr_mergeable.main(["uniqueg/lloping-llama", "174"], out=out.append) == 1
+    assert out[-1] == "uniqueg/lloping-llama#174: 2 blocking (behind, github)"
+
+
+@pytest.mark.parametrize(
+    ("mode", "message"),
+    [
+        ("fail", "pr-mergeable: gh failed: HTTP 404: Not Found"),
+        ("fail-silent", "pr-mergeable: gh failed: exit status 4"),
+        ("garbage", "pr-mergeable: unexpected answer from gh"),
+    ],
+)
+def test_gh_failures(stub: Path, monkeypatch: pytest.MonkeyPatch, mode: str, message: str) -> None:
+    """Failures of gh and non-JSON answers: exit 3 with the message of gh.
+
+    Args:
+        stub: The stub's call log.
+        monkeypatch: pytest's monkeypatch.
+        mode: The stub's failure mode.
+        message: The expected error line.
+    """
+    monkeypatch.setenv("GH_STUB_MODE", mode)
+    err: list[str] = []
+    assert pr_mergeable.main(["o/r", "1"], err=err.append) == 3
+    assert err == [message]
+
+
+def test_gh_missing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """No gh on PATH: exit 3.
+
+    Args:
+        tmp_path: pytest's temporary folder.
+        monkeypatch: pytest's monkeypatch.
+    """
+    monkeypatch.setenv("PATH", str(tmp_path))
+    err: list[str] = []
+    assert pr_mergeable.main(["o/r", "1"], err=err.append) == 3
+    assert err == ["pr-mergeable: gh not found on PATH"]
