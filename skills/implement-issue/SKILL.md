@@ -47,11 +47,23 @@ repository's profile add to them.
 8. **CI and automated reviews:** follow the coding workflow's CI and ready steps: watch CI and fix
    failures (at most 3 iterations), mark the PR ready as soon as all its conditions hold, then
    handle the automated reviewers' threads, as "GitHub and GitLab recipes" below says.
-9. **Merge or report,** as the repository's profile allows (the profile-gate hook enforces it). When
-   you don't merge, run `python3 ${CLAUDE_SKILL_DIR}/scripts/codeowners.py <base>` in the
-   repository, with the base ref from step 3 written out, and report:
+9. **Merge or report,** as the repository's profile allows (the profile-gate hook enforces it).
+   Before every merge or hand-over of a merge, and again after every `gh pr update-branch` (it
+   re-triggers automated reviews, which may open new threads), run
+   `pr-mergeable <owner>/<repo> <n>`: it prints one line per merge requirement (threads, reviews,
+   required and other checks, signed commits, behind the base, merge method, draft, conflicts,
+   GitHub's verdict). Merge only when it exits 0, and only the head commit its summary names
+   (`gh pr merge <n> --squash --match-head-commit <sha>`). Otherwise fix what it names
+   (`BLOCKS`), or run it again shortly for `UNKNOWN` (except the `checks` and `signatures`
+   lines that say to check the rest on GitHub); a block only a person can clear (a review, a
+   code owner, a rule only bypass actors pass, those two `UNKNOWN` lines) is the PR's merge gate
+   in your report. Never
+   hand a merge over as a rights problem while a line blocks. When you don't
+   merge, run `python3 ${CLAUDE_SKILL_DIR}/scripts/codeowners.py <base>` in the repository, with
+   the base ref from step 3 written out, and report:
    - the PR URL and whether it is a **draft**, **ready** or **merged**, and why if it is still a
      draft, with its merge gate
+   - the latest `pr-mergeable` output verbatim
    - fixes made for automated reviewers, and findings you declined, with reasons
    - the CODEOWNERS output verbatim, and whether their reviews were requested
 
@@ -80,6 +92,7 @@ AI). Wait for them: poll `gh pr view <n> --json reviews,comments` for up to 15 m
   lane, don't wait for it at all. If the change is more than metadata and not in the light lane,
   also wait up to 15 minutes for a posted review (one `@sourcery-ai review` comment may nudge it).
 - Reply to and resolve their threads with `pr-reply` ("Review threads" below).
+- After `gh pr update-branch`, wait for the automated reviews again, then step 9.
 
 **Review threads:** `pr-reply --repo <owner>/<repo> --pr <n> --list` lists the open threads with
 their first comment's ID; `pr-reply --repo <owner>/<repo> --pr <n> --comment <id> --body-file

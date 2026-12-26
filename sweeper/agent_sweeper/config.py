@@ -43,6 +43,24 @@ DELETE_AFTER = 14 * DAY
 #: Leftovers in ``.trash`` (a deletion interrupted after the rename) are
 #: removed after this long.
 TRASH_KEEP = 1 * HOUR
+#: A pin older than this counts as released once the clone has had no
+#: activity for this long either (issue #175): agents pin a clone when they
+#: start and rarely unpin it, so a pin alone kept finished clones forever.
+PIN_EXPIRE = 7 * DAY
+#: Directories without git untouched for this long are listed for the user
+#: in a review to-do; they are never deleted automatically.
+NOGIT_REVIEW_AFTER = 14 * DAY
+#: Disk usage (percent) after the deletions above which the sweeper puts a
+#: to-do with the largest kept dirs on the user's board: at most daily
+#: (``TODO_DISK_INTERVAL``) if that list changed, else weekly
+#: (``TODO_INTERVAL``).
+DISK_TODO = 90.0
+#: Minimum time between two review to-dos, and they come only when the
+#: list holds paths the previous review to-do did not name.
+TODO_INTERVAL = 7 * DAY
+#: Minimum time between two disk to-dos whose list of largest kept dirs
+#: changed; with the same list, ``TODO_INTERVAL`` applies.
+TODO_DISK_INTERVAL = 1 * DAY
 #: Rescue copies are kept this long.
 RESCUE_KEEP = 90 * DAY
 #: Recorded resources of an idle clone are removed after this long.
@@ -71,6 +89,7 @@ TIMEOUT_DOCKER = 30.0
 TIMEOUT_KUBECTL = 60.0
 TIMEOUT_NOTIFY = 20.0
 TIMEOUT_PROBE = 5.0
+TIMEOUT_TODO = 60.0
 
 #: Parallel workers for collecting facts (git remote calls and gh).
 WORKERS = 6
@@ -84,6 +103,8 @@ BUILD_OUTPUT_NAMES = frozenset(
     {
         "target",
         "node_modules",
+        "venv",
+        "__pycache__",
         ".tox",
         ".nox",
         ".mypy_cache",
@@ -117,6 +138,7 @@ BUILD_OUTPUT_PREFIXES = (".venv",)
 NOGIT_OUTPUT_NAMES = frozenset(
     {
         "node_modules",
+        "__pycache__",
         ".tox",
         ".nox",
         ".mypy_cache",
@@ -164,6 +186,26 @@ def default_root() -> Path:
     return Path(env) if env else Path.home() / "agent-clones"
 
 
+def default_todo() -> str | None:
+    """Return the command that adds to-dos for the user.
+
+    Returns:
+        ``$AGENT_SWEEP_TODO`` (a command line compatible with
+        ``todo-store``, split with :mod:`shlex`) if set and not blank, else
+        None (no to-dos; the lists are still in the report).
+    """
+    return os.environ.get("AGENT_SWEEP_TODO", "").strip() or None
+
+
+def default_todo_project() -> str:
+    """Return the project key that the sweeper's to-dos carry.
+
+    Returns:
+        ``$AGENT_SWEEP_TODO_PROJECT``, else "" (concerns several projects).
+    """
+    return os.environ.get("AGENT_SWEEP_TODO_PROJECT", "").strip()
+
+
 def default_notify() -> str | None:
     """Return the command that sends the disk notification.
 
@@ -188,6 +230,9 @@ class Config:
         notify: Command (split with :mod:`shlex`) called with one line of
             text when the disk is
             nearly full; None sends nothing.
+        todo: Command (split with :mod:`shlex`) that adds to-dos the
+            way ``todo-store todo add`` does; None adds none.
+        todo_project: Project key of those to-dos ("" for several).
     """
 
     root: Path = field(default_factory=default_root)
@@ -196,6 +241,8 @@ class Config:
     fetch: bool = True
     disk_path: Path = Path("/")
     notify: str | None = field(default_factory=default_notify)
+    todo: str | None = field(default_factory=default_todo)
+    todo_project: str = field(default_factory=default_todo_project)
 
     @property
     def ledger_dir(self) -> Path:

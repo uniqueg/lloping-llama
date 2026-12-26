@@ -191,6 +191,23 @@ def within(path: str | Path, parent: str | Path) -> bool:
     return resolved != base and base in resolved.parents
 
 
+class ForeignFilesError(PermissionError):
+    """A tree cannot be removed because another user owns part of it.
+
+    Attributes:
+        path: The path that could not be changed.
+    """
+
+    @property
+    def path(self) -> str:
+        """Return the failing path.
+
+        Returns:
+            The path that another user owns or that lies in such a dir.
+        """
+        return str(self.filename)
+
+
 def _make_writable(path: str, err: OSError) -> None:
     """Add owner read, write and search permission to a dir.
 
@@ -199,7 +216,7 @@ def _make_writable(path: str, err: OSError) -> None:
         err: The error that made this necessary.
 
     Raises:
-        PermissionError: ``err`` with the owner of ``path``, if the
+        ForeignFilesError: ``err`` with the owner of ``path``, if the
             permissions cannot be changed (another user owns it).
     """
     try:
@@ -210,7 +227,7 @@ def _make_writable(path: str, err: OSError) -> None:
             owner = f"owner uid {os.lstat(path).st_uid}"
         except OSError:
             owner = "owner unknown"
-        raise PermissionError(
+        raise ForeignFilesError(
             err.errno, f"{err.strerror} ({owner}, not this user)", err.filename
         ) from chmod_err
 

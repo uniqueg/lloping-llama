@@ -51,9 +51,11 @@ wind-down          /lloping-llama:wind-down [reason]             the project's s
 the same for a GitHub issue, end to end, following the coding workflow of the
 [rules](rules.md), and merges or reports as the repository's profile allows. Its
 `scripts/codeowners.py <base>` prints the CODEOWNERS entries that cover the files changed since
-`<base>` (GitHub's matching rules, read from the base's CODEOWNERS file). `code-reviewer` reviews
-someone else's PR or branch read-only and reports to you; for your own branch before a push, use
-the [reviewer agents](reviewers.md).
+`<base>` (GitHub's matching rules, read from the base's CODEOWNERS file). Before every merge or
+hand-over of a merge, and after every `gh pr update-branch`, it runs `pr-mergeable` (see
+[bin](#bin)) and merges only the head commit that passed. `code-reviewer` reviews someone else's
+PR or branch read-only and reports to you, with a "Can it merge?" section from `pr-mergeable`; for
+your own branch before a push, use the [reviewer agents](reviewers.md).
 
 `message-drafts` turns messages into unsent Slack drafts; see [Messages](messages.md).
 
@@ -84,8 +86,9 @@ claude-statusline   bash, jq   status line: activity lamp, minutes since the las
                                <session>.json there, for the quota guard
 agent-sweep         Linux,     autonomous cleanup of the agent clone root: build outputs,
                     python3    finished clones (after a rescue of unpushed work), recorded
-                    >= 3.12,   resources; run hourly by a systemd user timer
-                    git
+                    >= 3.12,   resources; reports what it keeps and hands old dirs without
+                    git        git and a full disk to a todo-store command; run hourly by a
+                               systemd user timer
 agent-ledger        POSIX,     records which agent owns which clone and resources
                     python3
                     >= 3.12
@@ -116,6 +119,17 @@ pr-reply            python3    pr-reply --repo <owner>/<repo> --pr <n> --list: o
                                secret-like paths) and sends it on stdin, so no gh call
                                uploads a file; permissions: see below the table; module in
                                lib/pr_reply.py
+pr-mergeable        python3    pr-mergeable <owner>/<repo> <n> [--method squash|merge|rebase]:
+                    >= 3.10,   one line per merge requirement (state, draft, conflicts,
+                    gh         unresolved review threads with their authors, reviews, each
+                               required check of the base branch's rules and classic
+                               protection, other checks that fail or run, signed commits,
+                               behind the base, the merge method, GitHub's own verdict), each
+                               ok, BLOCKS or UNKNOWN with the reason, plus notes, and a summary
+                               naming the head commit checked; exit 1 if anything blocks or is
+                               unknown, 2 on a usage error, 3 if gh fails; read-only gh api
+                               calls (GET and GraphQL queries); see below the table; module in
+                               lib/pr_mergeable.py
 quota-limit         python3    quota-limit set [<percent>] [--five-hour <percent>] [--soft] |
                     >= 3.10    clear | show [--session <id>]: the weekly and 5-hour quota
                                cutoffs of the current session ($CLAUDE_CODE_SESSION_ID) for
@@ -165,6 +179,52 @@ they do (any path except the ones below), so its own checks are what protects yo
 - It replies to any thread of your own PR, but resolves only bot threads. Replying to a person's
   thread posts in your name: the global rules allow agents that only where the repository's profile
   or you allow posting. The [profile gate](profile-gate.md) doesn't see `pr-reply`'s `gh` calls.
+
+`pr-mergeable` names every requirement that keeps a pull request from merging, because GitHub's
+refusal ("base branch policy prohibits the merge") never names the failing rule. Run it before
+every merge or hand-over of a merge, and again after every `gh pr update-branch`, which re-triggers
+automated reviews (they may post new threads). It reads the rules of the base branch
+(`rules/branches/<base>`) and the required checks of classic branch protection
+(`branches/<base>`); classic protection's other settings (required reviews, signed commits) need
+admin rights to read, so where only classic protection requires them, the `reviews` line shows
+GitHub's review decision and the `github` line (`mergeStateStatus`) catches the rest:
+`BLOCKED for a reason not checked above` means GitHub refuses for a reason the other lines don't
+cover (e.g. a rule only bypass actors pass, required deployments). `UNKNOWN` means GitHub hasn't
+computed mergeability yet: run it again a few seconds later. Open review threads and checks that
+fail or still run always block, required or not, because the coding workflow merges only without
+open threads and on green CI; the lines say whether the rules require them. A required check
+pinned to an app counts only as a check run of that app, and only the newest run of a check
+counts (a run that `cancel-in-progress` cancelled, or an older failed one, doesn't block). Past
+the first 100 checks, the `checks` line is `UNKNOWN`: check the rest on GitHub. The `methods` line checks the merge
+method (`--method`, default `squash`) against the rules (allowed merge methods, linear history)
+and the repository's settings; classic protection's linear-history setting needs admin rights to
+read, so with `--method merge` the line says so instead. Past 250 commits, which the REST API
+doesn't list, a required `signatures` line is `UNKNOWN`; these two `UNKNOWN` lines need a look
+on GitHub, not a rerun. The summary names the head commit it checked: merge only that
+commit (`gh pr merge <n> --squash --match-head-commit <sha>`), so nothing pushed after the check
+gets merged unchecked.
+
+```text
+$ pr-mergeable uniqueg/lloping-llama 174
+ok      state      open
+ok      draft      not a draft
+ok      conflicts  no merge conflicts
+ok      threads    no unresolved review threads (required by the rules)
+ok      reviews    no review required
+ok      checks     CI passed: success (required)
+ok      signatures 1 commit, all verified (not required)
+BLOCKS  behind     2 commits behind the base (up to date required); gh pr update-branch, then
+                   run again (it re-triggers automated reviews)
+ok      methods    squash allowed: merge, squash, rebase (rules allow merge, squash, rebase)
+BLOCKS  github     BEHIND
+uniqueg/lloping-llama#174 at 86833a3e413ffb2200126c86aad52ac15c777000: 2 blocking (behind,
+github)
+```
+
+(The long lines are wrapped here; the command prints one line per requirement.) `pr-mergeable`
+only reads, so you can allow it without a prompt (`"Bash(pr-mergeable *)"` in
+`permissions.allow`). It runs `gh` with `gh`'s login: if your Bash tool runs in a sandbox that
+hides `gh`'s config folder, list `pr-mergeable *` in `sandbox.excludedCommands`, as for `pr-reply`.
 
 ## Output styles
 
@@ -272,7 +332,12 @@ profile-gate  PreToolUse (Bash)   bash; python3 with PyYAML  denies or asks befo
                                                              program, change config elsewhere,
                                                              force a push or write outside the
                                                              allowed folders
-                                                             (PROFILE_GATE_WRITE_ROOTS); opt-in
+                                                             (PROFILE_GATE_WRITE_ROOTS); denies
+                                                             deletes of the shared temporary
+                                                             folder as a whole, cluster tools in
+                                                             subagents without their own
+                                                             kubeconfig and gh writes with a
+                                                             missing or blank body file; opt-in
                                                              via LLOPING_LLAMA_PROFILES
 ```
 
@@ -333,8 +398,14 @@ Hook            Event                      Needs                 Does
 quota_guard.py  PreToolUse (Agent, Task,   python3 (3.10+); the  refuses new agents and workflows
                 Workflow, SendMessage);    status line           at or above the weekly or the
                 PostToolUse (all tools);   (claude-statusline)   5-hour quota cutoff; tells the
-                UserPromptSubmit                                 session once when it crosses one
+                UserPromptSubmit;                                session once when it crosses one;
+                SessionStart                                     gives the current readings at
+                                                                 session start
 ```
+
+How much quota is left? `quota-limit show` prints both cutoffs and both current readings (used
+percentage and reset time, or why there is none: no reading yet, stale with its age, window
+reset since the last reading, unknown).
 
 Agents that keep starting near the end of a quota can use it up: at the weekly limit you can't
 send a last message, and at the 5-hour limit every session of the profile stops mid-work. The
@@ -364,6 +435,13 @@ guard enforces a cutoff for each limit instead of leaving it to a rule:
   follows every limit above its cutoff, so a 5-hour crossing after the hard weekly one keeps the
   weekly wind-down. If Claude Code passes a subagent's `agent_id` to the hook (not yet confirmed
   in a live session), each subagent gets its own notice; otherwise subagents share the session's.
+- At session start (also on resume, after `/clear` and compaction), the session gets one line of
+  context with the current weekly and 5-hour readings and the command `quota-limit show`, e.g.
+  `lloping-llama quota_guard: quota at session start: weekly 61 %, resets at 06:00 (in 75 h 3
+  min); 5-hour 42 %, resets at 14:30 (in 2 h 5 min). ...`. Without any reading it says `no quota
+  reading yet` and names the command; a reading the status line hasn't refreshed for 15 minutes
+  is called stale, with its age; a broken one is unknown, with the reason. The line reads only
+  local files and never fails the start: any error gives no line.
 
 The percentages come from the status line, which writes each session's readings with a
 timestamp to `quota-<profile>/<session id>.json` (weekly) and `quota5h-<profile>/<session

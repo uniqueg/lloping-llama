@@ -13,8 +13,9 @@ quota_guard.py        PreToolUse on Agent, Task and Workflow: refuses new agents
                       at or above the weekly quota cutoff (98 %) or the 5-hour one (95 %),
                       or the session's `quota-limit`; on SendMessage: never refuses, reminds
                       at a hard cutoff to only stop agents; PostToolUse and UserPromptSubmit:
-                      tells the session once when it crosses a cutoff; bin/quota-limit sets
-                      the session's cutoffs
+                      tells the session once when it crosses a cutoff; SessionStart: one
+                      line with the current readings and `quota-limit show`; bin/quota-limit
+                      sets and shows the session's cutoffs
 precompact_instructions.py
                       PreCompact (manual and auto): prints compact-instructions.md as the
                       instructions for the compaction summary; never blocks
@@ -40,8 +41,10 @@ notify        ../bin/claude-notify                docs/reference.md#bin
 The profile gate also denies or asks before risky git options (programs, configuration, force
 pushes, writes outside the allowed folders). Once it is turned on (`LLOPING_LLAMA_PROFILES`, with
 `PROFILE_GATE_WRITE_ROOTS` naming your agents' folders), most text rules for git in your settings
-can go; `docs/profile-gate.md#git-options` lists which, and which stay. The shell hooks are tested
-in `tests/smoke.sh`.
+can go; `docs/profile-gate.md#git-options` lists which, and which stay. Its guards deny deletes of
+the shared temporary folder as a whole, cluster tools in subagents without their own kubeconfig and
+`gh` writes with a missing or blank body file (`docs/profile-gate.md#guards`). The shell hooks are
+tested in `tests/smoke.sh`.
 
 Every hook script is checked in CI (shell scripts with shellcheck; Python scripts with ruff,
 mypy and pytest at 100% coverage, `tests/`) and gets a full review (adversarial and quality
