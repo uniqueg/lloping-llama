@@ -63,7 +63,7 @@ def _required(spec: Spec | None) -> dict[str, tuple[str, tuple[str, ...], list[s
         key: (
             entry.status,
             entry.kinds,
-            [item.id for item in spec.items if spec.applies(item, entry)],
+            [item.id for item in spec.checked_items if spec.applies(item, entry)],
         )
         for key, entry in spec.repos.items()
     }
@@ -153,7 +153,7 @@ def count_gaps(
         results: list[dict[str, Any]] = []
         # Check only what public-only output shows (public new items of public
         # repositories), to save requests; to_json(public_only=True) still decides
-        public = {item.id for item in spec.items if item.visibility == "public"} & required
+        public = {item.id for item in spec.checked_items if item.visibility == "public"} & required
         if public:
             run = engine.run([change["repo"]], items=public, public_repos_only=True)
             results = run.to_json(public_only=True)["results"]

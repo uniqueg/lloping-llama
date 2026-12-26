@@ -19,7 +19,7 @@ from typing import Any
 
 from repo_policy.checks import CHECKS, FILE_CHECKS, Context, NotChecked
 from repo_policy.checks.activity import activity_cutoff, dormant_activity
-from repo_policy.decisions import Decisions, decide
+from repo_policy.decisions import Decisions, Undecided, decide
 from repo_policy.files import ApiFiles, Files, LocalFiles
 from repo_policy.fixes import undecided_fix
 from repo_policy.gh import Fetcher, Gh, GhError, http_get_json
@@ -40,6 +40,11 @@ RESULTS_VERSION = 1
 
 #: Key of ``private_counts`` for all repositories that aren't public.
 PRIVATE_REPOS = "(private repositories)"
+
+#: What public-only output says of decision records that the spec doesn't name.
+UNNAMED_RECORDS = "(withheld: the spec doesn't name them)"
+#: What public-only output says instead of what the decision records say.
+WITHHELD = "no recorded decision counts for the exception"
 
 #: Built-in item IDs.
 CLASSIFY = "lifecycle.classify"
@@ -64,6 +69,8 @@ class Result:
         exception: The exception the spec records, if any; it counts only if
             the status is ``excepted``.
         note: Extra information (e.g. an unused exception).
+        withhold: Whether the last detail tells what the decision records
+            say, which public-only output leaves out.
     """
 
     repo: str
@@ -77,6 +84,19 @@ class Result:
     fix: dict[str, Any] = field(default_factory=dict)
     exception: dict[str, Any] | None = None
     note: str | None = None
+    withhold: bool = False
+
+    def public(self) -> Result:
+        """Return the result without what the decision records say.
+
+        Returns:
+            A copy for public-only output.
+        """
+        return replace(
+            self,
+            details=[*self.details[:-1], WITHHELD] if self.withhold else self.details,
+            exception=self.exception and self.exception | {"record": None},
+        )
 
     def to_json(self) -> dict[str, Any]:
         """Return the result as JSON data.
@@ -113,6 +133,8 @@ class Run:
         expiring: Exceptions and confirmations that expire within 30 days.
         private_repos: Repositories that aren't public, or whose visibility
             couldn't be read; public-only output hides them entirely.
+        decisions: Where the decision records came from, if any were read.
+        decisions_named: Whether the spec names that place.
     """
 
     org: str
@@ -123,6 +145,8 @@ class Run:
     results: list[Result] = field(default_factory=list)
     expiring: list[dict[str, Any]] = field(default_factory=list)
     private_repos: set[str] = field(default_factory=set)
+    decisions: str | None = None
+    decisions_named: bool = False
 
     def exit_code(self) -> int:
         """Return the exit status of the run.
@@ -163,17 +187,16 @@ class Run:
         results = self.results
         expiring = self.expiring
         private: dict[str, dict[str, int]] = {}
+        decisions = self.decisions
         if public_only:
+            if decisions and not self.decisions_named:
+                decisions = UNNAMED_RECORDS
             for result in results:
                 if self._hidden(result.repo, result.visibility):
                     key = PRIVATE_REPOS if result.repo in self.private_repos else result.repo
                     counts = private.setdefault(key, {})
                     counts[result.status] = counts.get(result.status, 0) + 1
-            results = [
-                replace(r, exception=r.exception and r.exception | {"record": None})
-                for r in results
-                if not self._hidden(r.repo, r.visibility)
-            ]
+            results = [r.public() for r in results if not self._hidden(r.repo, r.visibility)]
             expiring = [e for e in expiring if not self._hidden(e["repo"], e["visibility"])]
         return {
             "format": RESULTS_FORMAT,
@@ -184,6 +207,7 @@ class Run:
             "gate": self.gate,
             "tier": self.tier,
             "public_only": public_only,
+            "decisions": decisions,
             "results": [result.to_json() for result in results],
             "private_counts": private,
             "expiring": expiring,
@@ -322,6 +346,8 @@ class Engine:
             date=self.today,
             gate=self.gate,
             tier=self.tier,
+            decisions=self._decisions.source if self._decisions else None,
+            decisions_named=self.spec.decisions is not None,
         )
         for entry, unknown in self.targets(names):
             ctx = self._context(entry, clone)
@@ -542,7 +568,7 @@ class Engine:
             result.status = OK
             if exception is not None:
                 result.note = "met: the exception is no longer needed"
-            elif item.id in entry.confirmations:
+            elif item.check["type"] == "confirmed":
                 confirmation = entry.confirmations[item.id]
                 result.note = (
                     f"confirmed by {confirmation.by} on {confirmation.date} "
@@ -563,7 +589,8 @@ class Engine:
         Returns:
             The fields; ``record`` is ``None`` without a recorded decision.
         """
-        decision = self._decisions.get(exception.decision) if self._decisions else None
+        found = self._decisions
+        decision = found.records.get(exception.decision) if found else None
         return {
             "reason": exception.reason,
             "decision": exception.decision,
@@ -583,14 +610,16 @@ class Engine:
             exception: The exception.
         """
         decision = decide(exception, result.repo, self._decisions)
-        if isinstance(decision, str):
+        if isinstance(decision, Undecided):
             result.status = GAP
-            result.details = [*result.details, f"undecided: {decision}"]
-            result.fix = undecided_fix(result.repo, item, exception, result.fix)
+            result.details = [*result.details, f"undecided: {decision.why}"]
+            result.withhold = decision.from_records
+            result.fix = undecided_fix(result.repo, item, exception, result.fix, self.today)
         elif not decision.approved:
             result.status = GAP
             declined = f"decision {exception.decision} declines the exception"
             result.details = [*result.details, declined]
+            result.withhold = True
         else:
             result.status = EXCEPTED if exception.expires >= self.today else EXPIRED
 

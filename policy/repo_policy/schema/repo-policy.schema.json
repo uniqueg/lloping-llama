@@ -22,6 +22,11 @@
       "uniqueItems": true,
       "items": {"$ref": "#/$defs/id"}
     },
+    "decisions": {
+      "type": "string",
+      "pattern": "^gh:[^/@?#\\s]+/[^/@?#\\s]+/[^@?#\\s]+$",
+      "description": "The only place decision records are read from, gh:<owner>/<repo>/<path>; without it, a run may name any."
+    },
     "release": {
       "description": "How repositories release, for the built-in release items; the defaults are .github/workflows/release.yml, release and *v[0-9]*.",
       "type": "object",

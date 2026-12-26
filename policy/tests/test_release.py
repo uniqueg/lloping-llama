@@ -130,6 +130,7 @@ def _fork_run(runner: FakeRunner, **changes: Any) -> None:  # noqa: ANN401
     """
     runner.json(f"{ALPHA}/releases?per_page=100", [])
     runner.json(f"repos/{FORK}", {"fork": True, "source": {"full_name": f"{ORG}/alpha"}})
+    runner.json(f"repos/{FORK}/git/ref/tags/v0.0.1-test", {"ref": "refs/tags/v0.0.1-test"})
     run = {
         "event": "push",
         "conclusion": "success",
@@ -152,7 +153,9 @@ def test_dry_run_open(gh: Gh, runner: FakeRunner, releases: list[dict[str, Any]]
 def test_dry_run_not_needed(gh: Gh, runner: FakeRunner) -> None:
     """A published release closes the item."""
     runner.json(f"{ALPHA}/releases?per_page=100", [{"tag_name": "v1.0.0", "draft": False}])
-    result = _check(gh, DRY_RUN)
+    assert _check(gh, DRY_RUN).status == "ok"
+    # An old record says nothing about it
+    result = _check(gh, DRY_RUN, confirmations=_dry_run(expires="2026-11-30"))
     assert (result.status, result.note) == ("ok", None)
 
 
@@ -166,8 +169,6 @@ def test_dry_run_recorded(gh: Gh, runner: FakeRunner) -> None:
     _fork_run(runner)
     result = _check(gh, DRY_RUN, confirmations=_dry_run())
     assert result.status == "ok"
-    assert result.note is not None
-    assert RUN in result.note
     _fork_run(runner, path=".github/workflows/release.yml@refs/tags/v0.0.1-test")
     assert _check(gh, DRY_RUN, confirmations=_dry_run()).status == "ok"
 
@@ -179,7 +180,8 @@ def test_dry_run_recorded(gh: Gh, runner: FakeRunner) -> None:
         ({"conclusion": None}, "its conclusion is None (want success)"),
         ({"event": "workflow_dispatch"}, "it wasn't started by a pushed tag"),
         ({"head_branch": "dev"}, "it ran on `dev`, which isn't a tag like `*v[0-9]*`"),
-        ({"head_branch": None}, "it ran on `None`"),
+        ({"head_branch": None}, "it ran on ``"),
+        ({"head_branch": "dev2"}, f"`{FORK}` has no tag `dev2`"),
         ({"path": ".github/workflows/ci.yml"}, "it ran `.github/workflows/ci.yml`"),
     ],
 )
@@ -191,6 +193,21 @@ def test_dry_run_other_run(
     result = _check(gh, DRY_RUN, confirmations=_dry_run())
     assert result.status == "gap"
     assert detail in result.details[0]
+
+
+def test_dry_run_in_fork_of_a_fork(gh: Gh, runner: FakeRunner) -> None:
+    """A repository that is itself a fork is the parent of its forks, not the source."""
+    _fork_run(runner)
+    origins = {"parent": {"full_name": f"{ORG}/alpha"}, "source": {"full_name": "upstream/alpha"}}
+    runner.json(f"repos/{FORK}", origins)
+    assert _check(gh, DRY_RUN, confirmations=_dry_run()).status == "ok"
+
+
+def test_dry_run_tag_unreadable(gh: Gh, runner: FakeRunner) -> None:
+    """A failed read of the tag leaves the item unchecked."""
+    _fork_run(runner)
+    runner.error(f"repos/{FORK}/git/ref/tags/v0.0.1-test", "gh: Server Error (HTTP 500)")
+    assert _check(gh, DRY_RUN, confirmations=_dry_run()).status == "not-checked"
 
 
 def test_dry_run_evidence(gh: Gh, runner: FakeRunner) -> None:

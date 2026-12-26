@@ -202,9 +202,12 @@ def decision_data(**changes: Any) -> dict[str, Any]:  # noqa: ANN401
     """
     return {
         "question": "Is alpha excepted from release.workflow?",
+        "repos": ["alpha"],
+        "items": ["release.workflow"],
         "approved": True,
         "by": "alice",
         "date": "2026-11-20",
+        "expires": "2027-01-15",
         **changes,
     }
 

@@ -65,14 +65,15 @@ def _details(result: dict[str, Any]) -> str:
     """
     parts = list(result["details"])
     exception = result.get("exception")
-    if exception and result["status"] in (EXCEPTED, EXPIRED):
+    if exception and (result["status"] in (EXCEPTED, EXPIRED) or exception.get("record")):
         decision = f", {exception['decision']}" if exception.get("decision") else ""
         if record := exception.get("record"):
             # Quoted in full, so that a decision nobody made stands out
             decision += (
                 f' ({record["by"]}, {record["date"]}, "{record["question"]}", {record["source"]})'
             )
-        parts.append(f"exception until {exception['expires']}{decision}: {exception['reason']}")
+        kind = "exception" if result["status"] in (EXCEPTED, EXPIRED) else "claimed exception"
+        parts.append(f"{kind} until {exception['expires']}{decision}: {exception['reason']}")
     if result.get("note"):
         parts.append(result["note"])
     return "; ".join(parts)
@@ -97,6 +98,8 @@ def render_markdown(data: dict[str, Any]) -> str:
         f"`{data['tier']}`, spec `{data['spec']}`); {len(failing)} have gaps.",
         "",
     ]
+    if data.get("decisions"):
+        lines += [f"Decisions on exceptions: {data['decisions']}.", ""]
     if data["public_only"]:
         lines += [
             "Private items are only counted here; their details are in the private report.",
@@ -193,5 +196,7 @@ def render_github(data: dict[str, Any]) -> str:
     summary = ", ".join(f"{counts.get(status, 0)} {status}" for status in _ORDER)
     if hidden:
         summary += f"; {sum(hidden.values())} hidden"
-    lines.append(f"::notice title=repo-policy::{summary}")
+    if data.get("decisions"):
+        summary += f"; decisions on exceptions: {data['decisions']}"
+    lines.append(f"::notice title=repo-policy::{_escape(summary)}")
     return "\n".join(lines) + "\n"

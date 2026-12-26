@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import fnmatch
 import re
+import urllib.parse
 
 from repo_policy.checks.base import Context, NotChecked
 from repo_policy.gh import GhError
@@ -91,6 +92,26 @@ def check_first_release(ctx: Context, item: Item) -> list[str]:
     return [f"the recorded dry run {link[0]} doesn't count: {'; '.join(problems)}"]
 
 
+def _tag_exists(ctx: Context, repo: str, tag: str) -> bool:
+    """Return whether a repository has a tag (a run names tags and branches alike).
+
+    Args:
+        ctx: The repository context, for its API client.
+        repo: The repository as ``<owner>/<repo>``.
+        tag: The tag name.
+
+    Returns:
+        Whether it exists.
+    """
+    try:
+        ctx.gh.json(f"repos/{repo}/git/ref/tags/{urllib.parse.quote(tag)}")
+    except GhError as error:
+        if error.status != 404:
+            raise
+        return False
+    return True
+
+
 def _run_problems(ctx: Context, fork: str, run_id: str) -> list[str]:
     """Check that a workflow run is a successful dry run of the release.
 
@@ -111,18 +132,20 @@ def _run_problems(ctx: Context, fork: str, run_id: str) -> list[str]:
             return ["not found"]
         raise
     problems = []
-    source = (origin.get("source") or {}).get("full_name", "")
-    if source.lower() != ctx.full_name.lower():
+    # A repository can itself be a fork: `source` is the root of the network
+    origins = {(origin.get(key) or {}).get("full_name", "").lower() for key in ("parent", "source")}
+    if ctx.full_name.lower() not in origins:
         problems.append(f"`{fork}` isn't a fork of `{ctx.full_name}`")
     path = run["path"].split("@")[0]
     if path != release.workflow:
         problems.append(f"it ran `{path}` (want `{release.workflow}`)")
     if run["event"] != "push":
         problems.append("it wasn't started by a pushed tag")
-    if not fnmatch.fnmatchcase(run["head_branch"] or "", release.tag_pattern):
-        problems.append(
-            f"it ran on `{run['head_branch']}`, which isn't a tag like `{release.tag_pattern}`"
-        )
+    tag = run["head_branch"] or ""
+    if not fnmatch.fnmatchcase(tag, release.tag_pattern):
+        problems.append(f"it ran on `{tag}`, which isn't a tag like `{release.tag_pattern}`")
+    elif not _tag_exists(ctx, fork, tag):
+        problems.append(f"`{fork}` has no tag `{tag}` (keep the test tag until the first release)")
     if run["conclusion"] != "success":
         problems.append(f"its conclusion is {run['conclusion']} (want success)")
     return problems

@@ -129,6 +129,7 @@ def test_sample_org(recorded: FakeRunner, gh: Gh, sample: Spec) -> None:
             "the maintainers agree on a migration?",
             "by": "alice",
             "date": "2026-10-05",
+            "expires": "2027-03-31",
             "source": DECISIONS,
         },
     }
@@ -285,7 +286,10 @@ def test_exceptions(gh: Gh, runner: FakeRunner) -> None:
         {"item": "b", "reason": "later", "decision": "D-1", "expires": "2026-11-30"},
         {"item": "c", "reason": "later", "decision": "D-1", "expires": "2027-01-15"},
     ]
-    serve_decisions(runner, {"D-1": decision_data(question="Is alpha excepted from (a) and (b)?")})
+    serve_decisions(
+        runner,
+        {"D-1": decision_data(question="Is alpha excepted from (a) and (b)?", items=["a", "b"])},
+    )
     spec = make_spec(
         spec_data(items=items, repos={"alpha": {"status": "testbed", "exceptions": exceptions}})
     )

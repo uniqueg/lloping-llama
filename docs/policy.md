@@ -58,12 +58,14 @@ Options of `check`:
   higher tier are `not-checked`, never `ok`.
 - `--clone DIR` with exactly one `--repo`: file checks read the files that git tracks in the clone
   (their working-tree content) instead of the API; untracked and ignored files don't count.
-  `--tier files` needs a clone and makes no request at all.
+  `--tier files` needs a clone and makes no request at all (except for
+  `--decisions`).
 - `--paths-from BASE` (needs `--clone`): only the items whose `paths` match a file that the clone's
   `HEAD` changed against `BASE`: the soft gate on pull requests.
 - `--decisions gh:<owner>/<repo>/<path>`: the owner's decision records (see
   [Exceptions](#exceptions)), read from the default branch of that repository. Without them no
-  exception counts.
+  exception counts. If the spec names their place (`decisions`), any other is refused. This option
+  makes requests at every tier, with a login that can read that repository.
 - `--public-only`: leave out private items and every result of a repository that isn't public (or
   whose visibility the run couldn't read); count them instead, with all non-public repositories
   under one key, so that their names don't appear. `--format github` implies it, because
@@ -111,6 +113,9 @@ The JSON Schema is `policy/repo_policy/schema/repo-policy.schema.json`; the samp
   `external` checks), `exceptions`, `confirmations` and `since` (the date the repository got its
   status, a real date not in the future; `lifecycle.dormant` uses it).
 - `items`: the requirements.
+- `decisions` (optional): the only place from which runs may read the decision records,
+  `gh:<owner>/<repo>/<path>` (see [Exceptions](#exceptions)). The spec is public, so leave it out if
+  the name of that repository is private.
 - `release` (optional): how repositories release, for the built-in release items: `workflow`
   (default `.github/workflows/release.yml`), `environment` (`release`) and `tag_pattern`
   (`*v[0-9]*`, a glob that release and test tags match).
@@ -160,9 +165,9 @@ reserved. The owner can except a repository from them like from any item (see
   release workflow in a fork, on a test tag (see [Releases](releases.md#dry-runs)). Record it as a
   confirmation of `release.dry-run` whose `evidence` holds the link of the workflow run. The engine
   reads that run and counts it only if it belongs to a fork of the repository, ran the release
-  workflow, was started by a push of a tag that matches `tag_pattern`, and succeeded. GitHub
-  doesn't tell a pushed tag from a branch of the same name. The first published release closes the
-  item.
+  workflow, was started by a push of a tag that matches `tag_pattern` and still exists, and
+  succeeded: keep the fork, the run and the tag until the first release. The first published release
+  closes the item.
 
   ```yaml
   repos:
@@ -214,9 +219,12 @@ version: 1
 decisions:
   D-1:
     question: Is `ui` excepted from `branching.model` until the maintainers agree on a migration?
+    repos: [ui]
+    items: [branching.model]
     approved: true
     by: alice
     date: 2026-10-05
+    expires: 2027-03-31
 ```
 
 `check --decisions gh:<owner>/<repo>/<path>` reads the records. An exception counts only if:
@@ -224,6 +232,10 @@ decisions:
 - the records hold the cited ID or link (they are matched exactly);
 - the question names the item's ID and the repository, both as whole words: a decision on a
   neighbouring topic, or for another repository, doesn't count;
+- `items` and `repos` list them too, because a question can mention a name in passing (a decision
+  covers each of its items for each of its repositories; otherwise record two decisions);
+- the exception's `expires` isn't later than the decision's, so that extending an exception needs a
+  new decision;
 - the owner approved it (`approved: true`).
 
 Otherwise the gap stays a `gap`. If the owner declined, it keeps its own fix class. In every other
@@ -235,8 +247,10 @@ The records are read from the default branch only; a local file or another ref i
 whoever wants an exception could write one in passing. The engine can't tell who wrote a record.
 Reports therefore quote the question, who decided, the date and the source, so that a decision the
 owner never made stands out, and the repository's history shows who added it. Protect that file as
-the spec itself (for example with a code owner). Output made with `--public-only` leaves these
-quotes out, as the records may be private.
+the spec itself (for example with a code owner), and name its place in the spec (`decisions`), so
+that a run can't be pointed at other records. As the records may be private, output made with
+`--public-only` leaves out the quotes and why a recorded decision doesn't count; it names the place
+of the records only if the spec does, and otherwise says that it is withheld.
 
 More rules:
 
@@ -339,13 +353,13 @@ Key             Meaning
 format, version "repo-policy-results", 1
 org, spec       the organization; where the spec came from
 date, gate,     the run's date, gate and tier; whether private items and non-public
-                repositories were left out
-tier,
+tier,           repositories were left out
 public_only
+decisions       where the decision records came from, or null if none were read
 results         per (repository, item): repo, item, title, status, details (gaps or the reason it
                 wasn't checked), tier, release_blocking, visibility, fix (templates filled in),
                 exception or null, note. exception: reason, decision, expires, record (question,
-                by, date, source; null if the run read none, and with --public-only). A
+                by, date, expires, source; null if the run read none, and with --public-only). A
                 recorded exception counts only if the status is excepted. The fix of an
                 undecided gap has class exception with question, options, recommendation
 private_counts  with --public-only: count per status of the left-out results: private items of

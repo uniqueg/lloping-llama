@@ -155,6 +155,9 @@ def _check(args: argparse.Namespace, gh: Gh, today: datetime.date, fetch: Fetche
         return 2
     spec = load(args.spec, gh, today)
     changed = changed_paths(args.clone, args.paths_from) if args.paths_from else None
+    if args.decisions and spec.decisions and args.decisions != spec.decisions:
+        print(f"error: the spec reads decisions from {spec.decisions} only", file=sys.stderr)
+        return 2
     decisions = load_decisions(args.decisions, gh) if args.decisions else None
     engine = Engine(
         spec, gh, today, tier=args.tier, gate=args.gate, fetch=fetch, decisions=decisions

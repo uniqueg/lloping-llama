@@ -308,6 +308,7 @@ class Spec:
             usable decision; expired and expiring exceptions and
             confirmations).
         release: How repositories release.
+        decisions: The only place decision records may come from, if named.
     """
 
     org: str
@@ -318,6 +319,7 @@ class Spec:
     source: SpecSource
     warnings: tuple[str, ...] = ()
     release: ReleaseProcess = field(default_factory=ReleaseProcess)
+    decisions: str | None = None
 
     @property
     def checked_items(self) -> tuple[Item, ...]:
@@ -412,12 +414,13 @@ def schema_problems(data: Any, name: str) -> list[str]:  # noqa: ANN401 (parsed 
     ]
 
 
-def read_yaml(text: str, label: str) -> Any:  # noqa: ANN401 (parsed YAML)
+def read_yaml(text: str, label: str, loader: type[yaml.SafeLoader] = yaml.SafeLoader) -> Any:  # noqa: ANN401 (parsed YAML)
     """Parse YAML text.
 
     Args:
         text: The text.
         label: Where it was read from, for messages.
+        loader: The safe loader to use.
 
     Returns:
         The parsed value.
@@ -426,7 +429,7 @@ def read_yaml(text: str, label: str) -> Any:  # noqa: ANN401 (parsed YAML)
         SpecError: If the text isn't valid YAML.
     """
     try:
-        return yaml.safe_load(text)
+        return yaml.load(text, Loader=loader)  # noqa: S506 (a SafeLoader)
     except yaml.YAMLError as error:
         raise SpecError([f"{label}: invalid YAML: {error}"]) from error
     except ValueError as error:  # e.g. an impossible unquoted date (2026-02-30)
@@ -451,7 +454,7 @@ def _strings_in(value: Any) -> list[str]:  # noqa: ANN401 (parsed YAML)
     return []
 
 
-def _date(value: str) -> datetime.date:
+def parse_date(value: str) -> datetime.date:
     """Return a date from the normalized spec, where dates are ISO strings.
 
     Args:
@@ -514,7 +517,7 @@ def _exception(entry: dict[str, Any]) -> PolicyException:
         item=entry["item"],
         reason=entry["reason"],
         decision=entry.get("decision"),
-        expires=_date(entry["expires"]),
+        expires=parse_date(entry["expires"]),
     )
 
 
@@ -566,7 +569,7 @@ def _semantic(data: dict[str, Any], today: datetime.date) -> tuple[list[str], li
         names.add(name.lower())
         if repo["status"] not in statuses:
             errors.append(f"{where}.status: not one of {statuses}")
-        if "since" in repo and _date(repo["since"]) > today:
+        if "since" in repo and parse_date(repo["since"]) > today:
             errors.append(f"{where}.since: {repo['since']} is in the future")
         unknown = sorted(set(repo.get("kinds") or []) - kinds)
         if unknown:
@@ -581,7 +584,7 @@ def _semantic(data: dict[str, Any], today: datetime.date) -> tuple[list[str], li
                 if entry["item"] in listed:
                     errors.append(f"{here}: duplicate entry")
                 listed.add(entry["item"])
-                expires = _date(entry["expires"])
+                expires = parse_date(entry["expires"])
                 if key == "exceptions":
                     if expires > limit:
                         errors.append(
@@ -636,13 +639,13 @@ def parse(raw: Any, source: SpecSource, today: datetime.date) -> Spec:  # noqa: 
                 entry["item"]: Confirmation(
                     item=entry["item"],
                     by=entry["by"],
-                    date=_date(entry["date"]),
+                    date=parse_date(entry["date"]),
                     evidence=entry["evidence"],
-                    expires=_date(entry["expires"]),
+                    expires=parse_date(entry["expires"]),
                 )
                 for entry in repo.get("confirmations") or []
             },
-            since=_date(repo["since"]) if "since" in repo else None,
+            since=parse_date(repo["since"]) if "since" in repo else None,
         )
         for name, repo in data["repos"].items()
     }
@@ -672,6 +675,7 @@ def parse(raw: Any, source: SpecSource, today: datetime.date) -> Spec:  # noqa: 
         source=source,
         warnings=tuple(warnings),
         release=ReleaseProcess(**data.get("release", {})),
+        decisions=data.get("decisions"),
     )
 
 

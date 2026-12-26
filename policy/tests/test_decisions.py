@@ -10,6 +10,7 @@ import yaml
 from conftest import (
     DECISIONS,
     ORG,
+    SAMPLE_SPEC,
     TODAY,
     FakeRunner,
     decision_data,
@@ -21,10 +22,10 @@ from conftest import (
 
 from repo_policy.cli import main
 from repo_policy.decisions import load_decisions, names
-from repo_policy.engine import Engine, Result, Run
+from repo_policy.engine import UNNAMED_RECORDS, Engine, Result, Run
 from repo_policy.gh import Gh
 from repo_policy.plan import render_plan
-from repo_policy.report import render_markdown
+from repo_policy.report import render_github, render_markdown
 from repo_policy.spec import Spec, SpecError
 
 ITEM = "release.workflow"
@@ -122,6 +123,7 @@ def test_recorded_decision_excepts(gh: Gh, runner: FakeRunner) -> None:
         "question": question,
         "by": "alice",
         "date": "2026-11-20",
+        "expires": "2027-01-15",
         "source": DECISIONS,
     }
     assert result.fix["class"] == "agent-pr"
@@ -184,6 +186,52 @@ def test_neighbouring_decision(gh: Gh, runner: FakeRunner, question: str, missin
         _result(gh, runner, _spec(decision="D-7"), {"D-7": decision_data(question=question)}),
         f"question of decision D-7 doesn't name {missing}",
     )
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {
+            "question": f"Is alpha excepted from branching.model, and beta from {ITEM}?",
+            "items": ["branching.model"],
+        },
+        {"question": f"Is beta excepted from {ITEM} until alpha is out?", "repos": ["beta"]},
+    ],
+)
+def test_mentioned_only(gh: Gh, runner: FakeRunner, changes: dict[str, Any]) -> None:
+    """A question that only mentions both names isn't about this exception."""
+    result = _result(gh, runner, _spec(decision="D-7"), {"D-7": decision_data(**changes)})
+    _assert_undecided(result, f"decision D-7 isn't about `{ITEM}` of `alpha`")
+
+
+def test_decision_term(gh: Gh, runner: FakeRunner) -> None:
+    """An exception can't be extended beyond its decision."""
+    records = {"D-7": decision_data(expires="2027-01-14")}
+    _assert_undecided(
+        _result(gh, runner, _spec(decision="D-7"), records),
+        "decision D-7 holds until 2027-01-14, the exception until 2027-01-15",
+    )
+
+
+def test_expired_undecided(gh: Gh, runner: FakeRunner) -> None:
+    """The question on an expired entry asks for a new date."""
+    result = _result(gh, runner, _spec(expires="2026-11-30", decision="D-7"))
+    assert "again, with a new date (the entry expired on 2026-11-30)?" in result.fix["question"]
+
+
+@pytest.mark.parametrize("change", [{"approved": False}, {"question": "About assets?"}])
+def test_public_only_withholds_the_outcome(
+    gh: Gh, runner: FakeRunner, change: dict[str, Any]
+) -> None:
+    """Public output doesn't say what the records say about an exception."""
+    run = _run(gh, runner, _spec(decision="D-7"), {"D-7": decision_data(**change)})
+    data = run.to_json(public_only=True)
+    assert data["results"][0]["details"][-1] == "no recorded decision counts for the exception"
+    assert data["decisions"] == UNNAMED_RECORDS
+    assert "claimed exception until 2027-01-15, D-7 (alice" in render_markdown(run.to_json())
+    assert "alice" not in render_markdown(data)
+    notice = render_github(data).splitlines()[-1]
+    assert notice.endswith(f"decisions on exceptions: {UNNAMED_RECORDS}")
 
 
 def test_declined(gh: Gh, runner: FakeRunner) -> None:
@@ -261,6 +309,7 @@ def test_records_location(gh: Gh, runner: FakeRunner, location: str, message: st
         yaml.safe_dump({"version": 1, "decisions": {"owner": decision_data()}}),
         yaml.safe_dump({"version": 1, "decisions": {7: decision_data()}}),
         yaml.safe_dump({"version": 1, "decisions": {"D-7": decision_data(approved="yes")}}),
+        'version: 1\ndecisions: {D-7: {question: "a"}, D-7: {question: "b"}}',
     ],
 )
 def test_invalid_records(gh: Gh, runner: FakeRunner, text: str) -> None:
@@ -284,7 +333,8 @@ def test_cli(gh: Gh, runner: FakeRunner, tmp_path: Any, capsys: Any) -> None:  #
     )
     runner.json(f"repos/{ORG}/a", {"private": False, "default_branch": "main"})
     serve_decisions(
-        runner, {"D-7": decision_data(question=f"Is example-org/a excepted from {ITEM}?")}
+        runner,
+        {"D-7": decision_data(question=f"Is example-org/a excepted from {ITEM}?", repos=["A"])},
     )
     args = ["--date", str(TODAY), "check", "--spec", str(spec), "--repo", "a", "--format", "json"]
     main([*args, "--decisions", DECISIONS], gh=gh)
@@ -292,3 +342,12 @@ def test_cli(gh: Gh, runner: FakeRunner, tmp_path: Any, capsys: Any) -> None:  #
     main(args, gh=gh)
     assert json.loads(capsys.readouterr().out)["results"][0]["status"] == "gap"
     assert main([*args, "--decisions", "x.yaml"], gh=gh) == 2
+
+
+def test_cli_named_records(recorded: FakeRunner, gh: Gh, capsys: Any) -> None:  # noqa: ANN401
+    """If the spec names the records, no others are read, and output names them."""
+    args = ["--date", str(TODAY), "check", "--spec", str(SAMPLE_SPEC), "--repo", "ui"]
+    assert main([*args, "--decisions", f"gh:{ORG}/mine/decisions.yaml"], gh=gh) == 2
+    assert f"the spec reads decisions from {DECISIONS} only" in capsys.readouterr().err
+    main([*args, "--decisions", DECISIONS, "--public-only"], gh=gh)
+    assert f"Decisions on exceptions: {DECISIONS}." in capsys.readouterr().out

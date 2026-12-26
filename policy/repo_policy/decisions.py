@@ -10,18 +10,49 @@ the default branch shows who added a decision, and when.
 from __future__ import annotations
 
 import re
+from collections import Counter
+from collections.abc import Hashable
 from dataclasses import dataclass
+from typing import Any
+
+import yaml
 
 from repo_policy.gh import Gh, GhError
 from repo_policy.spec import (
     PolicyException,
     SpecError,
     normalize_dates,
+    parse_date,
     read_yaml,
     schema_problems,
 )
 
 _LOCATION = re.compile(r"gh:(?P<repo>[^/@?#\s]+/[^/@?#\s]+)/(?P<path>[^@?#\s]+)")
+
+
+class _UniqueKeyLoader(yaml.SafeLoader):
+    """A safe loader that refuses duplicate keys, so that no decision is overridden."""
+
+    def construct_mapping(self, node: Any, deep: bool = False) -> dict[Hashable, Any]:  # noqa: ANN401
+        """Construct a mapping whose keys are unique.
+
+        Args:
+            node: The mapping node.
+            deep: Whether to construct nested objects at once.
+
+        Returns:
+            The mapping.
+
+        Raises:
+            yaml.constructor.ConstructorError: On a duplicate key.
+        """
+        counts = Counter(key.value for key, _ in node.value if isinstance(key, yaml.ScalarNode))
+        for key, count in counts.items():
+            if count > 1:
+                raise yaml.constructor.ConstructorError(
+                    None, None, f"duplicate key {key}", node.start_mark
+                )
+        return super().construct_mapping(node, deep)
 
 
 @dataclass(frozen=True)
@@ -30,34 +61,64 @@ class Decision:
 
     Attributes:
         question: The question as the owner answered it.
+        repos: The repositories it is about.
+        items: The policy items it is about.
         approved: Whether the owner approved the exception.
         by: Who decided.
         date: When (ISO).
+        expires: The last day an exception may cite it (ISO).
         source: The records it was read from.
     """
 
     question: str
+    repos: list[str]
+    items: list[str]
     approved: bool
     by: str
     date: str
+    expires: str
     source: str
 
     def to_json(self) -> dict[str, str]:
         """Return what reports quote of the decision.
 
         Returns:
-            The question, who decided when, and the source.
+            The question, who decided when and until when, and the source.
         """
         return {
             "question": self.question,
             "by": self.by,
             "date": self.date,
+            "expires": self.expires,
             "source": self.source,
         }
 
 
-#: The decision records: decisions by ID or link.
-Decisions = dict[str | None, Decision]
+@dataclass(frozen=True)
+class Decisions:
+    """The decision records.
+
+    Attributes:
+        source: Where they were read from.
+        records: The decisions, by ID or link.
+    """
+
+    source: str
+    records: dict[str | None, Decision]
+
+
+@dataclass(frozen=True)
+class Undecided:
+    """Why no decision of the owner covers an exception.
+
+    Attributes:
+        why: The reason.
+        from_records: Whether the reason tells what the (possibly private)
+            records say.
+    """
+
+    why: str
+    from_records: bool = False
 
 
 def load_decisions(location: str, gh: Gh) -> Decisions:
@@ -89,11 +150,12 @@ def load_decisions(location: str, gh: Gh) -> Decisions:
         raise SpecError([f"{location}: {error.message}"]) from error
     if text is None:
         raise SpecError([f"{location}: not found on {branch}"])
-    data = normalize_dates(read_yaml(text, location))
+    data = normalize_dates(read_yaml(text, location, _UniqueKeyLoader))
     problems = schema_problems(data, "decisions")
     if problems:
         raise SpecError([f"{location}: {problem}" for problem in problems])
-    return {key: Decision(**record, source=location) for key, record in data["decisions"].items()}
+    records = data["decisions"].items()
+    return Decisions(location, {key: Decision(**value, source=location) for key, value in records})
 
 
 def names(question: str, name: str) -> bool:
@@ -111,7 +173,9 @@ def names(question: str, name: str) -> bool:
     return re.search(pattern, question, re.IGNORECASE) is not None
 
 
-def decide(exception: PolicyException, repo: str, decisions: Decisions | None) -> Decision | str:
+def decide(
+    exception: PolicyException, repo: str, decisions: Decisions | None
+) -> Decision | Undecided:
     """Find the owner's decision on an exception.
 
     Args:
@@ -125,14 +189,30 @@ def decide(exception: PolicyException, repo: str, decisions: Decisions | None) -
     """
     unusable = exception.unusable()
     if unusable:
-        return unusable
+        return Undecided(unusable)
     cited = exception.decision
     if decisions is None:
-        return f"decision {cited} can't be checked without the decision records (--decisions)"
-    decision = decisions.get(cited)
+        return Undecided(
+            f"decision {cited} can't be checked without the decision records (--decisions)"
+        )
+    decision = decisions.records.get(cited)
     if decision is None:
-        return f"{cited} isn't in the decision records"
+        return Undecided(f"{cited} isn't in the decision records", from_records=True)
     missing = [f"`{name}`" for name in (exception.item, repo) if not names(decision.question, name)]
     if missing:
-        return f"the question of decision {cited} doesn't name {' and '.join(missing)}"
+        return Undecided(
+            f"the question of decision {cited} doesn't name {' and '.join(missing)}",
+            from_records=True,
+        )
+    if exception.item not in decision.items or repo.lower() not in map(str.lower, decision.repos):
+        return Undecided(
+            f"decision {cited} isn't about `{exception.item}` of `{repo}` (its `items`, `repos`)",
+            from_records=True,
+        )
+    if exception.expires > parse_date(decision.expires):
+        return Undecided(
+            f"decision {cited} holds until {decision.expires}, the exception until "
+            f"{exception.expires}",
+            from_records=True,
+        )
     return decision
