@@ -648,6 +648,12 @@ def test_values_put_in_single_quotes_dont_hide_a_mutation(
         result = run(command, tmp_path, profiles_list)
         assert result is not None, name
         assert result[0] == verdict, (name, result)
+        # In double quotes, the shell puts the value in: the parser finds no
+        # merge, the name in the text still asks
+        quoted = query.replace('"', '\\"')
+        result = run(f"c='{value}'; gh api graphql -f query=\"{quoted}\"", tmp_path, profiles_list)
+        assert result is not None, name
+        assert result[0] == "ask", (name, result)
 
 
 def test_base_named_only_in_text_passes(tmp_path: Path, profiles_list: Path) -> None:

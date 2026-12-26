@@ -263,15 +263,18 @@ HEREDOC_DELIMITER_END = frozenset(" \t\n;&|<>()")
 # in the command itself also starts one, which only makes the gate stricter
 COMMENT = "\x00"
 # Marks that decode_quotes puts into the text (see ``mark_literals``): LITERAL
-# after a $ that the shell keeps as it is ('$x', \$x) and after a name that a
-# quote ends ($x"b"), ESCAPED after an escaped $ in double quotes ("\$x"),
-# whose backslash shlex keeps. In a command itself, such a character only joins
-# the text around it when the marks go, which makes the gate no less strict
+# after a $ that the shell keeps as it is ('$x', \$x), ESCAPED after an escaped
+# $ in double quotes ("\$x"), whose backslash shlex keeps, and NAME_END after a
+# $name that a quote ends ($x"b"). A known value (``Shell.variables``) holds
+# marks only after a $, so checks that refuse a $ in it never see one. In a
+# command itself, such a character only joins the text around it when the marks
+# go, which makes the gate no less strict
 LITERAL = "\x01"
 ESCAPED = "\x02"
-MARKS = str.maketrans("", "", LITERAL + ESCAPED)
-# What ends a $name without being part of the word that shlex joins to it
-NAME_ENDS = ('"', "'", "\\", "$")
+NAME_END = "\x03"
+MARKS = str.maketrans("", "", LITERAL + ESCAPED + NAME_END)
+# What ends a $name, though shlex may join what comes after it to the name
+NAME_ENDERS = ('"', "'", "\\", "$")
 # A $ that the shell may expand: one without a mark
 EXPANDING = re.compile(rf"\$(?![{LITERAL}{ESCAPED}])")
 # A redirection into a repository's .git directory
@@ -342,6 +345,8 @@ GITHUB_SSH_HOSTS = frozenset({"github.com", "ssh.github.com"})
 # A host name that may be passed to ssh -G
 SSH_HOST = re.compile(r"[A-Za-z0-9_.][A-Za-z0-9_.-]*")
 VARIABLE = re.compile(r"\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))")
+# The same with the mark that ends the name, which goes with the name
+MARKED_VARIABLE = re.compile(rf"{VARIABLE.pattern}{NAME_END}?")
 
 GH_PR_MERGE_VALUE_OPTIONS = frozenset(
     {
@@ -758,7 +763,7 @@ class PendingTrap(NamedTuple):
         raw: The string as given, without expansion; in single quotes, its
             variables expand only when it runs.
         checked: The string with the variables known where it was set put in
-            (see ``put_in``).
+            whatever its quotes.
         cwd: The directory where it was set.
     """
 
@@ -1441,8 +1446,8 @@ def mark_literals(command: str, i: int, quote: str) -> str:
     if command.startswith('$"' if quote else "$\\", i):
         return "$" + LITERAL
     name = VARIABLE.match(command, i)
-    if name and command.startswith(NAME_ENDS, name.end()):
-        return name[0] + LITERAL
+    if name and command.startswith(NAME_ENDERS, name.end()):
+        return name[0] + NAME_END
     return ""
 
 
@@ -2011,7 +2016,7 @@ def wrapper_option(name: str, args: Sequence[str], ctx: Context) -> list[str]:
         ctx.cwd = None if unclear else change_dir(ctx.cwd, ["--", target])
     elif option in SPLIT_OPTIONS.get(name, ()):
         # env -S expands ${NAME} itself, also where the shell quotes it
-        value = put_in(value.translate(MARKS), ctx.shell)
+        value = expand(value.translate(MARKS), ctx.shell)
         try:
             rest[:0] = shlex.split(value)
         except ValueError:
@@ -3913,8 +3918,9 @@ def graphql_actions(fields: Sequence[str], ctx: Context) -> list[Action]:
         # In a script for another shell, one reading puts known values in for
         # $name even in single quotes (see ``scan_script``), where gh sends
         # $name as it is; a value that closes a string may hide a field from
-        # the parser. A merging or ref-changing name the parser didn't find,
-        # anywhere in a text that runs mutations, asks
+        # the parser, there and in double quotes. A merging or ref-changing
+        # name the parser didn't find, anywhere in a text that runs
+        # mutations, asks
         hidden = [
             m
             for m in GRAPHQL_MUTATIONS
@@ -4817,7 +4823,9 @@ def expand(word: str, shell: Shell) -> str:
     """Expand the variables of a word as the shell does, and drop its marks.
 
     Args:
-        word: A word of a command, with the marks of ``mark_literals``.
+        word: A word of a command, with the marks of ``mark_literals``. In
+            text without marks (a script), every known variable is expanded,
+            whatever its quotes.
         shell: The shell state.
 
     Returns:
@@ -4864,7 +4872,7 @@ def substitute(word: str, shell: Shell) -> str:
         shell: The shell state.
 
     Returns:
-        The word with known variables replaced and its marks kept; unknown
+        The word with known variables replaced and the other marks kept; unknown
         ones stay as they are, and so do all in a function body
         (``Shell.opaque``) and after a mid-line trap
         (``Shell.all_volatile``). After ``source`` (``Shell.sourced``), the
@@ -4878,7 +4886,7 @@ def substitute(word: str, shell: Shell) -> str:
         name = m[1] or m[2]
         return shell.variables.get(name, environ.get(name, m[0]))
 
-    return VARIABLE.sub(value, word)
+    return MARKED_VARIABLE.sub(value, word)
 
 
 def remember(assignments: Mapping[str, str], shell: Shell) -> None:
@@ -5123,7 +5131,7 @@ def scan_line(command: str, cwd: Path | None, depth: int = 0, shell: Shell | Non
                 shell.later = shell.later or counts
                 shell.anywhere = shell.anywhere or counts
                 unexpanded = script_text(parts[0])
-                trap = PendingTrap(unexpanded, put_in(unexpanded, shell), cwd)
+                trap = PendingTrap(unexpanded, expand(unexpanded, shell), cwd)
                 traps.append(trap)
                 expanded = expand_script(parts[0], shell)
                 actions += scan_script(expanded, cwd, depth + 1, copy.deepcopy(shell)).actions
@@ -5139,19 +5147,6 @@ def scan_line(command: str, cwd: Path | None, depth: int = 0, shell: Shell | Non
     shell.opaque = opaque
     cwd = None if shell.lost_dir else cwd
     return Line(actions + recheck_traps(traps, cwd, depth, shell), cwd)
-
-
-def put_in(script: str, shell: Shell) -> str:
-    """Put the values of known variables into a script's text, whatever its quotes.
-
-    Args:
-        script: The script, without marks.
-        shell: The shell state.
-
-    Returns:
-        The text (see ``substitute``).
-    """
-    return substitute(script, shell).translate(MARKS)
 
 
 def scan_script(script: str, cwd: Path | None, depth: int, shell: Shell) -> Line:
@@ -5180,7 +5175,7 @@ def scan_script(script: str, cwd: Path | None, depth: int, shell: Shell) -> Line
     Raises:
         GateError: If neither reading can be checked.
     """
-    text = put_in(script, shell)
+    text = expand(script, shell)
     if text == script:
         return scan_line(script, cwd, depth, shell)
     other = copy.deepcopy(shell)
@@ -5240,12 +5235,13 @@ def in_both_places(
 
 
 def merge_effects(shell: Shell, after: Shell) -> None:
-    """Add what a command did in a copy of the shell state to the state itself.
+    """Add what a command or script did in a copy of the shell state to the state itself.
 
     Args:
         shell: The shell state, updated in place: a doubt of either stays.
-            Its variables stay as they are, since a wrapped command sets none.
-        after: The copy, after the command.
+            Its variables stay as they are: a wrapped command sets none, and
+            where a script may, the caller compares them (``scan_script``).
+        after: The copy, after the command or script.
     """
     for f in dataclasses.fields(Shell):
         old, new = getattr(shell, f.name), getattr(after, f.name)
@@ -5450,7 +5446,7 @@ def recheck_traps(
     """
     actions: list[Action] = []
     for trap in traps:
-        if (put_in(trap.raw, shell), cwd) != (trap.checked, trap.cwd):
+        if (expand(trap.raw, shell), cwd) != (trap.checked, trap.cwd):
             actions += scan_script(trap.raw, cwd, depth + 1, copy.deepcopy(shell)).actions
     return actions
 

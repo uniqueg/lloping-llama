@@ -230,17 +230,49 @@ def test_here_documents_for_a_shell(
 
 def test_eval_that_ends_in_two_places_loses_the_directory(repo: Path, config: Path) -> None:
     """Where the readings of a script end in different folders, a push after it asks."""
-    command = f"C='cd {repo}'; cd /; eval '$C'; git push origin HEAD"
-    result = run(command, repo, config)
+    result = run("C='cd /'; eval '$C'; git push origin HEAD", repo, config)
     assert result is not None
-    assert result[0] == "ask", result
+    assert result[0] == "ask"
+    assert "cannot resolve the remote" in result[1]
 
 
 def test_eval_that_sets_two_values_loses_the_variable(repo: Path, config: Path) -> None:
     """A variable that the readings of a script leave with different values is unknown."""
-    result = run("Y=feat; C='B=fix'; B=feat; eval '$C'; git push origin $B", repo, config)
+    result = run("C='B=fix'; B=feat; eval '$C'; git push origin feat:$B", repo, config)
+    assert result is not None
+    assert result[0] == "ask"
+    assert "an argument isn't expanded" in result[1]
+
+
+def test_a_script_that_one_reading_cant_tell_asks(repo: Path, config: Path) -> None:
+    """Where one reading can't be told, an ask stands for it, and the directory is unknown."""
+    result = run("C='origin feat'; bash -c 'git push $C'", repo, config)
     assert result is not None
     assert result[0] == "ask", result
+    shell = pg.Shell(variables={"C": "origin feat"})
+    line = pg.scan_script("git push $C", repo, 1, shell)
+    assert [type(a) is pg.Asked for a in line.actions] == [False, True]
+    assert line.cwd is None
+
+
+def test_a_script_keeps_the_doubts_of_both_readings(repo: Path) -> None:
+    """What only the reading with the values put in does counts for later commands."""
+    shell = pg.Shell(variables={"C": "git config remote.o.url x"})
+    pg.scan_script("$C", repo, 1, shell)
+    assert shell.remote_config
+
+
+def test_an_action_in_both_readings_counts_once(repo: Path) -> None:
+    """The same push in both readings of a script is one action."""
+    shell = pg.Shell(variables={"X": "1"})
+    line = pg.scan_script("echo $X; git push origin feat", repo, 1, shell)
+    assert len(line.actions) == 1
+    assert line.cwd == repo
+
+
+def test_a_mid_line_trap_with_known_values_is_harmless(repo: Path, config: Path) -> None:
+    """A trap whose variables are known changes nothing for the commands after it."""
+    assert run("D=/x; trap 'rm \"$D\"' ERR; git push origin feat", repo, config) is None
 
 
 def test_a_script_neither_reading_can_tell_asks(repo: Path, config: Path) -> None:
@@ -269,3 +301,56 @@ def test_graphql_variables_named_like_shell_variables(repo: Path, config: Path, 
     assert run(f'id="a) {{ x"; gh api graphql -f {fields} -f id="$id"', repo, config) is None
     in_variable = f'id=x; Q={quote}{query}{quote}; gh api graphql -f query="$Q" -f id=$id'
     assert run(in_variable, repo, config) is None
+
+
+@pytest.mark.parametrize(
+    "export",
+    [
+        pytest.param('export HOME="$P"', id="double-quotes"),
+        pytest.param('export HOME="${P}"', id="braces"),
+        pytest.param('export HOME=$P""', id="adjacent"),
+        pytest.param('HOME="$P"; export HOME', id="assigned-first"),
+        pytest.param('declare -x HOME="$P"', id="declare"),
+    ],
+)
+def test_no_mark_reaches_git(
+    repo: Path, config: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, export: str
+) -> None:
+    """Git gets an exported value as the shell sets it, so the gate sees its aliases."""
+    monkeypatch.delenv("GIT_CONFIG_GLOBAL")
+    home = tmp_path / "other"
+    home.mkdir()
+    (home / ".gitconfig").write_text("[alias]\n  pm = push origin main\n", encoding="utf-8")
+    result = run(f"P={home}; {export}; git pm", repo, config)
+    assert result is not None
+    assert result[0] in ("ask", "deny")
+
+
+def test_no_mark_reaches_git_from_a_prefix(
+    repo: Path, config: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Git gets a quoted ``$`` in a ``VAR=value`` prefix as it is."""
+    monkeypatch.delenv("GIT_CONFIG_GLOBAL")
+    home = tmp_path / "a$b"
+    home.mkdir()
+    (home / ".gitconfig").write_text("[alias]\n  pm = push origin main\n", encoding="utf-8")
+    result = run(f"HOME='{home}' git pm", repo, config)
+    assert result is not None
+    assert result[0] == "deny"
+
+
+def test_known_values_hold_no_marks(tmp_path: Path) -> None:
+    """A known value holds a mark only after a literal ``$``."""
+    shell = pg.Shell()
+    pg.actions_in('P=/x; A="$P"; export B="$P"/y; C=\'$P\'; git status', tmp_path, shell=shell)
+    assert (shell.variables["A"], shell.variables["B"]) == ("/x", "/x/y")
+    assert shell.variables["C"] == "$" + pg.LITERAL + "P"
+
+
+def test_gitlab_host_in_double_quotes(repo: Path, config: Path) -> None:
+    """The host of an exported ``GITLAB_HOST="$H"`` is the variable's value."""
+    text = config.read_text(encoding="utf-8")
+    entry = "  - match: gitlab.example.org/you/*\n    profile: owner-sole\n"
+    config.write_text(text + entry, encoding="utf-8")
+    command = 'H=gitlab.example.org; export GITLAB_HOST="$H"; glab mr merge 3 -R you/x'
+    assert run(command, repo, config) is None
