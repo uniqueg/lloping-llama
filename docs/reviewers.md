@@ -175,6 +175,11 @@ light    only docs or text, defaults or configuration,    none: you read the dif
 feather  only metadata text (e.g. CITATION.cff version)   none
 ```
 
+Where [Workflow tiers](profiles.md#workflow-tiers) apply `workflow: light`, every PR takes the light
+lane, except that changes to security or to what agents may do (the list is there) get the
+adversarial-reviewer alone. The rules for fixes ([After the review](#after-the-review)) apply to
+them as usual.
+
 Ask Claude, for example:
 
 ```text

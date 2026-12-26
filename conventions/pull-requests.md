@@ -8,7 +8,8 @@ applies_to:
 A PR body holds the sections that apply:
 
 1. A summary of what changed and why.
-2. `Closes #<n>` for each issue it closes (at least one).
+2. `Closes #<n>` for each issue it closes (at least one, except where the rules'
+   "Workflow tiers" apply `workflow: light`).
 3. **Verification:** the commands run and their results, on the branch head (or say what changed
    since), and finally the CI result.
 4. **Declined review findings:** each finding not fixed, with the reason.

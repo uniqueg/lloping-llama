@@ -22,6 +22,12 @@
 # on a repository entry or a profile lets those actions through. `merge_asks`
 # (who, paths) on a repository entry makes merges of PRs that touch the paths
 # ask, whatever the profile allows.
+#
+# `workflow: light` on a repository entry drops process, not rights: no issue
+# per PR, fewer reviews, no wait for automated reviews, releases only when
+# another project needs them (docs: "Workflow tiers"). It counts only in
+# private owner-sole repositories whose entry names no other people; without
+# the field, or with any other value, the workflow is `standard`.
 
 version: 1
 
@@ -100,6 +106,9 @@ repositories:
     merge_asks:           # PRs that change what agents may do wait for you
       who: you
       paths: [hooks/, rules/]
+  - match: you/agent-overlay
+    profile: owner-sole
+    workflow: light       # private, only you work in it
   - match: you/*
     profile: owner-sole
   - match: example-org/*

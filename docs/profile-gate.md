@@ -14,6 +14,9 @@ reach the wrong cluster: deletes of the shared temporary folder as a whole, clus
 subagents without a kubeconfig of their own, and `gh` writes whose body file is missing or blank.
 See [GitLab](#gitlab) for `glab` and GitLab remotes.
 
+It never reads an entry's `workflow` ([workflow tiers](profiles.md#workflow-tiers)): that setting
+changes no verdict, whatever its value.
+
 It never answers `allow`. An action the profile allows is left to your other permission rules
 (settings, auto mode, your global rules), so the gate can only add restrictions.
 
