@@ -580,7 +580,8 @@ def usage_text(usage: Usage, now: float) -> str:
 
     Returns:
         E.g. ``61 %, resets at 14:30 (in 1 h 5 min)``, ``stale (the last reading is 2 h old)``,
-        ``unknown (<why>)`` or ``no current reading (no such limit, or not read yet)``.
+        ``reset since the last reading (a new window has started)``, ``unknown (<why>)`` or
+        ``no current reading (no such limit, or not read yet)``.
     """
     if usage.percent is not None:
         reset = reset_text(usage.resets_at, now)

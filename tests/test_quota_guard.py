@@ -1436,5 +1436,6 @@ def test_start_window_reset(env: dict[str, str], quota: guard.Quota) -> None:
     """A fresh reading whose window has reset says so, not "no such limit"."""
     reading(env, 99, resets_in=-600, quota=quota)
     line = start(env) or ""
-    assert f"{quota.label} reset since the last reading" in line
-    assert "no such limit" not in line.split(";")[0 if quota is guard.WEEKLY else 1]
+    text = f"{quota.label} reset since the last reading (a new window has started)"
+    assert text in line
+    assert f"{quota.label} no current reading" not in line
