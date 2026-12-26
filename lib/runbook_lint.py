@@ -1,14 +1,8 @@
-"""Find prose in the command blocks of Markdown files (runbooks, to-dos, instruction sets).
+"""Find prose in the command blocks of Markdown files (convention ``K-RUNBOOK``).
 
-Run as ``runbook-lint <file.md>...`` (``bin/runbook-lint``). A command block (a fenced block tagged
-``sh``, ``bash``, ``zsh``, ``fish`` or ``shell``) holds only commands and ``#`` comments, so that it
-can be pasted as a whole (convention ``K-RUNBOOK``). One line per finding: ``<file>:<line>: prose
-in a command block: <text>``.
-
-A shell accepts almost any words as a command, so the lint reports only what is clearly prose, to
-stay free of false alarms: a capitalized word followed by a lower-case one (``Then restart ...``),
-a list item, or a line of words that ends like a sentence. Other prose passes. Here-documents,
-multi-line strings and continued lines are skipped.
+Run as ``runbook-lint <file.md>...`` (``bin/runbook-lint``). One line per finding: ``<file>:<line>:
+prose in a command block: <text>``. A shell accepts almost any words as a command, so only clear
+cases are reported, to stay free of false alarms; other prose passes.
 
 Exit status: 0 without findings, 1 with findings, 2 on a usage error or an unreadable file.
 """
@@ -24,60 +18,96 @@ from pathlib import Path
 #: Info strings of fenced blocks that hold commands to paste.
 SHELLS = frozenset({"sh", "bash", "zsh", "fish", "shell"})
 
-_FENCE = re.compile(r"\s*(?:>\s*)*(?P<fence>`{3,}|~{3,})\s*(?P<info>[\w-]*)(?P<rest>.*)")
-_HEREDOC = re.compile(r"(?<!<)<<-?\s*(?P<quote>['\"]?)(?P<word>[A-Za-z_]\w*)(?P=quote)")
+_FENCE = re.compile(
+    r"(?P<quoted>\s*(?:>\s*)*)(?P<fence>`{3,}(?!.*`)|~{3,})\s*(?P<info>[\w-]*)(?P<rest>.*)"
+)
+_QUOTE_PREFIX = re.compile(r"\s*(?:>\s?)+")
+_HEREDOC = re.compile(r"<<-?\s*\\?(?P<quote>['\"]?)(?P<word>[A-Za-z_]\w*)(?P=quote)")
 _PROSE = re.compile(
     r"[A-Z][a-z']*[,:]? +`?[a-z]+\b(?![./=-]\S)"  # a capitalized word, then a lower-case one
-    r"|(?:[-*]|\d+[.)]) +\S"  # a list item
-    r"|(?!(?:echo|printf) )[a-z]+(?: +[\w`'\"(),-]+){2,} +[A-Za-z)`]+[.:]$"  # a sentence's end
+    r"|(?:[-*]|\d+\.) +\S"  # a list item
+    r"|(?!(?:echo|printf) )[a-z]+(?: +[\w`'\"(),-]+){2,} +[A-Za-z)`]+\.$"  # a sentence's end
 )
 
 
-def _open_quote(line: str, quote: str) -> str:
-    """Return the quote still open at the end of a line.
+def _scan(line: str, open_: list[str]) -> tuple[list[str], bool]:
+    """Follow the quotes and brackets of a line of shell code.
 
     Args:
-        line: A line of shell code.
-        quote: The quote open at its start, or an empty string.
+        line: The line.
+        open_: The quotes and brackets open at its start, innermost last; updated in place.
 
     Returns:
-        ``'``, ``"`` or an empty string.
+        The end words of the here-documents it starts, and whether the next line continues it.
     """
-    escaped = False
-    previous = " "
-    for char in line:
-        if escaped:
-            escaped = False
-        elif char == "\\" and quote != "'":
-            escaped = True
-        elif quote:
-            quote = "" if char == quote else quote
-        elif char in "'\"":
-            quote = char
-        elif char == "#" and previous.isspace():
+    words: list[str] = []
+    i = 0
+    while i < len(line):
+        char, inner = line[i], open_[-1] if open_ else ""
+        step = 1
+        if inner == "'":
+            if char == "'":
+                open_.pop()
+        elif char == "\\":
+            if i == len(line) - 1:
+                return words, True
+            step = 2
+        elif char == '"':
+            if inner == '"':
+                open_.pop()
+            else:
+                open_.append('"')
+        elif inner == '"' and not line.startswith("$(", i):
+            pass
+        elif line.startswith(("((", "$((", "$("), i):
+            step = line.index("(", i) - i + 1
+            if line.startswith("(", i + step):
+                step += 1
+                open_.append("((")
+            else:
+                open_.append("(")
+        elif char in "'(":
+            open_.append(char)
+        elif char == ")":
+            if inner == "((":
+                step = 2
+            if inner:
+                open_.pop()
+        elif char == "#" and (i == 0 or line[i - 1].isspace()):
             break
-        previous = char
-    return quote
+        elif line.startswith("<<<", i):
+            step = 3
+        elif "((" not in open_ and (match := _HEREDOC.match(line, i)):
+            words.append(match["word"])
+            step = match.end() - i
+        i += step
+    return words, False
 
 
 def _command_blocks(text: str) -> Iterator[list[tuple[int, str]]]:
     """Yield the numbered lines of each fenced block tagged with a shell."""
     fence = ""
-    block: list[tuple[int, str]] | None = None
+    quoted = False
+    block: list[tuple[int, str]] = []
     for number, line in enumerate(text.splitlines(), 1):
+        if fence and quoted:
+            prefix = _QUOTE_PREFIX.match(line)
+            if prefix:
+                line = line[prefix.end() :]
+            else:  # the quote ends, and its block with it
+                yield block
+                fence, block = "", []
         match = _FENCE.match(line)
         if not fence:
             if match:
-                fence = match["fence"]
-                block = [] if match["info"].lower() in SHELLS else None
+                fence, quoted = match["fence"], ">" in match["quoted"]
+                shell = match["info"].lower() in SHELLS
         elif match and match["fence"].startswith(fence) and not (match["info"] or match["rest"]):
-            if block is not None:
-                yield block
-            fence, block = "", None
-        elif block is not None:
+            yield block
+            fence, block = "", []
+        elif shell:
             block.append((number, line))
-    if block is not None:
-        yield block
+    yield block
 
 
 def prose_lines(text: str) -> list[tuple[int, str]]:
@@ -91,22 +121,18 @@ def prose_lines(text: str) -> list[tuple[int, str]]:
     """
     found = []
     for block in _command_blocks(text):
-        heredoc = quote = ""
+        heredocs: list[str] = []
+        open_: list[str] = []
         continued = False
         for number, line in block:
             stripped = line.strip()
-            if heredoc:
-                heredoc = "" if stripped == heredoc else heredoc
-                continue
-            if not quote and not continued and _PROSE.match(stripped):
+            if heredocs:
+                if stripped == heredocs[0]:
+                    heredocs.pop(0)
+            elif not open_ and not continued and _PROSE.match(stripped):
                 found.append((number, stripped))
-                continue
-            if not quote and (match := _HEREDOC.search(line)):
-                heredoc = match["word"]
-                continued = False
-                continue
-            quote = _open_quote(line, quote)
-            continued = not quote and line.endswith("\\")
+            else:
+                heredocs, continued = _scan(line, open_)
     return found
 
 

@@ -2,7 +2,7 @@
 id: K-BULK
 title: Scripts that report, then apply
 applies_to:
-  paths: ["**/scripts/*.sh", "**/scripts/*.fish", "**/scripts/*.py"]
+  paths: ["*bulk*.sh", "*bulk*.fish", "*bulk*.py"]
   artefacts: [bulk-change]
 ---
 
@@ -19,6 +19,6 @@ For scripts that change several things and can show the changes first (bulk edit
 The `align-repo` skill's `scripts/bulk-template.sh` is a skeleton that does this.
 
 Check: the messages, exit statuses and tests above; no path prints `changed` for a dry run or a
-failed change. Other scripts are out of scope.
+failed change.
 
 Source: a reviewed learning (2026-11) about an `--apply` run whose output didn't say what it changed.

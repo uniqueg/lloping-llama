@@ -19,11 +19,13 @@ number or draft PR body) instead; this skill is for reviewing other people's wor
 2. **Hunt for bugs** (correctness, security) with Claude Code's built-in
    `/code-review <level> <PR or branch>`: `medium` by default, `high` for auth, input handling or
    large changes, `max` or `ultra` only when the user asks. Never pass `--comment`, `--post` or
-   `--fix`. Where it isn't available, give the `adversarial-reviewer` the diff and tell it not to run
-   the contributor's code (step 4). Confirm each finding in the code before you report it.
+   `--fix`. Where it isn't available, give the `adversarial-reviewer` the diff. Neither may run the
+   contributor's code (step 4): say so when you start it. Confirm each finding in the code before you report it.
 3. Check yourself what a bug hunt leaves out:
    - **Scope and rules:** the PR does what its issue asks and no more, and follows the repository's
      guides (`CONTRIBUTING.md`) and conventions; dependency changes are justified.
+   - **Security:** what the hunt may miss: injection, authentication and authorization, secret
+     handling, unsafe deserialization.
    - **Tests:** do they exercise the change? Would they fail without it? Missing negative cases?
    - **Architecture and API:** fits the existing boundaries; breaking changes to public APIs or
      specs flagged.

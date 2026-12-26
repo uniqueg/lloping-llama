@@ -24,6 +24,8 @@ argument-hint: <what to build or fix>
      repository, and before its next release. Don't treat this as an afterthought or bury it in a
      PR body.
 3. Test first: add or extend a test that fails for the right reason.
+   A tool that deletes data needs a design review before code: see "Tools that delete data" in
+   the `implement-issue` skill.
 4. Implement the smallest change that passes. Follow the surrounding style; no drive-by refactors.
    Before you write code, workflows, charts or specs, run
    `conventions-for <repo> <base> --path <file>...` with the files you will touch and read the

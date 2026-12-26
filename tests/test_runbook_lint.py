@@ -28,9 +28,7 @@ def block(*lines: str, info: str = "sh") -> str:
         "- check that the pod runs",
         "* check that the pod runs",
         "1. check that the pod runs",
-        "2) check that the pod runs",
         "then wait until the pods are ready.",
-        "copy the values shown above:",
         "    If this fails, stop here",
     ],
 )
@@ -53,6 +51,22 @@ def test_prose_is_found(line: str) -> None:
         ["echo it\\'s fine", "date"],
         ["gh pr create \\", "- not a list", "date"],
         ["cat <<<word", "date"],
+        ["scp -r results myhost:", "rclone sync -P results remote:"],
+        ["case $rc in", "  0) echo ok ;;", "  10) echo already done ;;", "esac"],
+        ["cat <<\\EOF", "- a list item", "EOF"],
+        ["cat <<A <<B", "- one", "A", "- two", "B"],
+        [
+            "git commit -m \"$(cat <<'EOF'",
+            "- Adds it",
+            "EOF",
+            ')"',
+            "gh pr create --body \"$(cat <<'EOF'",
+            "- Adds it",
+            "EOF",
+            ')"',
+            "date",
+        ],
+        ["names=(", "  Some words", ")"],
     ],
 )
 def test_commands_pass(lines: list[str]) -> None:
@@ -68,6 +82,12 @@ def test_commands_pass(lines: list[str]) -> None:
         ["echo a \\", "  b"],
         ["cat <<<word"],
         ["echo hi # don't"],
+        ["date  # feed it with <<EOF"],
+        ["echo 'a <<b' \"c <<d\""],
+        ["x=$((1<<n))", "((y = (1<<n)))", 'echo "$((1<<n))"'],
+        ["git commit -m \"$(cat <<'EOF'", "text", "EOF", ')"'],
+        ["(cd /srv && ls)", 'echo "$(date)"'],
+        ["echo a # ends in \\"],
     ],
 )
 def test_prose_after_a_multi_line_command_is_found(lines: list[str]) -> None:
@@ -93,6 +113,19 @@ def test_fences_nest_and_indent() -> None:
     assert rl.prose_lines(outer) == []
     text = "1. Step\n\n   ~~~bash\n   ```\n   Then stop here\n   ~~~\n\nThen go on\n"
     assert rl.prose_lines(text) == [(5, "Then stop here")]
+
+
+def test_block_in_a_quote() -> None:
+    """The quote's prefix is no part of the commands, and the block ends with the quote."""
+    quoted = "> ```sh\n> date\n> Then stop here\n> ```\n> Then go on\n"
+    assert rl.prose_lines(quoted) == [(3, "Then stop here")]
+    unclosed = "> ```sh\n> date\nThen go on\n```sh\nThen stop here\n```\n"
+    assert rl.prose_lines(unclosed) == [(5, "Then stop here")]
+
+
+def test_inline_code_opens_no_block() -> None:
+    """A line that starts with inline code in three backticks is no fence."""
+    assert rl.prose_lines("```sh ls``` lists files.\nThen go on\n") == []
 
 
 def test_state_does_not_leak_between_blocks() -> None:

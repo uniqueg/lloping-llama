@@ -31,7 +31,7 @@ live in your [overlay](overlay.md); the kit holds only generic ones.
 ID           File               Applies to
 -----------  -----------------  ----------------------------------------------------------
 K-API        api-style.md       OpenAPI, JSON Schema, Protobuf and GraphQL files
-K-BULK       bulk-changes.md    scripts in scripts/ folders; artefact bulk-change
+K-BULK       bulk-changes.md    *bulk*.sh, .fish, .py; artefact bulk-change
 K-CHANGELOG  changelog.md       CHANGELOG.md and similar; artefact changelog
 K-CITATION   citation.md        CITATION.cff, .zenodo.json, README.md
 K-CLAIMS     repo-claims.md     Markdown and docs; artefacts changelog, issue,

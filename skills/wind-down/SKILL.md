@@ -132,6 +132,6 @@ One short reply, the last of the session:
   run elsewhere (e.g. in the other profile while this one's quota resets), the line above the block
   says where to paste it.
 
-Whatever the next session needs is on the board or in the state record before you write this reply;
-only what fits neither goes into the startup message. Nothing outside it is addressed to the next
-session ("tell the new session that ..."): the user would have to carry it over.
+Put what the next session needs on the board or into the state record first; only the rest (all of
+it where the overlay names neither) goes into the startup message, and nothing outside that message
+addresses the next session.

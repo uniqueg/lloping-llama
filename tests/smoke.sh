@@ -104,7 +104,7 @@ check "bulk-template dry run records no state" test ! -s "$work/bulk.state"
 
 # bulk-template.sh: a kind whose first step fails is not recorded as done,
 # and a last line without a newline is still read
-awk '/case \$kind in/ { print; n++; print (n == 1 ? "    ok|two) return 0 ;;\n    bad) out=$(false); return 10 ;;" : "    ok) cat; echo \"labelled $arg\"; echo \"url $arg\" ;;\n    two) echo \"no access\" >&2; false; echo second ;;"); next } { print }' \
+awk '/case \$kind in/ { print; n++; print (n == 1 ? "    ok|two) return 0 ;;\n    had) return 10 ;;\n    bad) out=$(false); return 10 ;;" : "    ok) cat; echo \"labelled $arg\"; echo \"url $arg\" ;;\n    two) echo \"no access\" >&2; false; echo second ;;"); next } { print }' \
   "$scripts/bulk-template.sh" >"$work/bulk2.sh"
 printf '1\texample-org/r\tok\tx\n2\texample-org/r\ttwo\tx' >"$work/bulk2.actions.tsv"
 bash "$work/bulk2.sh" >/dev/null 2>&1 || true
@@ -141,6 +141,18 @@ check "bulk-template runs the actions after one that reads stdin" grep -qx 5 "$w
 out=$(bash "$work/bulk2.sh" --apply)
 check "bulk-template re-run reports nothing changed" \
   grep -q 'END   apply: 0 changed, 2 already done, 0 failed' <<<"$out"
+
+# bulk-template.sh: what was already right is reported as such
+printf '6\texample-org/r\thad\tx\n' >"$work/bulk2.actions.tsv"
+out=$(bash "$work/bulk2.sh")
+check "bulk-template dry run reports what is already done" grep -q ' SKIP  6 .*(already done)' <<<"$out"
+check "bulk-template dry run counts what is already done" \
+  grep -q 'END   dry run: 0 would change, 1 already done, 0 failed' <<<"$out"
+check "bulk-template dry run doesn't record it" fails grep -qx 6 "$work/bulk2.state"
+out=$(bash "$work/bulk2.sh" --apply)
+check "bulk-template counts what is already done" \
+  grep -q 'END   apply: 0 changed, 1 already done, 0 failed' <<<"$out"
+check "bulk-template records what is already done" grep -qx 6 "$work/bulk2.state"
 check "bulk-template rejects an unknown argument" fails bash "$work/bulk2.sh" --aply
 
 # Linux collector: no identity by default, identity on request

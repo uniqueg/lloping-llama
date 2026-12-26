@@ -13,7 +13,7 @@ implement-issue/    a GitHub issue end to end, up to a ready PR; scripts/codeown
 message-drafts/     turn messages for people into unsent Slack drafts; auto-send only where allowed
 software-engineer/  test-first features and fixes, ending in a draft PR
 wind-down/          end a session so that nothing lives only in it: agents, pushes, board, state,
-                    memory, then a report with the next session's first prompt
+                    memory, then a report that ends with one startup message
 ```
 
 Skills here are generic: anything about you, your orgs or your projects belongs in your overlay
