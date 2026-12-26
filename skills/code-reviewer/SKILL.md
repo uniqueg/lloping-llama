@@ -34,7 +34,9 @@ number or draft PR body) instead; this skill is for reviewing other people's wor
    merge requirement the PR fails, e.g. unsigned commits where the base requires signed ones,
    unresolved review threads, failed or missing required checks, a branch behind a base that
    requires up-to-date branches. Approval doesn't make a PR mergeable: a blocker the contributor
-   has to fix (e.g. re-signing commits) is a blocking finding.
+   has to fix (e.g. re-signing commits) is a blocking finding. A `BLOCKS` on a check that isn't
+   required, or on `methods`, is the coding workflow's policy (green CI, squash merges), not a
+   rule GitHub enforces: say so, and pass `--method` for a repository that merges another way.
 5. Report to the user (not to GitHub): verdict (approve or request changes), then findings ordered
    by severity, each with `file:line`, the problem, a concrete failure scenario and a suggested
    fix. Separate blocking issues from nits. Add a "Can it merge?" section with the

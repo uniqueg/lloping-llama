@@ -301,7 +301,7 @@ def test_recorded_merged() -> None:
     assert status == 1
     assert out == [
         "BLOCKS  state      merged: nothing to merge",
-        "example-org/example-repo#858: 1 blocking (state)",
+        "example-org/example-repo#1: 1 blocking (state)",
     ]
     assert [label for label, _ in fake.calls] == ["pull"]
 
@@ -717,7 +717,50 @@ def test_truncated_contexts() -> None:
     rollup = pull(fx)["commits"]["nodes"][0]["commit"]["statusCheckRollup"]
     rollup["contexts"]["pageInfo"]["hasNextPage"] = True
     _, out, _, _ = run(fx)
-    assert "note checks only the first 100 checks were read" in lines(out, "checks")
+    assert "UNKNOWN checks only the first 100 checks were read; check the rest on GitHub" in lines(
+        out, "checks"
+    )
+
+
+def test_superseded_runs() -> None:
+    """Only the newest run of a check counts: a cancelled or failed older run doesn't block."""
+    fx = green()
+    nodes = contexts(fx)
+    gate = next(n for n in nodes if n.get("name") == "CI passed")
+    lint = next(n for n in nodes if n.get("name") == "Lint")
+    gate["startedAt"] = "2026-12-20T10:54:43Z"
+    lint["startedAt"] = "2026-12-20T10:53:12Z"
+    old_gate = dict(gate, conclusion="CANCELLED", startedAt="2026-12-20T10:50:00Z")
+    old_lint = dict(lint, conclusion="FAILURE", startedAt="2026-12-20T10:50:00Z")
+    nodes += [old_gate, old_lint]
+    status, out, _, _ = run(fx)
+    assert status == 0
+    assert lines(out, "checks") == ["ok checks CI passed: success (required)"]
+    # The newest run failed: it blocks
+    gate["startedAt"] = "2026-12-20T10:00:00Z"
+    _, out, _, _ = run(fx)
+    assert lines(out, "checks") == ["BLOCKS checks CI passed: cancelled (required)"]
+
+
+def test_superseded_runs_without_start_times() -> None:
+    """Without start times, the later entry of the rollup counts."""
+    fx = green()
+    nodes = contexts(fx)
+    gate = next(n for n in nodes if n.get("name") == "CI passed")
+    nodes.append(dict(gate, conclusion="FAILURE"))
+    _, out, _, _ = run(fx)
+    assert lines(out, "checks") == ["BLOCKS checks CI passed: failure (required)"]
+
+
+def test_classic_linear_history_unreadable() -> None:
+    """Merge commits under classic protection: the methods line says linear history is unread."""
+    fx = green()
+    fx["answers"]["branch"][0]["protection"]["enabled"] = True
+    out: list[str] = []
+    pr_mergeable.main([fx["repo"], "174", "--method", "merge"], out=out.append, call=Fake(fx))
+    assert line(out, "methods").endswith(
+        "classic protection may require linear history, unreadable without admin rights"
+    )
 
 
 # Rules
@@ -773,7 +816,7 @@ def test_merge_commit_with_linear_history() -> None:
     fx = signed_open()
     out: list[str] = []
     status = pr_mergeable.main(
-        [fx["repo"], "858", "--method", "merge"], out=out.append, call=Fake(fx)
+        [fx["repo"], "1", "--method", "merge"], out=out.append, call=Fake(fx)
     )
     assert status == 1
     assert line(out, "methods") == (

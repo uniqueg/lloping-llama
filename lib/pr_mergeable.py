@@ -15,7 +15,8 @@ the repository's merge settings and the state of its checks with read-only ``gh 
   classic branch protection, with its state; checks that aren't required block too while they
   fail or run, because the coding workflow merges only on green CI;
 - ``signatures``: the PR's commits are signed (``verification.verified``) where the rules require
-  signed commits (``UNKNOWN`` beyond the 250 commits the REST API lists);
+  signed commits (where they are required, ``UNKNOWN`` beyond the 250 commits the REST API
+  lists: check the rest on GitHub, a rerun won't help);
 - ``behind``: how far the head is behind the base (``compare``), and whether the rules require an
   up-to-date branch;
 - ``methods``: the merge method (``--method``, default ``squash``) is allowed by the rules (merge
@@ -94,7 +95,7 @@ query($owner: String!, $name: String!, $number: Int!) {
                 nodes {
                   __typename
                   ... on CheckRun {
-                    name status conclusion
+                    name status conclusion startedAt
                     isRequired(pullRequestNumber: $number)
                     checkSuite { app { databaseId } }
                   }
@@ -172,6 +173,8 @@ class Rules:
         last_push: Whether someone other than the last pusher must approve.
         merge_methods: The merge methods all rules allow, or None if no rule limits them.
         linear: Whether the rules require linear history (no merge commits).
+        classic: Whether classic branch protection is on (its linear-history setting needs
+            admin rights to read).
         notes: Facts about the rules that don't block by themselves.
     """
 
@@ -184,6 +187,8 @@ class Rules:
     last_push: bool = False
     merge_methods: list[str] | None = None
     linear: bool = False
+    classic: bool = False
+    notes: list[str] = field(default_factory=list)
 
     def require(self, name: str, app: int | None) -> None:
         """Add a required check unless it is listed already.
@@ -194,8 +199,6 @@ class Rules:
         """
         if (name, app) not in self.checks:
             self.checks.append((name, app))
-
-    notes: list[str] = field(default_factory=list)
 
 
 def gh(args: Sequence[str]) -> Any:  # noqa: ANN401 (parsed JSON)
@@ -315,6 +318,7 @@ def read_rules(rules: Iterable[Any], branch: Any) -> Rules:  # noqa: ANN401 (par
             source = rule.get("ruleset_source", "?")
             out.notes.append(f"rule {kind} (ruleset of {source}) not checked: see the github line")
     protection = (branch or {}).get("protection") or {}
+    out.classic = bool(protection.get("enabled"))
     classic = protection.get("required_status_checks") or {}
     if protection.get("enabled") and classic.get("enforcement_level", "off") != "off":
         for check in classic.get("checks") or []:
@@ -375,6 +379,34 @@ def context_app(node: Any) -> int | None:  # noqa: ANN401 (parsed JSON)
     return int(value) if value is not None else None
 
 
+def latest(contexts: list[Any]) -> list[Any]:
+    """Keep only the newest run of each check run (name and app) on the head commit.
+
+    A rerun, or a run that ``cancel-in-progress`` cancelled, leaves older runs of the same check
+    in the rollup; GitHub judges a check by its newest run. Status contexts come one per name.
+
+    Args:
+        contexts: The head commit's check runs and status contexts.
+
+    Returns:
+        The contexts without superseded check runs, in their original order.
+    """
+    newest: dict[tuple[str, int | None], tuple[str, int]] = {}
+    for index, node in enumerate(contexts):
+        if node["__typename"] != "CheckRun":
+            continue
+        key = (context_name(node), context_app(node))
+        rank = (node.get("startedAt") or "", index)
+        if key not in newest or rank > newest[key]:
+            newest[key] = rank
+    return [
+        node
+        for index, node in enumerate(contexts)
+        if node["__typename"] != "CheckRun"
+        or newest[(context_name(node), context_app(node))][1] == index
+    ]
+
+
 def check_lines(rules: Rules, contexts: list[Any], truncated: bool) -> list[Line]:
     """Report the required checks, then the checks that aren't required but fail or run.
 
@@ -389,6 +421,7 @@ def check_lines(rules: Rules, contexts: list[Any], truncated: bool) -> list[Line
     Returns:
         One line per required check, then one per other check that isn't green.
     """
+    contexts = latest(contexts)
     required = list(rules.checks)
     for node in contexts:
         name = context_name(node)
@@ -416,7 +449,8 @@ def check_lines(rules: Rules, contexts: list[Any], truncated: bool) -> list[Line
             reason = f"{name}: {text} (not required; merge only on green CI)"
             lines.append(Line(BLOCKS, "checks", reason))
     if truncated:
-        lines.append(Line(NOTE, "checks", f"only the first {MAX_CONTEXTS} checks were read"))
+        reason = f"only the first {MAX_CONTEXTS} checks were read; check the rest on GitHub"
+        lines.append(Line(UNKNOWN, "checks", reason))
     return lines
 
 
@@ -567,6 +601,8 @@ def method_line(method: str, rules: Rules, settings: Any) -> Line:  # noqa: ANN4
         why.append("linear history required")
     names = ", ".join(allowed) or "none"
     reason = f"allowed: {names}" + (f" ({'; '.join(why)})" if why else "")
+    if rules.classic and method == "merge" and not rules.linear:
+        reason += "; classic protection may require linear history, unreadable without admin rights"
     if method in allowed:
         return Line(OK, "methods", f"{method} {reason}")
     return Line(BLOCKS, "methods", f"{method} not allowed; {reason}")

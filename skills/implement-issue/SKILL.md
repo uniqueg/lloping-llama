@@ -54,8 +54,10 @@ repository's profile add to them.
    required and other checks, signed commits, behind the base, merge method, draft, conflicts,
    GitHub's verdict). Merge only when it exits 0, and only the head commit its summary names
    (`gh pr merge <n> --squash --match-head-commit <sha>`). Otherwise fix what it names
-   (`BLOCKS`), or run it again shortly for `UNKNOWN`; a block only a person can clear (a review,
-   a code owner, a rule only bypass actors pass) is the PR's merge gate in your report. Never
+   (`BLOCKS`), or run it again shortly for `UNKNOWN` (except the `checks` and `signatures`
+   lines that say to check the rest on GitHub); a block only a person can clear (a review, a
+   code owner, a rule only bypass actors pass, those two `UNKNOWN` lines) is the PR's merge gate
+   in your report. Never
    hand a merge over as a rights problem while a line blocks. When you don't
    merge, run `python3 ${CLAUDE_SKILL_DIR}/scripts/codeowners.py <base>` in the repository, with
    the base ref from step 3 written out, and report:

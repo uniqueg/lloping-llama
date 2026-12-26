@@ -193,10 +193,14 @@ cover (e.g. a rule only bypass actors pass, required deployments). `UNKNOWN` mea
 computed mergeability yet: run it again a few seconds later. Open review threads and checks that
 fail or still run always block, required or not, because the coding workflow merges only without
 open threads and on green CI; the lines say whether the rules require them. A required check
-pinned to an app counts only as a check run of that app. The `methods` line checks the merge
+pinned to an app counts only as a check run of that app, and only the newest run of a check
+counts (a run that `cancel-in-progress` cancelled, or an older failed one, doesn't block). Past
+the first 100 checks, the `checks` line is `UNKNOWN`: check the rest on GitHub. The `methods` line checks the merge
 method (`--method`, default `squash`) against the rules (allowed merge methods, linear history)
-and the repository's settings. Past 250 commits, which the REST API doesn't list, a required
-`signatures` line is `UNKNOWN`. The summary names the head commit it checked: merge only that
+and the repository's settings; classic protection's linear-history setting needs admin rights to
+read, so with `--method merge` the line says so instead. Past 250 commits, which the REST API
+doesn't list, a required `signatures` line is `UNKNOWN`; these two `UNKNOWN` lines need a look
+on GitHub, not a rerun. The summary names the head commit it checked: merge only that
 commit (`gh pr merge <n> --squash --match-head-commit <sha>`), so nothing pushed after the check
 gets merged unchecked.
 
