@@ -16,9 +16,10 @@ repository's profile add to them.
 1. **Read:** `gh issue view $ARGUMENTS --comments --repo <owner>/<repo>`, and its open blockers
    (`gh api repos/<owner>/<repo>/issues/<n>/dependencies/blocked_by`): don't start while one is
    open. Look up the repository's entry in your overlay's `profiles.yaml`: where the rules'
-   "Workflow tiers" apply `workflow: light`, the steps below say what changes. Restate the goal and
-   the acceptance criteria in 3–6 bullets. If they are missing or ambiguous, ask the user before
-   coding.
+   "Workflow tiers" apply `workflow: light` (check that the repository is private:
+   `gh repo view <owner>/<repo> --json visibility`), the steps below say what changes. Restate the
+   goal and the acceptance criteria in 3–6 bullets. If they are missing or ambiguous, ask the user
+   before coding.
 2. **Size:** the PR must close the whole issue. If the issue is too big for one clean, small or
    moderate PR, don't start: propose child issues (and a parent issue that lists them) instead.
    Under `light`, the PR may also bundle related changes.
@@ -46,9 +47,9 @@ repository's profile add to them.
 7. **Review before ready,** in one round, for every PR outside the light and feather lanes:
    once the work is finished, start all reviewer agents in one message on
    `git diff <base>...HEAD`, as the coding workflow's review step says. Do nothing until all of them
-   are back, then fix what that step says to fix, rerun the checks and push. Under `light`, read
-   the diff yourself as in the light lane; only changes to hooks, the profile gate, security or
-   permissions get a reviewer, the `adversarial-reviewer` alone.
+   are back, then fix what that step says to fix, rerun the checks and push. Under `light`, take
+   the light lane; only the changes that "Workflow tiers" lists get a reviewer, the
+   `adversarial-reviewer` alone.
 8. **Hand back or go on:** if you are a subagent, don't wait for CI or automated reviews. Update the
    PR body, end your run and report **READY** (finished, reviewed, local checks pass, no open
    questions) or **BLOCKED** (by what), with the PR URL, the head commit, what was not checked,
@@ -110,6 +111,8 @@ one push per iteration.
 
 **Automated reviews** (step 9): marking the PR ready triggers them (e.g. GitHub Copilot, Sourcery
 AI). Wait for them: poll `gh pr view <n> --json reviews,comments` for up to 15 minutes.
+Under `workflow: light`, don't wait, not even after `update-branch`; answer the threads that are
+open before the merge.
 
 - A PR counts as reviewed by Sourcery when its check passed and no threads are open. In the feather
   lane, don't wait for it at all. If the change is more than metadata and not in the light lane,

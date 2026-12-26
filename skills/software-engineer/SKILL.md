@@ -36,13 +36,15 @@ argument-hint: <what to build or fix>
    README) in the same PR.
 8. Run the project's existing tests, linters, type checks and build. Fix failures you caused; report
    pre-existing ones without fixing them silently.
-9. Review, push and open the PR as the coding workflow of your rules says: every PR closes an issue
-   (create one first where the repository's profile allows it), work in progress goes to a draft PR
-   early and unreviewed, the reviewer agents run once, all at the same time, before a PR
-   outside the light and feather lanes is marked ready, `git push -u origin HEAD` runs as a
-   standalone command, and the PR is a draft (`gh pr create --draft --repo <owner>/<repo> …`,
-   `--draft` first) with `Closes #<n>`, what changed, why, the verification commands and their
-   results, and the risks. As a subagent, hand back after the last push instead of waiting for CI
-   and automated reviews. First look up the repository in your overlay's `profiles.yaml`: with
-   `workflow: light` ("Workflow tiers" in the rules), it needs no issue and no reviewer agents,
-   except the `adversarial-reviewer` for hooks, the profile gate, security and permissions.
+9. Review, push and open the PR as the coding workflow of your rules says. First look up the
+   repository in your overlay's `profiles.yaml`: where the rules' "Workflow tiers" apply
+   `workflow: light` (private repositories only), what is marked "standard" below doesn't hold.
+   - Standard: every PR closes an issue (create one first where the repository's profile allows it).
+   - Standard: the reviewer agents run once, all at the same time, before a PR outside the light and
+     feather lanes is marked ready. Under `light`, "Workflow tiers" lists the changes that get the
+     `adversarial-reviewer`.
+   - Work in progress goes to a draft PR early and unreviewed. `git push -u origin HEAD` runs as a
+     standalone command, and the PR is a draft (`gh pr create --draft --repo <owner>/<repo> …`,
+     `--draft` first) with `Closes #<n>` for each issue it closes, what changed, why, the
+     verification commands and their results, and the risks.
+   - As a subagent, hand back after the last push instead of waiting for CI and automated reviews.

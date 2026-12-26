@@ -106,8 +106,7 @@ Step                       standard                       light
 Issues                     every PR closes an issue, one  a PR may bundle related changes, with or
                            issue per PR                   without an issue
 Reviewer agents            by lane (see Reviewers)        none; the adversarial-reviewer alone for
-                                                          hooks, the profile gate, security and
-                                                          permissions
+                                                          security and what agents may do
 Automated reviews          waited for                     not waited for
 Releases                   when a planned deployment      when another project needs the change
                            needs them
@@ -120,8 +119,16 @@ hard rules, merge rights
 - `light` counts only in private `owner-sole` repositories whose entry names no other people.
   Anywhere else, and for any other value (also a misspelt one), agents follow `standard`. Mind
   globs: under `you/*`, the setting applies to your private repositories only.
-- Without a reviewer agent, the author reads the diff as in the [light
-  lane](reviewers.md#light-lane), and the PR body says "light workflow".
+- `profiles.yaml` doesn't say whether a repository is private: agents check it (`gh repo view
+  <owner>/<repo> --json visibility`), and follow `standard` if they can't tell.
+- PRs take the [light lane](reviewers.md#light-lane): the author reads the diff, and the PR body
+  says "light lane" and gives the setting as the reason.
+- The adversarial-reviewer, alone, still reviews changes to security (secrets, access, input
+  validation, release workflows), permissions, hooks, the profile gate, and agents' rules, settings
+  and profiles. This list replaces the coding workflow's "always fully reviewed" list, so e.g.
+  Dockerfiles, Helm charts and dependency manifests get no reviewer.
+- A release that another project needs still goes through all the checks of
+  [Releases](releases.md).
 - Not waiting for automated reviews doesn't mean ignoring them: threads that are open when the PR
   is about to be merged are answered first.
 - The setting is for agents, which read it with the rest of the entry. The [profile

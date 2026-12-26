@@ -7,14 +7,12 @@ pushed or merged. Whatever its value, the gate answers as without it.
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
 import pytest
+from test_profile_gate import Result, run
 
 import profile_gate as pg
-
-Result = tuple[str, str] | None
 
 #: Repository, and its entry without ``workflow`` (YAML flow mappings).
 ENTRIES = {
@@ -83,18 +81,8 @@ def verdicts(tmp_path: Path, config: Path) -> dict[str, Result]:
     Returns:
         The verdict and the reason (None for no objection) by command.
     """
-    results: dict[str, Result] = {}
-    for command in (c.format(repo=repo) for repo in ENTRIES for c in COMMANDS):
-        payload = {
-            "tool_name": "Bash",
-            "tool_input": {"command": command},
-            "cwd": str(tmp_path),
-            "session_id": "s1",
-        }
-        out = pg.main(json.dumps(payload), {pg.CONFIG_ENV: str(config)})
-        spec = json.loads(out)["hookSpecificOutput"] if out else None
-        results[command] = spec and (spec["permissionDecision"], spec["permissionDecisionReason"])
-    return results
+    commands = [c.format(repo=repo) for repo in ENTRIES for c in COMMANDS]
+    return {command: run(command, tmp_path, config) for command in commands}
 
 
 @pytest.mark.parametrize("form", ["repositories", "repos"])
