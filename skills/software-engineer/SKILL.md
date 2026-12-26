@@ -38,7 +38,9 @@ argument-hint: <what to build or fix>
    pre-existing ones without fixing them silently.
 9. Review, push and open the PR as the coding workflow of your rules says: every PR closes an issue
    (create one first where the repository's profile allows it), work in progress goes to a draft PR
-   early and unreviewed, the reviewer agents run before the PR is marked ready and before every push
-   of code changes after that, `git push -u origin HEAD` runs as a standalone command, and the PR is
-   a draft (`gh pr create --draft --repo <owner>/<repo> …`, `--draft` first) with `Closes #<n>`,
-   what changed, why, the verification commands and their results, and the risks.
+   early and unreviewed, the reviewer agents run once, all at the same time, before a logic PR
+   outside the light and feather lanes is marked ready, `git push -u origin HEAD` runs as a
+   standalone command, and the PR is a draft (`gh pr create --draft --repo <owner>/<repo> …`,
+   `--draft` first) with `Closes #<n>`, what changed, why, the verification commands and their
+   results, and the risks. As a subagent, hand back after the last push instead of waiting for CI
+   and automated reviews.

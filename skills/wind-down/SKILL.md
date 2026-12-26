@@ -58,9 +58,9 @@ after it has reported its push, or has been stopped):
 3. **Uncommitted changes** of unfinished work: commit them on the clone's feature branch as one
    commit whose subject starts with `wip:`, staging files by name. On a default or protected
    branch, create a feature branch first.
-4. **A branch whose PR is ready** (or has auto-merge on): before pushing commits that had no
-   review round (a `wip:` commit or an agent's unreviewed fixes), turn the PR back into a draft
-   and turn auto-merge off, and say why in its body.
+4. **A branch whose PR is ready** (or has auto-merge on): before pushing unfinished commits or
+   ones the coding workflow still wants reviewed (a `wip:` commit, new logic), turn the PR back
+   into a draft and turn auto-merge off, and say why in its body.
 5. **Push** each branch with unpushed commits (`git -C <clone> push -u origin HEAD`).
 6. **Draft PRs:** a branch of unfinished work without a PR gets a draft PR, closing its issue as
    the rules require (create the issue if it is missing, as far as the profile allows; otherwise

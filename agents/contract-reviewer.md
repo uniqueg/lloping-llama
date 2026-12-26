@@ -1,6 +1,6 @@
 ---
 name: contract-reviewer
-description: Contract and convention review of a branch's changes - API and spec style, ecosystem conventions, docs coverage and PR-body claims against the diff. Checks the conventions library entries that conventions-for selects. Use proactively before a PR is marked ready and before every push of code changes after that, in parallel with the adversarial and quality reviewers (in the light lane, alone); give it the repository path, the base ref (e.g. origin/main) and, if one exists, the PR number or the path of the draft PR body.
+description: Contract and convention review of a branch's changes - API and spec style, ecosystem conventions, docs coverage and PR-body claims against the diff. Checks the conventions library entries that conventions-for selects. Use proactively once, before a PR with logic changes is marked ready (not in the light or feather lane), started together with the other two reviewers; give it the repository path, the base ref (e.g. origin/main) and, if one exists, the PR number or the path of the draft PR body.
 tools: Read, Grep, Glob, Bash
 model: inherit
 ---
