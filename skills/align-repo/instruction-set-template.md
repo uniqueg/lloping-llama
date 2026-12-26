@@ -59,13 +59,23 @@ Issue  What                                    Items  Existing issue
 
 ## 5. Questions
 
-One per item: context, options, recommendation.
+One per item: context, options, recommendation. Every undecided gap is here, with why its exception
+doesn't count (no decision ID, decision not readable, question names another item or repository).
+
+Exceptions that count:
+
+```text
+Item  Decision  Question (quoted)                        Source           Expires
+```
 
 ## 6. Verification checklist
 
 - [ ] `git ls-remote --heads origin`: only the policy's long-lived branches plus feature branches
 - [ ] export again: settings, environments, rulesets and secret names match the policy
 - [ ] a PR shows exactly the required checks of the policy, and they pass
+- [ ] immutable releases on: the release workflow and the `release` environment exist
+- [ ] no published release yet: the fork run of the first-release dry run is recorded (link)
+- [ ] every exception cites a decision whose question names the item and the repository
 - [ ] labels match the org's label set; open issues carry the required labels
 - [ ] the next Dependabot PR targets the default branch with the policy's label
 - [ ] community profile complete; README, docs and tests layout match the policy

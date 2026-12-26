@@ -11,8 +11,12 @@ Entry format:
   - check: how to check it (file, command, API endpoint, or "settings export")
   - fix: class (A agent issue+PR, C owner command, U UI step, P maintainer product work,
          X exception) and review lane (light, full, feather)
-  - exceptions: repositories or kinds of repositories this item doesn't apply to
+  - exceptions: kinds of repositories this item doesn't apply to; for a single repository, the ID of
+    your decision, whose question names this item and the repository (without it, align-repo reports
+    the gap as undecided)
 -->
+
+Decision records: <!-- where align-repo reads your decisions, e.g. a decisions.md or a board -->
 
 Reference repositories: <!-- e.g. example-org/example-service for Python services -->
 
