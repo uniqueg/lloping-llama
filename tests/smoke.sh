@@ -104,17 +104,26 @@ check "bulk-template dry run records no state" test ! -s "$work/bulk.state"
 
 # bulk-template.sh: a kind whose first step fails is not recorded as done,
 # and a last line without a newline is still read
-awk '/case \$kind in/ { print; n++; print (n == 1 ? "    ok|two) return 0 ;;\n    bad) out=$(false); return 10 ;;" : "    ok) : ;;\n    two) false; echo second ;;"); next } { print }' \
+awk '/case \$kind in/ { print; n++; print (n == 1 ? "    ok|two) return 0 ;;\n    bad) out=$(false); return 10 ;;" : "    ok) cat; echo \"labelled $arg\"; echo \"url $arg\" ;;\n    two) echo \"no access\" >&2; false; echo second ;;"); next } { print }' \
   "$scripts/bulk-template.sh" >"$work/bulk2.sh"
 printf '1\texample-org/r\tok\tx\n2\texample-org/r\ttwo\tx' >"$work/bulk2.actions.tsv"
 bash "$work/bulk2.sh" >/dev/null 2>&1 || true
-check "bulk-template reads a last line without newline" grep -q 'DRY   2 ' "$work/bulk2.log"
+check "bulk-template reads a last line without newline" grep -q 'WOULD CHANGE 2 ' "$work/bulk2.log"
+check "bulk-template dry run sums up what it would change" \
+  grep -q 'END   dry run: 2 would change, 0 already done, 0 failed' "$work/bulk2.log"
+check "bulk-template dry run claims no change" fails grep -qE ' CHANGED |[0-9] changed' "$work/bulk2.log"
 set +e
 bash "$work/bulk2.sh" --apply >/dev/null 2>&1
 rc=$?
 set -e
 check "bulk-template stops when an earlier step fails" test "$rc" -ne 0
 check "bulk-template records only the action that succeeded" test "$(cat "$work/bulk2.state")" = 1
+check "bulk-template says what it changed, with the result" \
+  grep -q ' CHANGED 1 example-org/r ok x: labelled x; url x$' "$work/bulk2.log"
+check "bulk-template says why a change failed" \
+  grep -q ' FAIL  2 example-org/r two x (exit 1): no access$' "$work/bulk2.log"
+check "bulk-template sums up a run that stopped" \
+  grep -q 'END   apply: 1 changed, 0 already done, 1 failed' "$work/bulk2.log"
 printf '3\texample-org/r\tbad\tx\n' >"$work/bulk2.actions.tsv"
 set +e
 bash "$work/bulk2.sh" --apply >/dev/null 2>&1
@@ -122,6 +131,17 @@ rc=$?
 set -e
 check "bulk-template stops when a check fails" test "$rc" -ne 0
 check "bulk-template doesn't skip a failed check" fails grep -qx 3 "$work/bulk2.state"
+
+# bulk-template.sh: an action that reads stdin doesn't swallow the actions
+# after it, a finished run exits 0, and a re-run counts what is done
+printf '4\texample-org/r\tok\tx\n5\texample-org/r\tok\ty\n' >"$work/bulk2.actions.tsv"
+check "bulk-template exits 0 when all changes succeed" \
+  bash "$work/bulk2.sh" --apply
+check "bulk-template runs the actions after one that reads stdin" grep -qx 5 "$work/bulk2.state"
+out=$(bash "$work/bulk2.sh" --apply)
+check "bulk-template re-run reports nothing changed" \
+  grep -q 'END   apply: 0 changed, 2 already done, 0 failed' <<<"$out"
+check "bulk-template rejects an unknown argument" fails bash "$work/bulk2.sh" --aply
 
 # Linux collector: no identity by default, identity on request
 if [[ $(uname -s) == Linux ]]; then
