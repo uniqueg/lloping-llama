@@ -470,5 +470,16 @@
   },
   "repos/example-org/app/contents/CITATION.cff?ref=main": {
     "raw": "cff-version: 1.2.0\ntitle: app\nversion: 1.0.0\ndate-released: 2026-10-01\nauthors:\n  - name: Example Org\n"
+  },
+  "repos/example-org/app/releases?per_page=100": {
+    "json": [
+      {
+        "tag_name": "v1.0.0",
+        "draft": false
+      }
+    ]
+  },
+  "repos/example-org/app/contents/.github/workflows/release.yml?ref=main": {
+    "raw": "name: Release\n"
   }
 }

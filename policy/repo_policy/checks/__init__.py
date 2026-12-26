@@ -16,6 +16,7 @@ from repo_policy.checks.contents import check_dependabot, check_dockerignore, ch
 from repo_policy.checks.environments import check_environments, check_names_present
 from repo_policy.checks.external import check_external
 from repo_policy.checks.labels import check_issue_labels, check_labels
+from repo_policy.checks.release import check_first_release, check_release_readiness
 from repo_policy.checks.repository import (
     check_community_profile,
     check_endpoint,
@@ -38,9 +39,11 @@ __all__ = [
     "check_environments",
     "check_external",
     "check_file",
+    "check_first_release",
     "check_issue_labels",
     "check_labels",
     "check_names_present",
+    "check_release_readiness",
     "check_repo_settings",
     "check_rulesets",
     "check_workflow",
@@ -65,6 +68,9 @@ CHECKS: dict[str, Check] = {
     "community_profile": check_community_profile,
     "external": check_external,
     "confirmed": check_confirmed,
+    # Only for built-in items; the schema doesn't offer them to specs
+    "release_readiness": check_release_readiness,
+    "first_release": check_first_release,
 }
 
 #: Check types that read only the repository's files (and the spec).

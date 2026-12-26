@@ -69,7 +69,7 @@ def test_check_formats(
     assert status == 1
     data = json.loads(out.read_text(encoding="utf-8"))
     assert data["public_only"] is True
-    assert data["private_counts"] == {"app": {"not-checked": 2, "ok": 1}}
+    assert data["private_counts"] == {"app": {"not-checked": 2, "ok": 2}}
     assert _run(gh, "check", "--spec", spec, "--repo", "app", "--format", "github") == 1
     assert capsys.readouterr().out.splitlines()[-1].startswith("::notice")
 

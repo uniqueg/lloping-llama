@@ -23,6 +23,10 @@ registries).
   against `0.2.0`) or a documented version floor can rule a version out.
 - Check that every environment a release workflow names still exists and is protected: GitHub
   creates a missing environment on the first run, unprotected and without its secrets.
+- If immutable releases are on, the release workflow and the release environment must exist before
+  the first tag. Never replace them with a script that publishes the release directly. The repo
+  policy engine checks this as `release.readiness` (see
+  [Built-in items](policy.md#built-in-items)).
 
 ## Citation metadata
 
@@ -66,7 +70,13 @@ Hand over tag commands only after the pre-tag checks:
 
 - Before handing over the tag commands for a repository's first release, or after changes to its
   release workflow, dry-run the release: run the release scripts locally against the release
-  commit, and test the workflow end to end in a fork on a test tag where the scripts can't cover it.
+  commit, and test the workflow end to end in a fork on a test tag. After changes to the workflow of
+  a repository that has released before, the fork run is needed only where the scripts can't cover
+  them.
+- Record the fork run of a first release: its link goes into the organization's policy spec as a
+  confirmation of `release.dry-run` (see [Built-in items](policy.md#built-in-items)), or, without a
+  spec, into the instruction set of `align-repo`. Until then "first-release dry run" is an open
+  item, and no tag commands are handed over.
 - Fork dry runs: set the fork's `DOCKERHUB_ORG` (or the equivalent namespace variable) before
   pushing the test tag, because the workflows fall back to the real namespace, and check the target
   in the job logs.

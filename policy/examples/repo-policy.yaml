@@ -3,10 +3,13 @@
 # as the start of an org's own spec (e.g. <org>/.github: policy/repo-policy.yaml).
 #
 # Public by design: names only (secret and variable names, logins), never
-# values. Exceptions last at most 6 months; exceptions to release-blocking
-# items need a decision ID.
+# values. Exceptions last at most 6 months and count only with a decision of
+# the owner in the decision records (sample: decisions.yaml).
 version: 1
 org: example-org
+# The only place decision records are read from; leave it out if its name is
+# private, and pass it to each run
+decisions: gh:example-org/records/decisions.yaml
 
 # Cumulative: an item for `testbed` also applies to `production`. dormant
 # (only items with `applies.dormant`) and archived (only GitHub's archived

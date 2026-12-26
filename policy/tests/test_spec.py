@@ -153,7 +153,9 @@ def test_exception_terms_and_warnings() -> None:
     repos = {
         "alpha": {
             "status": "production",
-            "exceptions": [{"item": "x.item", "reason": "r", "expires": "2026-11-30"}],
+            "exceptions": [
+                {"item": "x.item", "reason": "r", "decision": "D-1", "expires": "2026-11-30"}
+            ],
             "confirmations": [
                 {
                     "item": "x.item",
@@ -166,7 +168,9 @@ def test_exception_terms_and_warnings() -> None:
         },
         "beta": {
             "status": "production",
-            "exceptions": [{"item": "x.item", "reason": "r", "expires": "2027-06-01"}],
+            "exceptions": [
+                {"item": "x.item", "reason": "r", "decision": "d129", "expires": "2027-06-01"}
+            ],
         },
     }
     spec = make_spec(spec_data(repos=repos))

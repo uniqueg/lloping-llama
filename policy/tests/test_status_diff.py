@@ -12,7 +12,7 @@ from conftest import ORG, TODAY, FakeRunner, item_data, make_spec, spec_data
 
 from repo_policy.files import LocalFiles, changed_paths, run_git
 from repo_policy.gh import Gh
-from repo_policy.spec import SpecError
+from repo_policy.spec import DRY_RUN, READINESS, SpecError
 from repo_policy.status_diff import count_gaps, diff, render, spec_at
 
 
@@ -113,14 +113,14 @@ def test_diff(repo: Path) -> None:
         ("a", "status", ["prod"], []),
         ("b", "kinds", ["img"], []),
         ("c", "kinds", [], []),
-        ("gone", "removed", [], ["low"]),
-        ("new", "added", ["low"], []),
+        ("gone", "removed", [], ["low", READINESS, DRY_RUN]),
+        ("new", "added", ["low", READINESS, DRY_RUN], []),
     ]
     text = render(changes, "base")
     assert "- **a** (status): status testbed → production; kinds  → " in text
     assert "  - now required: `prod`" in text
     assert "- **gone** (removed): status testbed → None; kinds  → None" in text
-    assert "  - no longer required: `low`" in text
+    assert "  - no longer required: `low`, `release.readiness`" in text
 
 
 def test_diff_items_only(repo: Path) -> None:
@@ -172,7 +172,7 @@ def test_count_gaps(gh: Gh, runner: FakeRunner) -> None:
         ("alpha", 1, 1, 1),
         ("beta", 0, 0, 0),
         ("gone", 0, 0, 0),
-        ("secret", 0, 0, 1),
+        ("secret", 0, 0, 3),
     ]
     paths = [call[-1] for call in runner.calls]
     # Only the new items of public repositories with new requirements are checked
@@ -185,7 +185,7 @@ def test_count_gaps(gh: Gh, runner: FakeRunner) -> None:
     text = render(changes, "main", counted=True)
     assert "Gaps now in newly required items (public items only): 1\n" in text
     assert "  - gaps now: 1 (1 not checked, 1 not shown)" in text
-    assert "  - gaps now: 0 (1 not shown)" in text
+    assert "  - gaps now: 0 (3 not shown)" in text
     assert text.count("gaps now:") == 2
 
 
@@ -212,7 +212,7 @@ def test_count_gaps_unreadable_repository(gh: Gh, runner: FakeRunner) -> None:
     old = make_spec(spec_data(repos={}))
     new = make_spec(spec_data(repos={"alpha": {"status": "prototype"}}))
     [change] = count_gaps(diff(old, new), new, gh, TODAY)
-    assert (change["gaps"], change["not_checked"], change["hidden"]) == (0, 0, 1)
+    assert (change["gaps"], change["not_checked"], change["hidden"]) == (0, 0, 3)
     assert f"repos/{ORG}/alpha" in [call[-1] for call in runner.calls]
 
 
