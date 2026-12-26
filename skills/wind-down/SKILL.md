@@ -13,7 +13,8 @@ needs nothing but "Catch me up" or "Continue where we were". Everything that liv
 session (its context, its agents, unpushed commits, to-dos nobody wrote down) goes where the
 rules put it: work into pushed branches and PRs, session state (open PRs, to-dos, decisions,
 next steps) onto the to-do board and the GitHub boards, project information into the project's
-context. **No handover notes**: nothing new is written just for the next session.
+context. **No handover notes**: nothing is written just for the next session, except the one
+startup message that ends step 8.
 
 The overlay names the concrete places: the to-do board and how the store syncs with it, the
 project's state and decision records (in the overlay template: `projects/<project>/state.md` and
@@ -111,21 +112,26 @@ after it has reported its push, or has been stopped):
 
 Fix what the check finds; what can't be fixed now goes into the report and onto the board.
 
-## 7. Report
-
-One short reply:
-
-- **What waits on whom:** one table, in the user's table format (see the overlay's preferences),
-  one row per open item: item (linked, with its title), state, waits on (the user, a person, CI,
-  a review, another PR), next step.
-- **Skipped steps** and clones left alone, one line each, and anything step 6 couldn't fix.
-- **First prompt for the next session**, exactly as the user should type it ("Catch me up" or
-  "Continue where we were"), with the profile or project start directory if the next session
-  should run elsewhere (for example in the other profile while this one's quota resets).
-
-## 8. Notify
+## 7. Notify
 
 Send one push notification that the session is wound down, as a standalone command, with the
 overlay's notify command, or the kit's `claude-notify "<message>"` (its `bin/claude-notify`, on
 the `PATH` with the plugin) if the overlay names none: one line, without content (no repository
 names of client work, no code).
+
+## 8. Report
+
+One short reply, the last of the session:
+
+- **What waits on whom:** one table, in the user's table format (see the overlay's preferences),
+  one row per open item: item (linked, with its title), state, waits on (the user, a person, CI,
+  a review, another PR), next step.
+- **Skipped steps** and clones left alone, one line each, and anything step 6 couldn't fix.
+- **Startup message for the next session,** last: exactly one, in a code block of its own, ready to
+  paste. Usually it is just "Catch me up" or "Continue where we were". If the next session should
+  run elsewhere (e.g. in the other profile while this one's quota resets), the line above the block
+  says where to paste it.
+
+Whatever the next session needs is on the board or in the state record before you write this reply;
+only what fits neither goes into the startup message. Nothing outside it is addressed to the next
+session ("tell the new session that ..."): the user would have to carry it over.
