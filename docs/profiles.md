@@ -75,6 +75,8 @@ allowed_actions   any (optional)               actions the profile gate lets thr
                                                merge); also per profile under `profiles`
 merge_asks        any (optional)               guarded paths: merges of PRs that touch them
                                                ask `who` (see Profile gate)
+workflow          owner-sole (optional)        `light` or `standard` (default): how much
+                                               process a PR needs (see Workflow tiers)
 ```
 
 Instead of the `repositories` list, entries may also go into a `repos` mapping keyed by name or
@@ -85,3 +87,43 @@ The template in `templates/overlay/profiles.yaml` has the full definitions and e
 [profile gate](profile-gate.md) hook applies the profiles to `gh`, `glab` and `git` actions (pushes
 and merges); agents still look the profile up before every other GitHub or GitLab action. A
 repository on a host that no entry names gets the `contributor` profile there.
+
+## Workflow tiers
+
+The profile says what agents may do; `workflow` says how much process their pull requests need.
+`light` is for private repositories that only you work in and where nothing is urgent:
+
+```yaml
+repositories:
+  - match: you/agent-overlay
+    profile: owner-sole
+    workflow: light
+```
+
+```text
+Step                       standard                       light
+-------------------------  -----------------------------  ----------------------------------------
+Issues                     every PR closes an issue, one  a PR may bundle related changes, with or
+                           issue per PR                   without an issue
+Reviewer agents            by lane (see Reviewers)        none; the adversarial-reviewer alone for
+                                                          hooks, the profile gate, security and
+                                                          permissions
+Automated reviews          waited for                     not waited for
+Releases                   when a planned deployment      when another project needs the change
+                           needs them
+Feature branch and PR,     yes                            yes
+tests first, docs with
+the change, green CI,
+hard rules, merge rights
+```
+
+- `light` counts only in private `owner-sole` repositories whose entry names no other people.
+  Anywhere else, and for any other value (also a misspelt one), agents follow `standard`. Mind
+  globs: under `you/*`, the setting applies to your private repositories only.
+- Without a reviewer agent, the author reads the diff as in the [light
+  lane](reviewers.md#light-lane), and the PR body says "light workflow".
+- Not waiting for automated reviews doesn't mean ignoring them: threads that are open when the PR
+  is about to be merged are answered first.
+- The setting is for agents, which read it with the rest of the entry. The [profile
+  gate](profile-gate.md) accepts the field and ignores its value: no value changes what may be
+  pushed or merged.

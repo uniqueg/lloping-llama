@@ -15,10 +15,13 @@ repository's profile add to them.
 
 1. **Read:** `gh issue view $ARGUMENTS --comments --repo <owner>/<repo>`, and its open blockers
    (`gh api repos/<owner>/<repo>/issues/<n>/dependencies/blocked_by`): don't start while one is
-   open. Restate the goal and the acceptance criteria in 3–6 bullets. If they are missing or
-   ambiguous, ask the user before coding.
+   open. Look up the repository's entry in your overlay's `profiles.yaml`: where the rules'
+   "Workflow tiers" apply `workflow: light`, the steps below say what changes. Restate the goal and
+   the acceptance criteria in 3–6 bullets. If they are missing or ambiguous, ask the user before
+   coding.
 2. **Size:** the PR must close the whole issue. If the issue is too big for one clean, small or
    moderate PR, don't start: propose child issues (and a parent issue that lists them) instead.
+   Under `light`, the PR may also bundle related changes.
 3. **Branch:** work on a feature branch, never on the default branch, in a clone or worktree as
    your rules say; name it `issue-<n>-<slug>`. Note the base ref for later steps (shell variables
    don't survive between tool calls): `origin/<default branch>`, from
@@ -43,7 +46,9 @@ repository's profile add to them.
 7. **Review before ready,** in one round, for every PR outside the light and feather lanes:
    once the work is finished, start all reviewer agents in one message on
    `git diff <base>...HEAD`, as the coding workflow's review step says. Do nothing until all of them
-   are back, then fix what that step says to fix, rerun the checks and push.
+   are back, then fix what that step says to fix, rerun the checks and push. Under `light`, read
+   the diff yourself as in the light lane; only changes to hooks, the profile gate, security or
+   permissions get a reviewer, the `adversarial-reviewer` alone.
 8. **Hand back or go on:** if you are a subagent, don't wait for CI or automated reviews. Update the
    PR body, end your run and report **READY** (finished, reviewed, local checks pass, no open
    questions) or **BLOCKED** (by what), with the PR URL, the head commit, what was not checked,
@@ -51,9 +56,10 @@ repository's profile add to them.
    9; a subagent that started you passes your report up, saying that CI is unwatched. If you are
    the main session, go on: watch CI and fix failures (at most 3 iterations), put the CI result into
    the PR body, mark the PR ready as soon as all its conditions hold, then handle the automated
-   reviewers' threads, as "GitHub and GitLab recipes" below says. Send an agent what it
-   has to fix in one go (all red checks once CI has finished, all threads once the automated reviews
-   are in): one wake-up, or a fresh agent with a short brief (PR, clone, findings).
+   reviewers' threads, as "GitHub and GitLab recipes" below says (under `light`, go on to step 9
+   without waiting for them). Send an agent what it has to fix in one go (all red checks once CI has
+   finished, all threads once the automated reviews are in): one wake-up, or a fresh agent with a
+   short brief (PR, clone, findings).
 9. **Merge or report,** as the repository's profile allows (the profile-gate hook enforces it).
    Before every merge or hand-over of a merge, and again after every `gh pr update-branch` (it
    re-triggers automated reviews, which may open new threads), run

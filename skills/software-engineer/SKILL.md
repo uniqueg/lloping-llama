@@ -43,4 +43,6 @@ argument-hint: <what to build or fix>
    standalone command, and the PR is a draft (`gh pr create --draft --repo <owner>/<repo> …`,
    `--draft` first) with `Closes #<n>`, what changed, why, the verification commands and their
    results, and the risks. As a subagent, hand back after the last push instead of waiting for CI
-   and automated reviews.
+   and automated reviews. First look up the repository in your overlay's `profiles.yaml`: with
+   `workflow: light` ("Workflow tiers" in the rules), it needs no issue and no reviewer agents,
+   except the `adversarial-reviewer` for hooks, the profile gate, security and permissions.

@@ -175,6 +175,12 @@ light    only docs or text, defaults or configuration,    none: you read the dif
 feather  only metadata text (e.g. CITATION.cff version)   none
 ```
 
+In repositories with `workflow: light` (see [Workflow tiers](profiles.md#workflow-tiers)), every PR
+takes the light lane, except that changes to hooks, the profile gate, security or permissions
+(auth, access control and input validation, profiles and settings included) get the
+adversarial-reviewer alone. The rules for fixes ([After the review](#after-the-review)) apply to
+them as usual.
+
 Ask Claude, for example:
 
 ```text

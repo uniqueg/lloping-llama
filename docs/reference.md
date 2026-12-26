@@ -33,11 +33,11 @@ align-repo         /lloping-llama:align-repo <owner/repo>        profiles.yaml,
                                                                  me/machine.md
 architect          /lloping-llama:architect <topic>              none
 code-reviewer      /lloping-llama:code-reviewer <PR or branch>   none
-implement-issue    /lloping-llama:implement-issue <issue>        profiles.yaml (via the profile
-                                                                 gate)
+implement-issue    /lloping-llama:implement-issue <issue>        profiles.yaml (workflow tier;
+                                                                 rights via the profile gate)
 message-drafts     /lloping-llama:message-drafts <to> <about>    me/people.md; writes the
                                                                  to-do store's drafts
-software-engineer  /lloping-llama:software-engineer <change>     none
+software-engineer  /lloping-llama:software-engineer <change>     profiles.yaml (workflow tier)
 wind-down          /lloping-llama:wind-down [reason]             the project's state and
                                                                  decision records, the to-do
                                                                  board, memory, learnings list,
