@@ -854,6 +854,8 @@ class Context:
         sources: The files whose content a ``gh api`` call gets on its
             standard input or from a substitution, and its words after an
             unquoted one (see ``mark_sources``).
+        variables: The command's words that start with a variable, expanded:
+            unquoted, bash makes several words of one with spaces.
     """
 
     cwd: Path | None
@@ -861,6 +863,7 @@ class Context:
     shell: Shell = field(default_factory=Shell)
     env_unset: bool = False
     sources: Sources = field(default_factory=Sources)
+    variables: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -1996,6 +1999,7 @@ def strip_wrappers(words: list[str], ctx: Context) -> list[str]:
         if replace:
             # xargs fills its input in for the replace string: the gate can't read it
             words = words[:i] + [w.replace(replace, XARGS_INPUT) for w in words[i:]]
+            marked = [w[:2] + w[2:].replace(replace, XARGS_INPUT) for w in marked]
         elif name == "xargs" and i < len(words):
             # Without one, it appends its input as more arguments
             words = [*words, XARGS_INPUT]
@@ -3091,7 +3095,7 @@ def gh_actions(words: Sequence[str], ctx: Context) -> list[Action]:
     if head == ["pr", "edit"]:
         return gh_pr_edit(rest, ctx)
     if head[:1] == ["api"]:
-        return gh_api(head[1:] + rest, ctx)
+        return every_reading(gh_api, head[1:] + rest, ctx, GH_API_VALUE_OPTIONS)
     return []
 
 
@@ -3302,6 +3306,42 @@ def gh_api(args: Sequence[str], ctx: Context) -> list[Action]:
     return list(dict.fromkeys(actions))
 
 
+def every_reading(
+    read: Callable[[Sequence[str], Context], list[Action]],
+    args: Sequence[str],
+    ctx: Context,
+    value_options: frozenset[str],
+) -> list[Action]:
+    """Check an API call whose words may be one argument or several.
+
+    The gate can't always tell ``gh api $A`` from ``gh api "$A"`` or from a
+    quoted option with a space in its value, so both readings count.
+
+    Args:
+        read: ``gh_api`` or ``glab_api``.
+        args: Arguments after ``api``.
+        ctx: The command's context.
+        value_options: The options that take a value.
+
+    Returns:
+        The actions of the call as it is and with such words split.
+
+    Raises:
+        GateError: If a reading can't be checked and none is denied.
+    """
+    actions: list[Action] = []
+    doubt: GateError | None = None
+    split = split_expanded(args, ctx.variables, value_options)
+    for reading in [args] if split == list(args) else [args, split]:
+        try:
+            actions += read(reading, ctx)
+        except GateError as error:
+            doubt = doubt or error
+    if doubt and not any(isinstance(action, Denied) for action in actions):
+        raise doubt
+    return list(dict.fromkeys(actions))
+
+
 def api_arguments(
     args: Sequence[str], ctx: Context, value_options: frozenset[str]
 ) -> tuple[dict[str, list[str]], list[str]]:
@@ -3318,7 +3358,7 @@ def api_arguments(
         included. Only without a positional argument before it does one
         after it count: it may be the rest of the substitution's word.
     """
-    options, positionals = split_cobra(split_expanded(args, value_options), value_options)
+    options, positionals = split_cobra(args, value_options)
     later, more = split_cobra(ctx.sources.later, value_options)
     for name, values in later.items():
         options.setdefault(name, []).extend(values)
@@ -3341,7 +3381,9 @@ def check_endpoint_given(tool: str, positionals: Sequence[str]) -> None:
         )
 
 
-def split_expanded(args: Sequence[str], value_options: frozenset[str]) -> list[str]:
+def split_expanded(
+    args: Sequence[str], variables: frozenset[str], value_options: frozenset[str]
+) -> list[str]:
     """Split the words of an API call's arguments that came from one variable.
 
     ``A="-X PUT repos/o/r/hooks"; gh api $A`` runs with three words in bash,
@@ -3351,6 +3393,9 @@ def split_expanded(args: Sequence[str], value_options: frozenset[str]) -> list[s
 
     Args:
         args: The arguments, expanded.
+        variables: Those that start with a variable. Only in these does an
+            option with an attached value (``--method=PUT``) count, since a
+            quoted ``--raw-field=body='a b'`` is one word.
         value_options: The options that take a value.
 
     Returns:
@@ -3360,7 +3405,14 @@ def split_expanded(args: Sequence[str], value_options: frozenset[str]) -> list[s
     value = False
     for arg in args:
         words = arg.split()
-        options = [w for w in words if w.partition("=")[0] in value_options or w[:2] == "-X"]
+        held = arg in variables
+        options = [
+            w
+            for w in words
+            if w in value_options
+            or w.startswith("-X")
+            or (held and w.partition("=")[0] in value_options)
+        ]
         if value or len(words) < 2 or not options or (arg[0] == "-" and options[0] != words[0]):
             out.append(arg)
         else:
@@ -4461,7 +4513,7 @@ def glab_actions(words: Sequence[str], ctx: Context) -> list[Action]:
         selector = positionals[0] if positionals and key[0] == "mr" else ""
         return [Action("push", glab_target(options, selector, ctx), f"glab {' '.join(key)}")]
     if head[:1] == ["api"]:
-        return glab_api(head[1:] + rest, ctx)
+        return every_reading(glab_api, head[1:] + rest, ctx, GLAB_API_VALUE_OPTIONS)
     return []
 
 
@@ -5259,6 +5311,7 @@ def scan_line(
             shell.ran = shell.ran or counts
             continue
         ctx.env = {name: value.translate(MARKS) for name, value in ctx.env.items()}
+        ctx.variables = frozenset(expand(w, shell) for w in words if w.startswith("$"))
         words, ctx.sources = take_sources([expand(word, shell) for word in words])
         if hidden_command(words):
             raise GateError(f"cannot tell which command {words[0]!r} runs")

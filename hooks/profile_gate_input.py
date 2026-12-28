@@ -44,7 +44,7 @@ FILE_READERS = {
 }
 # Words before a reader, and the words that open and close a group
 PREFIXES = frozenset({"!", "builtin", "command", "do", "else", "sudo", "then", "time", "{"})
-GROUPS = {")": "(", "}": "{", "done": "do"}
+GROUPS = {")": "(", "}": "{", "done": "do", "fi": "then"}
 # Starts a word that names a file whose content the call gets on its standard
 # input, or in a field value or a process substitution, and one that stands
 # for a word of the call after an unquoted substitution
@@ -114,10 +114,14 @@ def _operands(words: Sequence[str]) -> list[str]:
     Returns:
         Its arguments without options, their values and counts.
     """
-    options = FILE_READERS[command_name(words[0])]
+    name = command_name(words[0])
+    options = FILE_READERS[name]
     files: list[str] = []
     for before, word in itertools.pairwise(words):
-        if not word.startswith("-") and before not in options and not COUNT.fullmatch(word):
+        # tail -fn 5: the last letter of a cluster takes the value
+        cluster = name in ("head", "tail") and before[:1] == "-" != before[1:2]
+        option = f"-{before[-1]}" if cluster else before
+        if not word.startswith("-") and option not in options and not COUNT.fullmatch(word):
             files.append(word)
     return files
 
@@ -131,19 +135,20 @@ def _pipe_start(parts: Sequence[str], first: int, pipe: int) -> int:
         pipe: The index of the pipe.
 
     Returns:
-        ``first``, or the start of the group or loop that ends there (0 if
-        it isn't opened).
+        ``first``, or the start of the group, loop or ``if`` that ends there.
     """
     end = pipe - 1
     close = parts[end] if end >= 0 else ""
-    if close not in GROUPS:
+    # A closing word counts only where a command would start (not echo done)
+    if close not in GROUPS or (close != ")" and end and parts[end - 1] not in SEPARATORS):
         return first
     depth = 0
     for i in range(end, -1, -1):
         depth += (parts[i] == close) - (parts[i] == GROUPS[close])
         if depth == 0:
-            return i
-    return 0
+            substitution = i > 0 and (parts[i - 1] in ("<", ">") or parts[i - 1].endswith("$"))
+            return first if substitution else i
+    return first
 
 
 def _is_operator(part: str, separators: bool = True) -> bool:
