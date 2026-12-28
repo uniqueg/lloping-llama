@@ -89,7 +89,7 @@ from profile_gate_guards import (
     shared_target,
     temp_denial,
 )
-from profile_gate_input import Sources, mark_sources, take_sources
+from profile_gate_input import Sources, mark_sources, split_marks, take_sources
 from profile_gate_switch import branch_doubt, may_switch
 from profile_gate_syntax import (
     OPERATOR_CHARS,
@@ -1944,8 +1944,10 @@ def strip_wrappers(words: list[str], ctx: Context) -> list[str]:
         ctx: The command's context, updated in place.
 
     Returns:
-        The words from the command name on.
+        The words from the command name on; marked words (see
+        ``mark_sources``) come last, where no wrapper is taken to end.
     """
+    words, marked = split_marks(words)
     i = 0
     while i < len(words):
         word = words[i]
@@ -1997,7 +1999,7 @@ def strip_wrappers(words: list[str], ctx: Context) -> list[str]:
         elif name == "xargs" and i < len(words):
             # Without one, it appends its input as more arguments
             words = [*words, XARGS_INPUT]
-    return words[i:]
+    return words[i:] + marked if words[i:] else []
 
 
 def mise_command(words: Sequence[str], ctx: Context) -> list[str]:
@@ -3240,18 +3242,15 @@ def gh_api(args: Sequence[str], ctx: Context) -> list[Action]:
             that decides what the call does isn't expanded, or the call is a
             GraphQL mutation that changes refs or whose query can't be read.
     """
-    options, positionals = split_cobra(split_expanded(args), GH_API_VALUE_OPTIONS)
-    # With the words after an unquoted substitution, which the reader cuts off
-    later, more = split_cobra(ctx.sources.later, GH_API_VALUE_OPTIONS)
-    positionals = positionals or more
+    options, positionals = api_arguments(args, ctx, GH_API_VALUE_OPTIONS)
     if not positionals:
         return []
-    every = {name: options.get(name, []) + later.get(name, []) for name in options | later}
     # Body files are read and sent with any method, GET included
-    denied = method_override_denials("gh", every, positionals[0]) or body_file_denials(every, ctx)
+    denied = method_override_denials("gh", options, positionals[0])
+    denied = denied or body_file_denials(options, ctx)
     if denied:
         return denied
-    given = api_methods(every, GH_API_BODY_OPTIONS)
+    given = api_methods(options, GH_API_BODY_OPTIONS)
     # A DELETE given literally is denied, even where a substitution may add
     # another -X later (agents don't write that)
     if given == frozenset({"DELETE"}):
@@ -3259,11 +3258,8 @@ def gh_api(args: Sequence[str], ctx: Context) -> list[Action]:
         return [Denied("push", (), what, reason=never(what, "a resource (DELETE)"))]
     known = None if cut_at_substitution(args) else given
     if known == frozenset({"GET"}):
-        if len(positionals) == 1 and holds_arguments(positionals[0]):
-            raise GateError(
-                f"cannot tell what gh does: {positionals[0]!r} may hold a method and an endpoint"
-            )
         # A read: no gated route takes GET
+        check_endpoint_given("gh", positionals)
         return []
     keys = [f.partition("=")[0] for f in option_values(options, *GH_API_FIELD_OPTIONS)]
     rules = API_RULES + DENY_RULES
@@ -3306,8 +3302,47 @@ def gh_api(args: Sequence[str], ctx: Context) -> list[Action]:
     return list(dict.fromkeys(actions))
 
 
-def split_expanded(args: Sequence[str]) -> list[str]:
-    """Split the words of ``gh api`` arguments that came from one variable.
+def api_arguments(
+    args: Sequence[str], ctx: Context, value_options: frozenset[str]
+) -> tuple[dict[str, list[str]], list[str]]:
+    """Read the arguments of ``gh api`` or ``glab api``.
+
+    Args:
+        args: Arguments after ``api``.
+        ctx: The command's context.
+        value_options: The options that take a value.
+
+    Returns:
+        The options and the positional arguments (see ``split_cobra``),
+        those after an unquoted substitution, which the reader cuts off,
+        included. Only without a positional argument before it does one
+        after it count: it may be the rest of the substitution's word.
+    """
+    options, positionals = split_cobra(split_expanded(args, value_options), value_options)
+    later, more = split_cobra(ctx.sources.later, value_options)
+    for name, values in later.items():
+        options.setdefault(name, []).extend(values)
+    return options, positionals or more
+
+
+def check_endpoint_given(tool: str, positionals: Sequence[str]) -> None:
+    """Make sure that what looks like a read names its endpoint.
+
+    Args:
+        tool: ``gh`` or ``glab``.
+        positionals: The call's positional arguments.
+
+    Raises:
+        GateError: If the only one is a variable that may hold a method too.
+    """
+    if len(positionals) == 1 and holds_arguments(positionals[0]):
+        raise GateError(
+            f"cannot tell what {tool} does: {positionals[0]!r} may hold a method and an endpoint"
+        )
+
+
+def split_expanded(args: Sequence[str], value_options: frozenset[str]) -> list[str]:
+    """Split the words of an API call's arguments that came from one variable.
 
     ``A="-X PUT repos/o/r/hooks"; gh api $A`` runs with three words in bash,
     where the gate's expansion leaves one. A word counts as such if it
@@ -3316,6 +3351,7 @@ def split_expanded(args: Sequence[str]) -> list[str]:
 
     Args:
         args: The arguments, expanded.
+        value_options: The options that take a value.
 
     Returns:
         The arguments, with such words split.
@@ -3324,12 +3360,12 @@ def split_expanded(args: Sequence[str]) -> list[str]:
     value = False
     for arg in args:
         words = arg.split()
-        options = [w for w in words if w in GH_API_VALUE_OPTIONS or w.startswith("-X")]
+        options = [w for w in words if w.partition("=")[0] in value_options or w[:2] == "-X"]
         if value or len(words) < 2 or not options or (arg[0] == "-" and options[0] != words[0]):
             out.append(arg)
         else:
             out += words
-        value = not value and arg in GH_API_VALUE_OPTIONS
+        value = not value and arg in value_options
     return out
 
 
@@ -3344,8 +3380,8 @@ def method_override_denials(
         endpoint: The endpoint as given.
 
     Returns:
-        A ``Denied`` action if a header, field, query parameter or
-        ``--input`` file overrides the method, or nothing.
+        A ``Denied`` action if a header, field or query parameter overrides
+        the method, or nothing.
     """
     what = f"{tool} api with a method override"
     reason = f"{what}: name the method with -X, so that the gate can check it"
@@ -4491,7 +4527,7 @@ def glab_api(args: Sequence[str], ctx: Context) -> list[Action]:
         GateError: If a gated call's project can't be determined, or the call
             is a GraphQL mutation (whose target the gate can't tell).
     """
-    options, positionals = split_cobra(args, GLAB_API_VALUE_OPTIONS)
+    options, positionals = api_arguments(args, ctx, GLAB_API_VALUE_OPTIONS)
     if not positionals:
         return []
     denied = method_override_denials("glab", options, positionals[0])
@@ -4501,6 +4537,7 @@ def glab_api(args: Sequence[str], ctx: Context) -> list[Action]:
         {"GET"}
     ):
         # A read: no gated route takes GET
+        check_endpoint_given("glab", positionals)
         return []
     check_api_expanded(options, positionals, GLAB_TEXT_OPTIONS, "glab", GITLAB_API_RULES)
     fields = option_values(options, "-f", "--raw-field", "-F", "--field")

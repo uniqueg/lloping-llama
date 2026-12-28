@@ -14,12 +14,12 @@ An unquoted substitution ends the command for the gate's reader
 (``profile_gate.tokenize``), so the call's words after it (``-f x=$(date)
 --input file``) are passed on in the same way.
 
-Only files that plain readers (``FILE_READERS``) print as they are count, not
-the output of other commands (``jq``, ``git show``, a script).
+Only files that plain readers (``FILE_READERS``) print as they are count.
 """
 
 from __future__ import annotations
 
+import itertools
 import re
 import shlex
 from collections.abc import Sequence
@@ -28,10 +28,23 @@ from dataclasses import dataclass
 from profile_gate_common import COMMENT, command_name
 from profile_gate_syntax import OPERATOR_CHARS, SEPARATORS, split_operators
 
-# Commands that print the files they are given
-FILE_READERS = frozenset(
-    {"base64", "cat", "head", "nl", "od", "strings", "tac", "tail", "xxd"},
-)
+# Commands that print the files they are given, with their options that take
+# the next word as a value
+_COUNTS = frozenset({"-n", "-c", "--lines", "--bytes"})
+FILE_READERS = {
+    "base64": frozenset({"-w", "--wrap"}),
+    "cat": frozenset[str](),
+    "head": _COUNTS,
+    "nl": frozenset({"-b", "-d", "-f", "-h", "-i", "-l", "-n", "-s", "-v", "-w"}),
+    "od": frozenset({"-A", "-N", "-j", "-t"}),
+    "strings": frozenset({"-e", "-n", "-t"}),
+    "tac": frozenset({"-s", "--separator"}),
+    "tail": _COUNTS | {"-s", "--pid", "--sleep-interval"},
+    "xxd": frozenset({"-c", "-g", "-l", "-o", "-s"}),
+}
+# Words before a reader, and the words that open and close a group
+PREFIXES = frozenset({"!", "builtin", "command", "do", "else", "sudo", "then", "time", "{"})
+GROUPS = {")": "(", "}": "{", "done": "do"}
 # Starts a word that names a file whose content the call gets on its standard
 # input, or in a field value or a process substitution, and one that stands
 # for a word of the call after an unquoted substitution
@@ -77,10 +90,10 @@ def files_read(parts: Sequence[str]) -> list[str]:
     previous = ""
     for part in [*parts, ";"]:
         if part in SEPARATORS:
+            while words and words[0] in PREFIXES:
+                del words[0]
             if words and command_name(words[0]) in FILE_READERS:
-                plain = [w for w in words[1:] if not w.startswith("-")]
-                files += [w for w in plain if not COUNT.fullmatch(w)]
-                files += targets
+                files += _operands(words) + targets
             elif not words:
                 files += targets
             words, targets = [], []
@@ -90,6 +103,47 @@ def files_read(parts: Sequence[str]) -> list[str]:
             words.append(part)
         previous = part
     return files
+
+
+def _operands(words: Sequence[str]) -> list[str]:
+    """List the files that a reader is given.
+
+    Args:
+        words: The command, one of ``FILE_READERS``.
+
+    Returns:
+        Its arguments without options, their values and counts.
+    """
+    options = FILE_READERS[command_name(words[0])]
+    files: list[str] = []
+    for before, word in itertools.pairwise(words):
+        if not word.startswith("-") and before not in options and not COUNT.fullmatch(word):
+            files.append(word)
+    return files
+
+
+def _pipe_start(parts: Sequence[str], first: int, pipe: int) -> int:
+    """Find where the command that a pipe reads starts.
+
+    Args:
+        parts: The words and operators.
+        first: The start of the simple command before the pipe.
+        pipe: The index of the pipe.
+
+    Returns:
+        ``first``, or the start of the group or loop that ends there (0 if
+        it isn't opened).
+    """
+    end = pipe - 1
+    close = parts[end] if end >= 0 else ""
+    if close not in GROUPS:
+        return first
+    depth = 0
+    for i in range(end, -1, -1):
+        depth += (parts[i] == close) - (parts[i] == GROUPS[close])
+        if depth == 0:
+            return i
+    return 0
 
 
 def _is_operator(part: str, separators: bool = True) -> bool:
@@ -203,7 +257,8 @@ def _mark(parts: Sequence[str]) -> list[str]:
             if api >= 0:
                 out[api + 1 : api + 1] = found
             piped = part in ("|", "|&")
-            found = [STDIN_SOURCE + f for f in files_read(parts[first:i])] if piped else []
+            read = files_read(parts[_pipe_start(parts, first, i) : i]) if piped else []
+            found = [STDIN_SOURCE + f for f in read]
             api, first, cut = -1, i + 1, False
         elif before == "<":
             found.append(STDIN_SOURCE + part)
@@ -221,6 +276,20 @@ def _mark(parts: Sequence[str]) -> list[str]:
     if api >= 0:
         out[api + 1 : api + 1] = found
     return out
+
+
+def split_marks(words: Sequence[str]) -> tuple[list[str], list[str]]:
+    """Separate a command's own words from the marked ones.
+
+    Args:
+        words: The command's words.
+
+    Returns:
+        The words as they were written, and the marked ones.
+    """
+    marks = (STDIN_SOURCE, VALUE_SOURCE, LATER_WORD)
+    marked = [w for w in words if w.startswith(marks)]
+    return [w for w in words if not w.startswith(marks)], marked
 
 
 def take_sources(words: Sequence[str]) -> tuple[list[str], Sources]:

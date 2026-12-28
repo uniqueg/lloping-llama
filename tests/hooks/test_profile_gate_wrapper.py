@@ -181,3 +181,52 @@ def test_hook_entries() -> None:
     limit = re.search(r"^limit=(\d+)$", WRAPPER.read_text(), re.MULTILINE)
     assert limit
     assert pg.GH_BUDGET < int(limit[1]) <= gate["timeout"] - 15
+
+
+def uv_folder(folder: Path, uv: str) -> Path:
+    """Write stubs of a ``python3`` without PyYAML and of ``uv`` and ``timeout``.
+
+    Args:
+        folder: The test's directory.
+        uv: Shell commands that ``uv`` runs.
+
+    Returns:
+        The folder with the stubs; ``timeout`` logs its limit to ``limits``.
+    """
+    path = folder / "bin"
+    path.mkdir()
+    scripts = {
+        "python3": '[ "$1" = -c ] && exit 1\nprintf %s "$DECISION"',
+        "uv": uv,
+        "timeout": f'echo "$1" >> "{folder}/limits"\nshift\nexec "$@"',
+    }
+    for name, script in scripts.items():
+        (path / name).write_text(f"#!/bin/sh\n{script}\n")
+        (path / name).chmod(0o755)
+    return path
+
+
+@pytest.mark.parametrize("uv", ["exit 124", "echo '{'"])
+def test_python_without_pyyaml_answers_if_uv_fails(tmp_path: Path, uv: str) -> None:
+    """If uv fails or runs into its own limit, ``python3`` alone decides."""
+    path = uv_folder(tmp_path, uv)
+    assert verdict(run(DELETE, tmp_path / "p.yaml", path, DECISION=WHOLE)) == "deny"
+    assert (tmp_path / "limits").read_text().split() == ["5", "25"]
+
+
+def test_uv_decides_within_the_time_limit(tmp_path: Path) -> None:
+    """If uv works, its answer counts, and the gate gets the seconds that are left."""
+    path = uv_folder(tmp_path, '[ "$PROFILE_GATE_SECONDS" -gt 25 ] && printf %s "$ANSWER"')
+    result = run(DELETE, tmp_path / "p.yaml", path, ANSWER=WHOLE, DECISION="")
+    assert verdict(result) == "deny"
+
+
+def test_no_time_left_asks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Once the time is over, the wrapper asks without another attempt."""
+    text = WRAPPER.read_text()
+    assert "limit=45\n" in text
+    copy = tmp_path / "profile-gate"
+    copy.write_text(text.replace("limit=45\n", "limit=0\n"))
+    monkeypatch.setattr(sys.modules[__name__], "WRAPPER", copy)
+    path = stub(tmp_path, "exit 0")
+    assert verdict(run(DELETE, tmp_path / "p.yaml", path)) == "ask"

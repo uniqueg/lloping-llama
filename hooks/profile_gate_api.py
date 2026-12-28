@@ -219,6 +219,9 @@ def may_end_route(
         Whether up to ``MAX_LEADING_PARTS`` parts before them make a gated
         route.
     """
+    if parts and parts[-1].lower() == "repos":
+        # $ORG/repos creates a repository; no gated route ends like this
+        return False
     literal = {part.lower() for part in parts if UNEXPANDED not in part}
     for pattern, methods, kind in rules:
         if literal and literal.isdisjoint(re.findall(r"[a-z_-]{2,}", pattern.pattern.lower())):
