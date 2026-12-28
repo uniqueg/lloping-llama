@@ -65,6 +65,7 @@ known-first-party = [
   "exit_plan_guard",
   "pinned_docs",
   "pr_mergeable",
+  "pr_mergeable_wait",
   "pr_reply",
   "precompact_instructions",
   "profile_gate",
