@@ -128,7 +128,12 @@ def bot_check(
 
 
 def review_node(
-    login: str | None = BOT, sha: str = SHA, *, reply: bool = False, kind: str = "Bot"
+    login: str | None = BOT,
+    sha: str = SHA,
+    *,
+    reply: bool = False,
+    kind: str = "Bot",
+    body: str = "",
 ) -> dict[str, Any]:
     """Build a review.
 
@@ -137,6 +142,7 @@ def review_node(
         sha: The commit it is about.
         reply: Whether it only holds a reply in a review thread.
         kind: The author's type.
+        body: Its text.
 
     Returns:
         The node.
@@ -146,6 +152,7 @@ def review_node(
         "author": None if login is None else {"__typename": kind, "login": login},
         "state": "COMMENTED",
         "commit": {"oid": sha},
+        "bodyText": body,
         "comments": {"nodes": [comment] if reply else []},
     }
 
@@ -723,6 +730,107 @@ def test_none_ignores_requests_but_reports_reviews(go: Go) -> None:
     ]
 
 
+def test_named_reviewers_replace_requests(go: Go) -> None:
+    """--reviewers with a list: a requested bot that isn't named isn't awaited."""
+    fx = base_pr()
+    requested("helper-bot")(fx)
+    reviewed()(fx)
+    world = World(fx)
+    status, out, _ = go(world, 15, "--reviewers", BOT)
+    assert status == 0
+    assert not world.sleeps
+    assert lines(out, "autoreview") == ["ok autoreview review-bot: reviewed this commit"]
+
+
+def test_marked_ready_during_the_wait(go: Go) -> None:
+    """A draft becomes ready: from then on the usual reviewers are expected."""
+    fx = base_pr()
+    pull(fx).update(isDraft=True, mergeStateStatus="DRAFT")
+    running("CI passed", -30)(fx)
+    events: list[tuple[float, Change]] = [
+        (100, ready(100)),
+        (120, finished("CI passed", 120)),
+        (400, reviewed()),
+    ]
+    # The history can't be read at first: that must not count as "none expected"
+    failures = {"history": [(0.0, 130.0, "gh: Bad Gateway (HTTP 502)")]}
+    world = World(fx, events, history=[merged([BOT])] * 10, failures=failures)
+    status, out, _ = go(world)
+    assert status == 0
+    assert world.now >= 400
+    assert lines(out, "autoreview") == ["ok autoreview review-bot: reviewed this commit"]
+    # One failed call and one that worked
+    assert world.count("history") == 2
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "Copilot was unable to review this pull request because the user has no quota. More.",
+        "Sorry @alice, you have reached your weekly rate limit of 500000 diff characters.",
+    ],
+)
+def test_refused_review(go: Go, body: str) -> None:
+    """A bot that posts "can't review" as a review hasn't reviewed: it blocks, without waiting."""
+    fx = base_pr()
+    pull(fx)["reviews"]["nodes"].append(review_node(body=body))
+    world = World(copy.deepcopy(fx), history=[merged([BOT])])
+    status, out, _ = go(world)
+    assert status == 1
+    assert not world.sleeps
+    text = line(out, "autoreview")
+    assert text.startswith('BLOCKS autoreview review-bot: did not review this commit: "')
+    assert body[:40] in text
+    # Not expected: only a note
+    status, out, _ = go(World(copy.deepcopy(fx)), 15, "--reviewers", "none")
+    assert status == 0
+    assert line(out, "autoreview").startswith("note autoreview review-bot: did not review")
+    # A real review afterwards counts
+    reviewed()(fx)
+    status, out, _ = go(World(fx, history=[merged([BOT])]))
+    assert status == 0
+    assert line(out, "autoreview") == "ok autoreview review-bot: reviewed this commit"
+
+
+def test_refusal_on_an_older_commit(go: Go) -> None:
+    """A refusal on an older commit is no review of it, and says nothing about the head."""
+    fx = base_pr()
+    refusal = "You have reached your weekly rate limit."
+    pull(fx)["reviews"]["nodes"] += [review_node(sha=OLD, body=refusal), review_node("other-bot")]
+    status, out, _ = go(World(copy.deepcopy(fx), history=[merged([BOT])]), 1)
+    assert status == 4
+    assert lines(out, "autoreview") == [
+        "ok autoreview other-bot: reviewed this commit",
+        "UNKNOWN autoreview review-bot: expected (reviewed 1 of the last 1 merged PR by people), "
+        "not started",
+    ]
+    _, out, _ = go(World(fx), 1)
+    assert lines(out, "autoreview")[1] == ("note autoreview review-bot: did not review this commit")
+
+
+def test_review_after_its_check(go: Go) -> None:
+    """On a later commit, the review may come a minute after the bot's check turned green."""
+    fx = base_pr()
+    reviewed(OLD)(fx)
+    bot_check(-20)(fx)
+    world = World(fx, [(80, reviewed())], history=[merged([BOT])])
+    status, out, _ = go(world)
+    assert status == 0
+    assert world.now == 90
+    assert line(out, "autoreview") == "ok autoreview review-bot: reviewed this commit"
+
+
+def test_occasional_reviewers_are_named(go: Go) -> None:
+    """A bot below the threshold isn't awaited, but the note names it."""
+    world = World(base_pr(), history=[merged([BOT])] * 4 + [merged([])] * 6)
+    status, out, _ = go(world)
+    assert status == 0
+    assert line(out, "autoreview") == (
+        "note autoreview none expected: no bot reviewed at least half of the last 10 merged PRs "
+        "by people (review-bot: 4)"
+    )
+
+
 def test_reply_is_no_review(go: Go) -> None:
     """A bot's reply in a thread creates a review on GitHub, which doesn't count."""
     fx = base_pr()
@@ -745,7 +853,7 @@ def test_second_commit_with_review_check(go: Go) -> None:
     world = World(fx, [(110, done)], history=[merged([BOT])])
     status, out, err = go(world)
     assert status == 0
-    assert 170 <= world.now <= 180
+    assert world.now == 240
     assert line(out, "autoreview") == (
         "ok autoreview review-bot: reviewed 0ddba11, an older commit; its check on this one: "
         "success"

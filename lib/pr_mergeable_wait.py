@@ -19,8 +19,10 @@ that it needs no configuration: bots whose review is requested, and, once the PR
 bots that reviewed at least half of the last merged PRs by the same kind of author (a person or a
 bot: many reviewers skip dependency updates). ``--reviewers`` names them instead. A bot is done
 when it reviewed the head commit (a reply in a thread is no review). If it only reviewed an older
-commit, the check run of its app (slug = login) on the head decides; a bot without one gets
-`REREVIEW` seconds to review again, and the report then says which commit it reviewed.
+commit, the check run of its app (slug = login) on the head decides, `REVIEW_LAG` seconds after it
+finished; a bot without one gets `REREVIEW` seconds to review again, and the report then says
+which commit it reviewed. A bot that posts that it can't review (e.g. its quota is used up) blocks
+if its review was expected, but isn't awaited any longer.
 
 It polls with one GraphQL query every `INTERVAL` seconds; the full report (7 calls) is read at the
 start and at the end. After the first read, outages and rate limits are ridden out with growing
@@ -70,6 +72,8 @@ MAX_INTERVAL = 300
 QUIET = 60
 # Seconds after a push in which a bot without a check run may review the new commit
 REREVIEW = 300
+# Seconds after a bot's check finished in which its review may still be posted
+REVIEW_LAG = 120
 # Seconds between progress lines
 PROGRESS = 300
 # Merged PRs that show which bots review
@@ -87,6 +91,7 @@ FIELDS = """
         nodes {
           author { __typename login }
           commit { oid }
+          bodyText
           comments(first: 1) { nodes { replyTo { id } } }
         }
       }
@@ -117,6 +122,12 @@ TRANSIENT_RE = re.compile(
     r"HTTP (5\d\d|429)|rate limit|timed out|timeout|connect|EOF|no such host|something went wrong",
     re.IGNORECASE,
 )
+# How bots start a "review" that says they didn't review (quota, rate limit, size)
+REFUSAL_RE = re.compile(
+    r"(unable|not able) to review|(reached|exceeded) your [^.]{0,60}(limit|quota)", re.IGNORECASE
+)
+# Characters of a review's text in which a refusal is looked for
+REFUSAL_START = 300
 # Conclusions of a check that a new run may still replace (e.g. cancel-in-progress)
 REPLACEABLE = frozenset({"cancelled", "stale"})
 # Report lines that only a new commit clears
@@ -230,11 +241,10 @@ def learn(job: Job, pr: Any) -> Expected:  # noqa: ANN401 (parsed JSON)
     """
     if job.reviewers is not None:
         why = dict.fromkeys(job.reviewers, "--reviewers")
-        return Expected(why, "not awaited (--reviewers none)", requests=bool(why))
+        return Expected(why, "not awaited (--reviewers none)", requests=False)
     if pr["isDraft"]:
         return Expected({}, "none expected on a draft (they start when it is marked ready)")
-    # The query about a PR, without the PR's number
-    args = graphql(HISTORY_QUERY, job.repo, job.number)[:-2]
+    args = graphql(HISTORY_QUERY, job.repo, None)
     nodes = job.call("history", args)["data"]["repository"]["pullRequests"]["nodes"]
     kind = (pr["author"] or {}).get("__typename")
     who = "bots" if kind == "Bot" else "people"
@@ -254,7 +264,9 @@ def learn(job: Job, pr: Any) -> Expected:  # noqa: ANN401 (parsed JSON)
         for login, count in sorted(counts.items())
         if 2 * count >= len(past)
     }
-    return Expected(why, f"none expected: no bot reviewed at least half of {sample}")
+    seen = ", ".join(f"{login}: {count}" for login, count in sorted(counts.items()))
+    nobody = f"none expected: no bot reviewed at least half of {sample}"
+    return Expected(why, nobody + (f" ({seen})" if seen else ""))
 
 
 def review_state(
@@ -280,16 +292,24 @@ def review_state(
     def say(status: str, text: str) -> Line:
         return Line(status, "autoreview", f"{login}: {text}")
 
-    # GitHub gives no commit for one that is gone after a force-push
-    commits = [
-        (review["commit"] or {"oid": "unknown"})["oid"]
-        for who, review in bot_reviews(pr["reviews"]["nodes"])
-        if who == login
-    ]
+    commits: list[str] = []
+    refusal = ""
+    for who, review in bot_reviews(pr["reviews"]["nodes"]):
+        if who != login:
+            continue
+        # GitHub gives no commit for one that is gone after a force-push
+        commit = (review["commit"] or {"oid": "unknown"})["oid"]
+        text = " ".join(review["bodyText"][:REFUSAL_START].split())
+        if not REFUSAL_RE.search(text):
+            commits.append(commit)
+        elif commit == pr["headRefOid"]:
+            refusal = text
     if why == "requested":
         return say(UNKNOWN, "expected (requested), not posted yet")
     if pr["headRefOid"] in commits:
         return say(OK, "reviewed this commit")
+    if refusal:
+        return say(BLOCKS if why else NOTE, f'did not review this commit: "{refusal[:120]}"')
     # The bot's own check on the head; one from before "ready" says nothing (skipped as a draft)
     checks = [
         node
@@ -301,10 +321,10 @@ def review_state(
     if result == "skipped":
         return say(NOTE, "skipped this commit")
     older = f"reviewed {commits[-1][:7]}, an older commit" if commits else ""
-    if older and result:
+    if older and result and now() - newest(moment(checks[-1]["completedAt"])) >= REVIEW_LAG:
         return say(OK if result == "success" else NOTE, f"{older}; its check on this one: {result}")
     if why is None or (older and not checks and now() - since >= REREVIEW):
-        return say(NOTE, f"{older}, not this one")
+        return say(NOTE, f"{older}, not this one" if older else "did not review this commit")
     if older:
         return say(UNKNOWN, f"{older}; may still review this one")
     if result:
@@ -489,6 +509,7 @@ def watch(job: Job, start: float, out: Callable[[str], None], err: Callable[[str
     reading = read(job.repo, job.number, job.call, WAIT_QUERY)
     head = reading.pr["headRefOid"]
     with parsing():
+        drafted = reading.pr["isDraft"]
         opened = reading.pr["state"] == "OPEN"
         expected = learn(job, reading.pr) if opened else Expected({}, "")
     complete = True  # Whether `reading` is a full one, not only a new poll of the PR
@@ -516,11 +537,17 @@ def watch(job: Job, start: float, out: Callable[[str], None], err: Callable[[str
             sleep(min(pause, max(deadline - now(), 1)))
         try:
             if over:
-                reading = read(job.repo, job.number, job.call, WAIT_QUERY)
+                fresh = read(job.repo, job.number, job.call, WAIT_QUERY)
             else:
                 pr = read_pull(job.repo, job.number, job.call, WAIT_QUERY)
-                reading = replace(reading, pr=pr)
-            complete = over
+                fresh = replace(reading, pr=pr)
+            with parsing():
+                if fresh.pr["isDraft"] != drafted:
+                    # Marked ready: now the usual reviewers start. If this call fails, the old
+                    # reading stays, so that the wait can't end without knowing them
+                    expected = learn(job, fresh.pr)
+                    drafted = fresh.pr["isDraft"]
+            reading, complete = fresh, over
             failures = 0
         except Failed as exc:
             if not TRANSIENT_RE.search(str(exc)):

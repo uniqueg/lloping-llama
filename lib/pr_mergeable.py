@@ -325,13 +325,13 @@ def run_gh_limited(label: str, args: list[str]) -> Any:  # noqa: ANN401 (parsed 
     return gh(args, CALL_TIMEOUT)
 
 
-def graphql(query: str, repo: str, number: int, cursor: str | None = None) -> list[str]:
-    """Build the gh arguments of a GraphQL query about a PR.
+def graphql(query: str, repo: str, number: int | None, cursor: str | None = None) -> list[str]:
+    """Build the gh arguments of a GraphQL query about a repository or a PR.
 
     Args:
         query: The query.
         repo: The repository (``owner/name``).
-        number: The PR number.
+        number: The PR number, or None if the query takes none.
         cursor: The page cursor, if any.
 
     Returns:
@@ -339,7 +339,9 @@ def graphql(query: str, repo: str, number: int, cursor: str | None = None) -> li
     """
     owner, name = repo.split("/")
     args = ["api", "graphql", "-f", f"query={query}", "-f", f"owner={owner}"]
-    args += ["-f", f"name={name}", "-F", f"number={number}"]
+    args += ["-f", f"name={name}"]
+    if number is not None:
+        args += ["-F", f"number={number}"]
     if cursor:
         args += ["-f", f"cursor={cursor}"]
     return args

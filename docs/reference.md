@@ -245,8 +245,13 @@ once the PR isn't a draft, bots that reviewed at least half of the last 10 merge
 30) by the same kind of author: a person or a bot. `--reviewers <login>,...` names them instead, and
 `--reviewers none` waits for CI only. A review counts if it is about the head commit; a bot's reply in
 a thread doesn't count. If a bot reviewed only an older commit, the check of its app on the head
-decides; a bot without such a check gets 5 minutes to review again. The `autoreview` lines say which
-case it was.
+decides, 2 minutes after it finished; a bot without such a check gets 5 minutes to review again. An
+expected bot that posts that it can't review (e.g. its quota is used up) blocks: get the review
+another way, or run the command with `--reviewers none`. The `autoreview` lines say which case it
+was, and name bots that reviewed too few PRs to be expected.
+
+It sees only checks that GitHub lists for the head commit. A workflow run that waits for an approval
+or in a concurrency group may not be listed yet; if its check isn't required, it isn't awaited.
 
 ```text
 Exit  Meaning

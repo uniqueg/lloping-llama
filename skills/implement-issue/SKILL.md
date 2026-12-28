@@ -108,7 +108,8 @@ failures. At most 3 iterations, and no more than one push per iteration.
 **Automated reviews** (step 9): marking the PR ready triggers them (e.g. GitHub Copilot, Sourcery
 AI). Wait for them with `pr-mergeable --wait 15 <owner>/<repo> <n>`, again in the background: its
 `autoreview` lines name the reviews it saw and those it still expected (exit 4: one didn't come in
-time). Where these rules say not to wait for reviews, add `--reviewers none`.
+time). Where these rules say not to wait for reviews, add `--reviewers none`. Where a passed check is
+enough (light lane, see below), a review missing only with "(its check: success)" counts as done.
 
 - A PR counts as reviewed by Sourcery when its check passed and no threads are open. In the feather
   lane, don't wait for it at all. If the change is more than metadata and not in the light lane,
