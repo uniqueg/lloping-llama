@@ -87,9 +87,12 @@ profile allows it.
 The coding workflow of the global rules (`rules/global.md`, steps 8 and 9, and "GitLab") points
 here for these procedures.
 
-**CI** (coding workflow step 8): watch it with `gh pr checks <n> --watch` as a standalone background
-command; `gh run view <run-id> --log-failed` shows failures. At most 3 iterations, and no more than
-one push per iteration.
+**CI** (coding workflow step 8): run `pr-mergeable --wait 30 <owner>/<repo> <n>` as a standalone
+background command, instead of `gh pr checks --watch`, `sleep` loops or polling by hand. It reports
+once: when no check runs any more, when waiting can't help (e.g. a required check failed) or when the
+time is up (exit 4: something still runs; run it again if that is expected). On a draft it exits 1
+even when CI is green: then no `checks` line blocks. `gh run view <run-id> --log-failed` shows
+failures. At most 3 iterations, and no more than one push per iteration.
 
 - First check whether the base branch's latest run (`gh run list --repo <owner>/<repo> --branch
   <base-branch>`) fails in the same job with the same error (compare `--log-failed` of both). If so,
@@ -103,7 +106,9 @@ one push per iteration.
   reversible steps (re-run, update the branch).
 
 **Automated reviews** (step 9): marking the PR ready triggers them (e.g. GitHub Copilot, Sourcery
-AI). Wait for them: poll `gh pr view <n> --json reviews,comments` for up to 15 minutes.
+AI). Wait for them with `pr-mergeable --wait 15 <owner>/<repo> <n>`, again in the background: its
+`autoreview` lines name the reviews it saw and those it still expected (exit 4: one didn't come in
+time). Where these rules say not to wait for reviews, add `--reviewers none`.
 
 - A PR counts as reviewed by Sourcery when its check passed and no threads are open. In the feather
   lane, don't wait for it at all. If the change is more than metadata and not in the light lane,
