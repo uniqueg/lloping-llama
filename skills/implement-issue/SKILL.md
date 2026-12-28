@@ -15,10 +15,14 @@ repository's profile add to them.
 
 1. **Read:** `gh issue view $ARGUMENTS --comments --repo <owner>/<repo>`, and its open blockers
    (`gh api repos/<owner>/<repo>/issues/<n>/dependencies/blocked_by`): don't start while one is
-   open. Restate the goal and the acceptance criteria in 3–6 bullets. If they are missing or
-   ambiguous, ask the user before coding.
+   open. Look up the repository's entry in your overlay's `profiles.yaml`: where the rules'
+   "Workflow tiers" apply `workflow: light` (check that the repository is private:
+   `gh repo view <owner>/<repo> --json visibility`), the steps below say what changes. Restate the
+   goal and the acceptance criteria in 3–6 bullets. If they are missing or ambiguous, ask the user
+   before coding.
 2. **Size:** the PR must close the whole issue. If the issue is too big for one clean, small or
    moderate PR, don't start: propose child issues (and a parent issue that lists them) instead.
+   Under `light`, the PR may also bundle related changes.
 3. **Branch:** work on a feature branch, never on the default branch, in a clone or worktree as
    your rules say; name it `issue-<n>-<slug>`. Note the base ref for later steps (shell variables
    don't survive between tool calls): `origin/<default branch>`, from
@@ -26,7 +30,7 @@ repository's profile add to them.
    repository's integration branch (e.g. `origin/dev`) where PRs target it.
 4. **Implement** following the `software-engineer` skill: test first, the smallest change, the
    docs the change affects, and the project's **existing** tests, linters, type checks and build
-   green.
+   green. A tool that deletes data needs a design review first ("Tools that delete data" below).
 5. **Commit** in small logical steps, with Conventional Commit subjects of at most 50 characters
    (convention `K-COMMIT`; `conventions-for <repo> --artefact commit` lists it and your org's
    and the repository's own); reference the issue (`Refs #<n>`) in the body.
@@ -43,7 +47,9 @@ repository's profile add to them.
 7. **Review before ready,** in one round, for every PR outside the light and feather lanes:
    once the work is finished, start all reviewer agents in one message on
    `git diff <base>...HEAD`, as the coding workflow's review step says. Do nothing until all of them
-   are back, then fix what that step says to fix, rerun the checks and push.
+   are back, then fix what that step says to fix, rerun the checks and push. Under `light`, take
+   the light lane; only the changes that "Workflow tiers" lists get a reviewer, the
+   `adversarial-reviewer` alone.
 8. **Hand back or go on:** if you are a subagent, don't wait for CI or automated reviews. Update the
    PR body, end your run and report **READY** (finished, reviewed, local checks pass, no open
    questions) or **BLOCKED** (by what), with the PR URL, the head commit, what was not checked,
@@ -51,9 +57,10 @@ repository's profile add to them.
    9; a subagent that started you passes your report up, saying that CI is unwatched. If you are
    the main session, go on: watch CI and fix failures (at most 3 iterations), put the CI result into
    the PR body, mark the PR ready as soon as all its conditions hold, then handle the automated
-   reviewers' threads, as "GitHub and GitLab recipes" below says. Send an agent what it
-   has to fix in one go (all red checks once CI has finished, all threads once the automated reviews
-   are in): one wake-up, or a fresh agent with a short brief (PR, clone, findings).
+   reviewers' threads, as "GitHub and GitLab recipes" below says (under `light`, go on to step 9
+   without waiting for them). Send an agent what it has to fix in one go (all red checks once CI has
+   finished, all threads once the automated reviews are in): one wake-up, or a fresh agent with a
+   short brief (PR, clone, findings).
 9. **Merge or report,** as the repository's profile allows (the profile-gate hook enforces it).
    Before every merge or hand-over of a merge, and again after every `gh pr update-branch` (it
    re-triggers automated reviews, which may open new threads), run
@@ -110,6 +117,8 @@ AI). Wait for them with `pr-mergeable --wait 15 <owner>/<repo> <n>`, again in th
 `autoreview` lines name the reviews it saw and those it still expected (exit 4: one didn't come in
 time). Where these rules say not to wait for reviews, add `--reviewers none`. Where a passed check is
 enough (light lane, see below), a review missing only with "(its check: success)" counts as done.
+Under `workflow: light`, don't wait, not even after `update-branch`; answer the threads that are
+open before the merge.
 
 - A PR counts as reviewed by Sourcery when its check passed and no threads are open. In the feather
   lane, don't wait for it at all. If the change is more than metadata and not in the light lane,
@@ -137,3 +146,19 @@ too) get task-unique names, e.g. `<repo>-<issue>-<purpose>.md`. GraphQL queries 
 - CI: `glab ci status` for the branch's pipeline, `glab ci view` for its jobs and logs.
 - Name the project with its host: `--repo https://<host>/<group>/<project>` (e.g. a profiles entry
   `gitlab.example.org/group/project`), or `GITLAB_HOST` set for the command.
+
+## Tools that delete data
+
+For a tool or script that deletes or overwrites data that can't be rebuilt (cleanup, pruning,
+migration), or a change to what one deletes:
+
+1. **Design before code:** write a threat model (what could be deleted wrongly, by which input,
+   race or failure) and the list of **states to preserve**, e.g. unpushed work, items in use, items
+   someone else owns, items it can't read or classify. The `adversarial-reviewer` reviews this text
+   before you write code (give it the file's path and say that there is no diff yet); the PR body
+   carries it.
+2. **Dry run by default;** deleting needs an explicit flag. What it can't classify, it keeps.
+3. **One fixture test per state,** each proving that the state survives a real (not a dry) run.
+4. **Review until clean:** the one exception to the single review round. After fixes, the
+   `adversarial-reviewer` runs again until it confirms no high or medium finding. The time box
+   still ends the work: then hand back BLOCKED ("review outstanding").
