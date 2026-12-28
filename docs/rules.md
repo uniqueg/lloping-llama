@@ -139,6 +139,8 @@ name, merges and Dependabot updates to the same profiles, and give a repository 
 them, e.g. to your agents' hooks and rules, to one person, whatever else the profile allows.
 In `owner-sole` repositories, unless the entry says otherwise, Dependabot updates merge on green CI
 for patch and minor bumps; major and GitHub Actions bumps need a read of their release notes first.
+An entry's `workflow: light` drops process, not rights, in private repositories that only you work
+in (see [Workflow tiers](profiles.md#workflow-tiers)).
 
 Rights don't change between sessions. Pick the permission mode in your user settings (e.g.
 `"defaultMode": "auto"`); the gate can only add `ask` and `deny` on top of it.
