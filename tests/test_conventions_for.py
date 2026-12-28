@@ -316,6 +316,8 @@ def test_kit_library_has_the_designed_entries() -> None:
         "K-HELM",
         "K-API",
         "K-CLAIMS",
+        "K-RUNBOOK",
+        "K-BULK",
     }
 
 
