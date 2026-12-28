@@ -175,6 +175,11 @@ light    only docs or text, defaults or configuration,    none: you read the dif
 feather  only metadata text (e.g. CITATION.cff version)   none
 ```
 
+Where [Workflow tiers](profiles.md#workflow-tiers) apply `workflow: light`, every PR takes the light
+lane, except that changes to security or to what agents may do (the list is there) get the
+adversarial-reviewer alone. The rules for fixes ([After the review](#after-the-review)) apply to
+them as usual.
+
 Ask Claude, for example:
 
 ```text
@@ -201,6 +206,9 @@ No reviewer agent runs, so the author checks the diff:
   logic in auth, access control, input validation, security, release workflows or the setup's
   hooks, also when CI or an automated review led to them. If it finds another problem, fix it or
   make it an open question.
+- One exception: for tools that delete data, the adversarial reviewer first reviews the design (a
+  threat model and the states to preserve) before there is code, and later reviews fixes until it
+  confirms no high or medium finding (see the `implement-issue` skill).
 - Other fixes need no review. New logic beyond fixes gets its own round.
 - List findings you decline, with reasons, in the PR body; the main session checks the reasons when
   the agent hands back. A finding of an undecided security risk is declined only with evidence that
