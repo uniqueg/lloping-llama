@@ -768,6 +768,9 @@ def test_marked_ready_during_the_wait(go: Go) -> None:
     [
         "Copilot was unable to review this pull request because the user has no quota. More.",
         "Sorry @alice, you have reached your weekly rate limit of 500000 diff characters.",
+        "Copilot wasn't able to review any files in this pull request.",
+        "Copilot wasn\u2019t able to review any files in this pull request.",
+        "Sorry @alice, your pull request is larger than the review limit of 150000 characters.",
     ],
 )
 def test_refused_review(go: Go, body: str) -> None:

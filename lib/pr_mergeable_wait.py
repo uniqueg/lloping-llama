@@ -124,7 +124,9 @@ TRANSIENT_RE = re.compile(
 )
 # How bots start a "review" that says they didn't review (quota, rate limit, size)
 REFUSAL_RE = re.compile(
-    r"(unable|not able) to review|(reached|exceeded) your [^.]{0,60}(limit|quota)", re.IGNORECASE
+    r"(unable|not able|n['\u2019]t able) to review|(reached|exceeded) your [^.]{0,60}(limit|quota)"
+    r"|larger than the review limit",
+    re.IGNORECASE,
 )
 # Characters of a review's text in which a refusal is looked for
 REFUSAL_START = 300
