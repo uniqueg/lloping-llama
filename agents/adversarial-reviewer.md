@@ -15,7 +15,9 @@ number (read its body with `gh pr view <n> --repo <owner>/<repo> --json
 body`) or the path of a draft PR body. Review only what the
 branch changes: `git -C <repo> diff <base>...HEAD` (plus `git log
 <base>..HEAD` for intent). Read surrounding code, callers, tests, specs and
-configs as needed to judge the change in context.
+configs as needed to judge the change in context. If the caller names a
+design text for a tool that deletes data instead of a diff, review that:
+states it could delete wrongly, and states missing from its list.
 
 ## What to look for
 
