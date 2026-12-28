@@ -31,6 +31,7 @@ from __future__ import annotations
 import contextlib
 import copy
 import dataclasses
+import faulthandler
 import fnmatch
 import functools
 import glob
@@ -6948,5 +6949,9 @@ def main(stdin: str, environ: Mapping[str, str]) -> str:
     )
 
 
-if __name__ == "__main__":  # pragma: no cover
+if __name__ == "__main__":  # pragma: no cover - run by test_profile_gate_wrapper.py
+    # Exit with an error, which makes the wrapper ask, rather than run into the
+    # hook's timeout. faulthandler's timer also stops a slow regular expression
+    if seconds := float(os.environ.get("PROFILE_GATE_SECONDS") or 0):
+        faulthandler.dump_traceback_later(seconds, exit=True)
     sys.stdout.write(main(sys.stdin.read(), os.environ))
