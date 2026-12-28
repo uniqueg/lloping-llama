@@ -13,6 +13,7 @@ import pytest
 from conftest import git
 
 import profile_gate as pg
+import profile_gate_common as pgc
 
 Result = tuple[str, str] | None
 
@@ -1592,7 +1593,7 @@ def test_tilde_after_another_c_option_stays_literal(
     assert result[0] == "ask"
 
 
-C = pg.COMMENT
+C = pgc.COMMENT
 
 
 @pytest.mark.parametrize(

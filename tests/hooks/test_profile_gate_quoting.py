@@ -139,7 +139,7 @@ def test_comment_text_keeps_its_words() -> None:
     text, masked, _ = pg.split_heredocs("echo x # git push 'it's' \"q\" \\\n")
     assert len(text) == len(masked)
     words = pg.simple_commands(pg.tokenize(text))
-    assert words[1][:4] == [pg.COMMENT, "#", "git", "push"]
+    assert words[1][:4] == [pgc.COMMENT, "#", "git", "push"]
 
 
 @pytest.mark.parametrize(
@@ -242,7 +242,7 @@ def test_hash_after_a_closing_parenthesis(command: str, comment: bool) -> None:
     """A ``)`` ends a word unless it closes a substitution, which is part of a word."""
     text, masked, _ = pg.split_heredocs(command + "\ngit push")
     assert len(text) == len(masked)
-    assert (pg.COMMENT in text) is comment
+    assert (pgc.COMMENT in text) is comment
     assert pg.join_continuations(command + " \\\nz").endswith(" \\\nz") is comment
 
 

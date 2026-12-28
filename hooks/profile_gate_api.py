@@ -29,6 +29,12 @@ API_PREFIXES = {"repos": 2, "repositories": 1, "projects": 1}
 UNEXPANDED = "\x01"
 # At most this many unexpanded path parts are tried word by word
 MAX_UNEXPANDED_PARTS = 4
+# At most this many path parts are tried for a leading variable that holds the
+# start of a route ($PR/merge with PR=repos/o/r/pulls/1), after its repository
+MAX_LEADING_PARTS = 2
+# Headers and the parameter that make a server take a request for another method
+METHOD_OVERRIDE = re.compile(r"x-(?:http-)?method(?:-override)?", re.IGNORECASE)
+METHOD_PARAMETER = "_method"
 
 
 def gh_endpoint(value: str, resolve: bool = True, decode: bool = False) -> str:
@@ -155,10 +161,10 @@ def may_be_route(
     used in practice (``repos/$R/issues/$N``); in the repository part, one
     may also stand for ``<owner>/<repo>`` (``repos/$R/...``), and one that
     starts the endpoint for the whole repository part (``$R/pulls/1/merge``
-    with ``R=repos/o/r``). The gate is no defence against a variable that
-    hides more path parts on purpose (``$PR/merge`` with
-    ``PR=repos/o/r/pulls/1``), except one that is the whole endpoint
-    (``-X PUT "$URL"``), which may be any route.
+    with ``R=repos/o/r``) or for that and the start of a route
+    (``$PR/merge``, see ``may_end_route``). One that is the whole endpoint
+    (``-X PUT "$URL"``) may be any route. The gate is no defence against a
+    variable elsewhere that hides more path parts on purpose.
 
     Args:
         endpoint: The normalised endpoint, with unexpanded parts marked.
@@ -178,6 +184,8 @@ def may_be_route(
     if len(parts) == 1 and UNEXPANDED in parts[0]:
         return True
     if UNEXPANDED in parts[0]:
+        if may_end_route(parts[1:], rules):
+            return True
         rests = [parts[1:]]
     elif parts[0].lower() in API_PREFIXES:
         skip = API_PREFIXES[parts[0].lower()]
@@ -189,6 +197,42 @@ def may_be_route(
     if open_end:
         rests = [[*rest, *[UNEXPANDED] * k] for rest in rests for k in range(MAX_UNEXPANDED_PARTS)]
     return any(_may_fill(rest, rules) for rest in rests)
+
+
+def may_end_route(
+    parts: Sequence[str], rules: Sequence[tuple[re.Pattern[str], frozenset[str], Kind]]
+) -> bool:
+    """Tell whether the parts after a leading variable may be the end of a gated route.
+
+    ``$PR/merge`` with ``PR=repos/o/r/pulls/1`` ends in a route's own word,
+    ``$ISSUE/comments`` doesn't. Only then does the variable count as the
+    start of the route: a tail without such a word (``$COMMENTS/5``) fits
+    many routes by chance. A tail of variables alone (``$BASE/$ID``) is as
+    unknown as a variable that is the whole endpoint.
+
+    Args:
+        parts: The endpoint's parts after the variable, unexpanded ones
+            marked (``UNEXPANDED``).
+        rules: The gated routes for the call's method.
+
+    Returns:
+        Whether up to ``MAX_LEADING_PARTS`` parts before them make a gated
+        route.
+    """
+    literal = {part.lower() for part in parts if UNEXPANDED not in part}
+    for pattern, methods, kind in rules:
+        if literal and literal.isdisjoint(re.findall(r"[a-z_-]{2,}", pattern.pattern.lower())):
+            continue
+        # A wildcard counts as one part here: git/refs/.* doesn't hold git/trees
+        text = pattern.pattern.replace(".*", "[^/]*").replace(".+", "[^/]+")
+        rule = (re.compile(text, re.IGNORECASE), methods, kind)
+        for size in range(1, MAX_LEADING_PARTS + 1):
+            tail = [*[UNEXPANDED] * size, *parts]
+            if sum(UNEXPANDED in part for part in tail) > MAX_UNEXPANDED_PARTS:
+                break
+            if _may_fill(tail, [rule]):
+                return True
+    return False
 
 
 def _may_fill(
@@ -219,6 +263,47 @@ def _may_fill(
             if pattern.match("/".join(filled)):
                 return True
     return False
+
+
+def overrides_method(options: Mapping[str, list[str]], endpoint: str) -> bool:
+    """Tell whether an API call asks the server to take it for another method.
+
+    A method override (the ``X-HTTP-Method-Override`` header and its kin, a
+    ``_method`` field or query parameter) makes the method the gate reads
+    meaningless.
+
+    Args:
+        options: The call's options.
+        endpoint: The endpoint as given.
+
+    Returns:
+        Whether a header, a field or the endpoint's query string does so.
+    """
+    headers = option_values(options, "-H", "--header")
+    if any(METHOD_OVERRIDE.fullmatch(h.partition(":")[0].strip()) for h in headers):
+        return True
+    fields = option_values(options, "-f", "--raw-field", "-F", "--field", "--form")
+    keys = [f.partition("=")[0] for f in fields]
+    query = endpoint.partition("#")[0].partition("?")[2]
+    keys += [k for k, _ in urllib.parse.parse_qsl(query, keep_blank_values=True)]
+    return any(k.strip().lower() == METHOD_PARAMETER for k in keys)
+
+
+def holds_arguments(word: str) -> bool:
+    """Tell whether an unexpanded word stands for a call's arguments, not its endpoint.
+
+    ``gh api "${ARGS[@]}"`` and ``gh api $ARGS`` may hold a method; ``gh api
+    "$URL"`` holds an endpoint and is a read.
+
+    Args:
+        word: The word where the endpoint should be.
+
+    Returns:
+        Whether it is a whole array (``${X[@]}``) or a variable named for
+        arguments (``$ARGS``, ``$API_OPTS``, ``$flags``).
+    """
+    name = r"(?:\w*_)?(?:args?|arguments|opts?|options|flags|params)"
+    return bool(re.fullmatch(rf"\$(?:\{{\w+\[[@*]\]\}}|\{{?{name}\}}?)", word, re.IGNORECASE))
 
 
 def check_api_expanded(
@@ -329,7 +414,7 @@ ACTIONS_ADMIN = (
 DENIED_REPO_ROUTES: tuple[tuple[re.Pattern[str], frozenset[str], str], ...] = (
     (_route(r"pulls/[^/]+/merge"), frozenset({"PUT"}), "a merge"),
     (_route(r"merges|merge-upstream"), POST, "a merge"),
-    (_route(rf"branches/[^/]+/protection(?:/{PROTECTION})?"), WRITES, "branch protection"),
+    (_route(rf"branches/.+/protection(?:/{PROTECTION})?"), WRITES, "branch protection"),
     (_route(r"tags/protection(?:/[^/]+)?"), WRITES, "tag protection"),
     (_route(r"rulesets"), POST, "a ruleset"),
     (_route(r"rulesets/[^/]+"), PUT_DELETE, "a ruleset"),
@@ -341,7 +426,7 @@ DENIED_REPO_ROUTES: tuple[tuple[re.Pattern[str], frozenset[str], str], ...] = (
     (_route(r"invitations/[^/]+"), PATCH_DELETE, "repository access"),
     (_route(r"hooks"), POST, "a webhook"),
     (_route(r"hooks/[^/]+(?:/config)?"), PATCH_DELETE, "a webhook"),
-    (_route(r"hooks/[^/]+/(?:tests|pings|deliveries/[^/]+/attempts)"), POST, "a webhook"),
+    (_route(r"hooks/[^/]+/(?:tests?|pings|deliveries/[^/]+/attempts)"), POST, "a webhook"),
     (_route(r"keys"), POST, "a deploy key"),
     (_route(r"keys/[^/]+"), frozenset({"DELETE"}), "a deploy key"),
     (_route(r"transfer"), POST, "a repository transfer"),
@@ -353,19 +438,21 @@ DENIED_REPO_ROUTES: tuple[tuple[re.Pattern[str], frozenset[str], str], ...] = (
     (_route(r""), PATCH_DELETE, "repository settings"),
     (_route(r"releases/[^/]+"), frozenset({"DELETE"}), "a release"),
 )
-# Whole endpoints outside a repository's routes
+# Whole endpoints outside a repository's routes. organizations/<id> is orgs/<o> by
+# ID (with "team" for "teams"); enterprises/<e> has the same admin routes
+ADMIN_OWNER = r"(?:orgs|organizations|enterprises)/[^/]+"
 ORG_ADMIN = (
-    r"hooks(?:/[^/]+(?:/(?:config|pings|deliveries/[^/]+/attempts))?)?"
+    r"hooks(?:/[^/]+(?:/(?:config|tests?|pings|deliveries/[^/]+/attempts))?)?"
     r"|rulesets(?:/[^/]+)?|members/[^/]+|memberships/[^/]+"
-    r"|teams(?:/[^/]+(?:/(?:repos|members|memberships)(?:/[^/]+){0,2})?)?"
+    r"|teams?(?:/[^/]+(?:/(?:repos|members|memberships)(?:/[^/]+){0,2})?)?"
     r"|outside_collaborators/[^/]+|invitations(?:/[^/]+)?"
     rf"|{SECRETS}(?:/[^/]+(?:/repositories(?:/[^/]+)?)?)?|{ACTIONS_ADMIN}"
     r"|security-managers/teams/[^/]+|organization-roles(?:/(?:teams|users)/[^/]+)?(?:/[^/]+)?"
     r"|personal-access-token(?:-request)?s(?:/[^/]+)?"
 )
 DENIED_ROUTES: tuple[tuple[re.Pattern[str], frozenset[str], str], ...] = (
-    (_route(r"orgs/[^/]+"), PATCH_DELETE, "organisation settings"),
-    (_route(rf"orgs/[^/]+/(?:{ORG_ADMIN})"), WRITES, "organisation access, secrets or webhooks"),
+    (_route(ADMIN_OWNER), PATCH_DELETE, "organisation settings"),
+    (_route(rf"{ADMIN_OWNER}/(?:{ORG_ADMIN})"), WRITES, "organisation access, secrets or webhooks"),
     (
         _route(r"teams/[^/]+(?:/(?:repos|members|memberships)(?:/[^/]+){0,2})?"),
         WRITES,
@@ -439,17 +526,23 @@ def check_denied_expanded(options: Mapping[str, list[str]], positionals: Sequenc
             continue
         parts = endpoint.split("/")
         # A leading variable stands for a repository (check_api_expanded),
-        # except one that is the whole endpoint
+        # for the start of a denied route or for the whole endpoint
         whole = len(parts) == 1 and not open_end
-        if whole or (
-            parts[0].lower() in ADMIN_ROOTS and may_be_top_route(endpoint, methods, rules, open_end)
+        gated = [r for r in rules if methods is None or methods & r[1]]
+        if (
+            whole
+            or (UNEXPANDED in parts[0] and may_end_route(parts[1:], gated))
+            or (
+                parts[0].lower() in ADMIN_ROOTS
+                and may_be_top_route(endpoint, methods, rules, open_end)
+            )
         ):
             word = next((w for w in every if "$" in w or "`" in w), positionals[0])
             raise GateError(f"cannot tell what gh does: {word!r} isn't expanded")
 
 
 # First parts of endpoints outside repositories that have denied routes
-ADMIN_ROOTS = frozenset({"orgs", "teams", "user"})
+ADMIN_ROOTS = frozenset({"orgs", "organizations", "enterprises", "teams", "user"})
 
 
 def may_be_top_route(

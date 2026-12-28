@@ -103,6 +103,11 @@ GIT_BUILTINS = frozenset(
 # checked separately in profile_gate.body_is_code
 BODY_RUNNERS = frozenset({"source", ".", "eval"})
 
+# A word that split_heredocs puts before each comment, so that command_list
+# can tell a comment from a quoted word that starts with # ('#1'); a NUL word
+# in the command itself also starts one, which only makes the gate stricter
+COMMENT = "\x00"
+
 
 class GateError(Exception):
     """A gated action whose target or profile cannot be determined."""

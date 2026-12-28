@@ -144,7 +144,6 @@ def test_more_graphql_mutations_ask(tmp_path: Path, profiles_list: Path, mutatio
         'gh api api/graphql -f query="$Q"',
         "gh api https://api.github.com/graphql -F query=@-",
         'gh api graphql -f "$FIELD"',
-        'gh api graphql -F "$(cat field)"',
         "gh api graphql -F query=@missing.graphql",
     ],
 )

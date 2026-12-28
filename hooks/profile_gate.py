@@ -64,9 +64,12 @@ from profile_gate_api import (
     gh_endpoints,
     graphql_mutations,
     graphql_tokens,
+    holds_arguments,
+    overrides_method,
 )
 from profile_gate_common import (
     BODY_RUNNERS,
+    COMMENT,
     GIT_BUILTINS,
     GIT_VALUE_OPTIONS,
     IDENTIFIER,
@@ -85,6 +88,7 @@ from profile_gate_guards import (
     shared_target,
     temp_denial,
 )
+from profile_gate_input import Sources, mark_sources, take_sources
 from profile_gate_switch import branch_doubt, may_switch
 from profile_gate_syntax import (
     OPERATOR_CHARS,
@@ -181,6 +185,11 @@ DIR_COMMANDS = frozenset({"git", "gh", "glab", *CHDIR_OPTIONS})
 XARGS_INPUT = "`xargs input`"
 # Wrappers whose first positional argument is not the command
 WRAPPER_POSITIONALS = {"timeout": 1}
+# mise's options that take a value, and its commands that run another one
+MISE_VALUE_OPTIONS = frozenset(
+    {"-C", "--cd", "-E", "--env", "-j", "--jobs", "-c", "--command", "--output", "--log-level"}
+)
+MISE_RUNNERS = frozenset({"exec", "x"})
 # An array subscript ([i], [i+1], [key])
 SUBSCRIPT = re.compile(r"\[[^\]]*\]")
 # NAME=, NAME+= and NAME[...]= (groups: the name, the subscript, the +)
@@ -258,10 +267,6 @@ HEREDOC_DELIMITER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 # Characters that may follow a here-document's delimiter word; anything else
 # continues the word (<<E"OF"), which the gate doesn't read
 HEREDOC_DELIMITER_END = frozenset(" \t\n;&|<>()")
-# A word that split_heredocs puts before each comment, so that command_list
-# can tell a comment from a quoted word that starts with # ('#1'); a NUL word
-# in the command itself also starts one, which only makes the gate stricter
-COMMENT = "\x00"
 # Marks that decode_quotes puts into the text (see ``mark_literals``): LITERAL
 # after a $ that the shell keeps as it is ('$x', \$x), ESCAPED after an escaped
 # $ in double quotes ("\$x"), whose backslash shlex keeps, and NAME_END after a
@@ -440,7 +445,7 @@ API_RULES: tuple[tuple[re.Pattern[str], frozenset[str], Kind], ...] = (
     (re.compile(r"^merges$", re.I), frozenset({"POST"}), "merge"),
     (re.compile(r"^git/refs(/.*)?$", re.I), frozenset({"POST", "PATCH", "DELETE"}), "push"),
     (re.compile(r"^contents/.+$", re.I), frozenset({"PUT", "DELETE"}), "push"),
-    (re.compile(r"^branches/[^/]+/rename$", re.I), frozenset({"POST"}), "push"),
+    (re.compile(r"^branches/.+/rename$", re.I), frozenset({"POST"}), "push"),
     (re.compile(r"^pulls/\d+/update-branch$", re.I), frozenset({"PUT"}), "push"),
     # Syncs a fork's branch with its upstream
     (re.compile(r"^merge-upstream$", re.I), frozenset({"POST"}), "push"),
@@ -845,12 +850,16 @@ class Context:
         env_unset: Whether the command runs under ``env -u``, ``env -i`` or
             ``env -``, which unset variables or start from an empty
             environment (set by ``strip_wrappers``).
+        sources: The files whose content a ``gh api`` call gets on its
+            standard input or from a substitution, and its words after an
+            unquoted one (see ``mark_sources``).
     """
 
     cwd: Path | None
     env: dict[str, str] = field(default_factory=dict)
     shell: Shell = field(default_factory=Shell)
     env_unset: bool = False
+    sources: Sources = field(default_factory=Sources)
 
 
 @dataclass(frozen=True)
@@ -1953,6 +1962,9 @@ def strip_wrappers(words: list[str], ctx: Context) -> list[str]:
             i = command
             continue
         name = command_name(word)
+        if name == "mise" and (inner := mise_command(words[i:], ctx)):
+            words, i = inner, 0
+            continue
         if name not in WRAPPERS:
             break
         positionals = WRAPPER_POSITIONALS.get(name, 0)
@@ -1985,6 +1997,43 @@ def strip_wrappers(words: list[str], ctx: Context) -> list[str]:
             # Without one, it appends its input as more arguments
             words = [*words, XARGS_INPUT]
     return words[i:]
+
+
+def mise_command(words: Sequence[str], ctx: Context) -> list[str]:
+    """Get the command that ``mise exec`` (``mise x``) runs, if the gate reads it.
+
+    Args:
+        words: The words from ``mise`` on.
+        ctx: The command's context; its directory is unknown after ``-C``.
+
+    Returns:
+        The words after ``--``, or a shell with the string of ``--command``;
+        nothing for other mise commands and for commands the gate doesn't
+        check (linters and other tools, which mise mostly runs): they stay
+        an unknown runner, like ``uv run`` and ``npx``.
+    """
+    end = words.index("--") if "--" in words else len(words)
+    head, command = list(words[1:end]), list(words[end + 1 :])
+    runs = moved = False
+    while head:
+        option, attached, value = head.pop(0).partition("=")
+        if option in MISE_VALUE_OPTIONS:
+            value = value if attached else "".join(head[:1])
+            head = head if attached else head[1:]
+            moved = moved or option in ("-C", "--cd")
+            if option in ("-c", "--command"):
+                command = ["sh", "-c", value]
+        elif not option.startswith("-") and not runs:
+            if option not in MISE_RUNNERS:
+                return []
+            runs = True
+    name = command_name(command[0]) if command else ""
+    script = name in SHELLS and shell_script(command[1:]) is not None
+    if not runs or not (script or name in ("git", "gh", "glab") or name in WRAPPERS):
+        return []
+    if moved:
+        ctx.cwd = None
+    return command
 
 
 def wrapper_option(name: str, args: Sequence[str], ctx: Context) -> list[str]:
@@ -3190,14 +3239,18 @@ def gh_api(args: Sequence[str], ctx: Context) -> list[Action]:
             that decides what the call does isn't expanded, or the call is a
             GraphQL mutation that changes refs or whose query can't be read.
     """
-    options, positionals = split_cobra(args, GH_API_VALUE_OPTIONS)
+    options, positionals = split_cobra(split_expanded(args), GH_API_VALUE_OPTIONS)
+    # With the words after an unquoted substitution, which the reader cuts off
+    later, more = split_cobra(ctx.sources.later, GH_API_VALUE_OPTIONS)
+    positionals = positionals or more
     if not positionals:
         return []
+    every = {name: options.get(name, []) + later.get(name, []) for name in options | later}
     # Body files are read and sent with any method, GET included
-    denied = body_file_denials(options, ctx)
+    denied = method_override_denials("gh", every, positionals[0]) or body_file_denials(every, ctx)
     if denied:
         return denied
-    given = api_methods(options, GH_API_BODY_OPTIONS)
+    given = api_methods(every, GH_API_BODY_OPTIONS)
     # A DELETE given literally is denied, even where a substitution may add
     # another -X later (agents don't write that)
     if given == frozenset({"DELETE"}):
@@ -3205,6 +3258,10 @@ def gh_api(args: Sequence[str], ctx: Context) -> list[Action]:
         return [Denied("push", (), what, reason=never(what, "a resource (DELETE)"))]
     known = None if cut_at_substitution(args) else given
     if known == frozenset({"GET"}):
+        if len(positionals) == 1 and holds_arguments(positionals[0]):
+            raise GateError(
+                f"cannot tell what gh does: {positionals[0]!r} may hold a method and an endpoint"
+            )
         # A read: no gated route takes GET
         return []
     keys = [f.partition("=")[0] for f in option_values(options, *GH_API_FIELD_OPTIONS)]
@@ -3246,6 +3303,52 @@ def gh_api(args: Sequence[str], ctx: Context) -> list[Action]:
     body = ApiBody(tuple(raw + typed), tuple(inputs), params, positionals[0])
     actions = [a for e in endpoints for a in gh_rest_actions(e, method, sets_base, ctx, body)]
     return list(dict.fromkeys(actions))
+
+
+def split_expanded(args: Sequence[str]) -> list[str]:
+    """Split the words of ``gh api`` arguments that came from one variable.
+
+    ``A="-X PUT repos/o/r/hooks"; gh api $A`` runs with three words in bash,
+    where the gate's expansion leaves one. A word counts as such if it
+    starts with an option and a space, or holds an option as a word of its
+    own after an endpoint; values of options (``-f 'body=a -f b'``) don't.
+
+    Args:
+        args: The arguments, expanded.
+
+    Returns:
+        The arguments, with such words split.
+    """
+    out: list[str] = []
+    value = False
+    for arg in args:
+        words = arg.split()
+        options = [w for w in words if w in GH_API_VALUE_OPTIONS or w.startswith("-X")]
+        if value or len(words) < 2 or not options or (arg[0] == "-" and options[0] != words[0]):
+            out.append(arg)
+        else:
+            out += words
+        value = not value and arg in GH_API_VALUE_OPTIONS
+    return out
+
+
+def method_override_denials(
+    tool: str, options: Mapping[str, list[str]], endpoint: str
+) -> list[Action]:
+    """Deny an API call that asks the server to take it for another method.
+
+    Args:
+        tool: ``gh`` or ``glab``.
+        options: The call's options.
+        endpoint: The endpoint as given.
+
+    Returns:
+        A ``Denied`` action if a header, field, query parameter or
+        ``--input`` file overrides the method, or nothing.
+    """
+    what = f"{tool} api with a method override"
+    reason = f"{what}: name the method with -X, so that the gate can check it"
+    return [Denied("push", (), what, reason=reason)] if overrides_method(options, endpoint) else []
 
 
 def never(what: str, change: str) -> str:
@@ -3290,6 +3393,8 @@ def body_file_denials(options: Mapping[str, list[str]], ctx: Context) -> list[Ac
 
     gh reads ``-F key=@file`` and ``--input file`` and sends their content,
     so a file elsewhere (``~/.ssh``, ``/etc``, a dotfile) may leak a secret.
+    The same holds for files the call gets on its standard input or from a
+    substitution (``Context.sources``).
     A file name the gate can't expand (``$D/$i.md`` in a loop) passes in an
     allowed folder named literally; a folder it can't expand is denied.
 
@@ -3311,8 +3416,19 @@ def body_file_denials(options: Mapping[str, list[str]], ctx: Context) -> list[Ac
         if value.partition("=")[2].startswith("@")
     ]
     paths += option_values(options, "--input")
+    if STDIN_PATHS.intersection(paths):
+        paths += ctx.sources.stdin
+    paths += ctx.sources.values
+    for value in option_values(options, "-F", "--field"):
+        if "=" not in value and value.startswith(("$", "`")):
+            what = f"gh api with the field {value}"
+            reason = (
+                f"{what}: the gate can't tell whether it sends a file; write the field's name "
+                f"and the file's folder out (-F body=@{CLAUDE_TMP}/<name>)"
+            )
+            return [Denied("push", (), what, reason=reason)]
     for path in paths:
-        if path in STDIN_PATHS:
+        if path in STDIN_PATHS or path == "/dev/null":
             continue
         folder, _, base = path.rpartition("/")
         if "$" in path or "`" in path:
@@ -3578,7 +3694,7 @@ class BranchRoute:
 BRANCH_ROUTES = (
     BranchRoute(re.compile(r"^git/refs/(.+)$", re.IGNORECASE), refs=True),
     BranchRoute(re.compile(r"^git/refs$", re.IGNORECASE), "ref", frozenset({"POST"}), refs=True),
-    BranchRoute(re.compile(r"^branches/([^/]+)/rename$", re.IGNORECASE), "new_name"),
+    BranchRoute(re.compile(r"^branches/(.+)/rename$", re.IGNORECASE), "new_name"),
     BranchRoute(re.compile(r"^contents/", re.IGNORECASE), "branch", default=True),
     BranchRoute(re.compile(r"^merges$", re.IGNORECASE), "base"),
     BranchRoute(re.compile(r"^merge-upstream$", re.IGNORECASE), "branch"),
@@ -4377,6 +4493,9 @@ def glab_api(args: Sequence[str], ctx: Context) -> list[Action]:
     options, positionals = split_cobra(args, GLAB_API_VALUE_OPTIONS)
     if not positionals:
         return []
+    denied = method_override_denials("glab", options, positionals[0])
+    if denied:
+        return denied
     if not cut_at_substitution(args) and api_methods(options, GLAB_API_BODY_OPTIONS) == frozenset(
         {"GET"}
     ):
@@ -5005,7 +5124,7 @@ def scan_line(
     shell = Shell() if shell is None else shell
     text, masked, heredocs = split_heredocs(command)
     try:
-        tokens = join_directories(tokenize(text, marks=marks))
+        tokens = mark_sources(join_directories(tokenize(text, marks=marks)))
     except ValueError:
         if mentions(GATED_NAMES, text) and mentions(GATED_VERBS, text):
             raise GateError("cannot parse the command") from None
@@ -5091,6 +5210,7 @@ def scan_line(
         shell.env_change = shell.env_change or changes_env(words)
         ctx = Context(cwd, shell=shell)
         words = strip_wrappers(words, ctx)
+        raw, _ = take_sources(words)
         if not words:
             # Assignments on their own stay set for later commands, if they
             # surely run in this shell
@@ -5101,7 +5221,7 @@ def scan_line(
             shell.ran = shell.ran or counts
             continue
         ctx.env = {name: value.translate(MARKS) for name, value in ctx.env.items()}
-        raw, words = words, [expand(word, shell) for word in words]
+        words, ctx.sources = take_sources([expand(word, shell) for word in words])
         if hidden_command(words):
             raise GateError(f"cannot tell which command {words[0]!r} runs")
         name = command_name(words[0])
