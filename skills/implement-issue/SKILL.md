@@ -46,10 +46,10 @@ repository's profile add to them.
    `conventions-for <repo> --artefact pull-request` lists say (`K-PRBODY` and others).
 7. **Review before ready,** in one round, for every PR outside the light and feather lanes:
    once the work is finished, start all reviewer agents in one message on
-   `git diff <base>...HEAD`, as the coding workflow's review step says. Do nothing until all of them
-   are back, then fix what that step says to fix, rerun the checks and push. Under `light`, take
-   the light lane; only the changes that "Workflow tiers" lists get a reviewer, the
-   `adversarial-reviewer` alone.
+   `git diff <base>...HEAD`, as the coding workflow's review step says, each with the inputs its
+   description names (the PR number too). Do nothing until all of them are back, then
+   fix what that step says to fix, rerun the checks and push. Under `light`, take the light lane;
+   only the changes that "Workflow tiers" lists get a reviewer, the `adversarial-reviewer` alone.
 8. **Hand back or go on:** if you are a subagent, don't wait for CI or automated reviews. Update the
    PR body, end your run and report **READY** (finished, reviewed, local checks pass, no open
    questions) or **BLOCKED** (by what), with the PR URL, the head commit, what was not checked,

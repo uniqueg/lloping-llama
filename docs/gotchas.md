@@ -48,8 +48,8 @@ them. Each line says what goes wrong and what works. Copy the ones that apply in
   large queries may be refused by the permission rules.
 - **Labels**: `gh issue create --label "a,b"` takes one comma-separated string. `--blocked-by` and
   `--parent` (issue number or URL, also across repositories) work at creation; existing issues need
-  the REST sub-issue calls or GraphQL (`addSubIssue`, `removeBlockedBy`). Removals go through GraphQL (`removeSubIssue`,
-  `removeBlockedBy`): the profile gate denies every `gh api -X DELETE`.
+  the REST sub-issue calls or GraphQL (`addSubIssue`, `removeBlockedBy`). Removals go through
+  GraphQL (`removeSubIssue`, `removeBlockedBy`): the profile gate denies every `gh api -X DELETE`.
 - **Issue dependencies** of existing issues:
   `POST /repos/<owner>/<repo>/issues/<n>/dependencies/blocked_by` with the blocking issue's `id`
   (not its number); list them with `gh api repos/<owner>/<repo>/issues/<n>/dependencies/blocked_by`.
