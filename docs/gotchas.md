@@ -101,6 +101,13 @@ them. Each line says what goes wrong and what works. Copy the ones that apply in
 - **Coverage services** (e.g. Codecov patch and project checks) count as failures even when not
   required: run coverage locally to the project's threshold before pushing.
 
+## Google Workspace
+
+- **Slides with local images**: the Slides API inserts images only from public URLs. Don't share a
+  Drive folder by link to get such URLs: that opens the files to anyone with the link. Export the
+  template deck as `.pptx`, build the deck from it with `python-pptx`, which embeds local images,
+  and upload it to Drive with conversion to Google Slides.
+
 ## Agents and workflows
 
 - **"Completed" may mean paused**: an agent can show as completed while it waits for its own
@@ -108,6 +115,9 @@ them. Each line says what goes wrong and what works. Copy the ones that apply in
   work", which stops it mid-task.
 - **A saved workflow script** isn't always registered by name, and `scriptPath` may refuse it:
   read the file and pass its text inline as `script`.
+- **A running workflow looks stuck**: its output file is written only at the end, so the file's size
+  and time say nothing. Look at its live agents before you stop it; a stopped run continues with
+  `resumeFromRunId`.
 - **`/compact` or `/clear`**: `/compact` to continue the same work with a fresh context (the
   summary carries the state; the kit's PreCompact hook says what it must keep); `/clear` for a new
   topic, where the state comes from the to-do and project boards and the project's context files,
