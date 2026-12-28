@@ -136,7 +136,11 @@ pr-mergeable        python3    pr-mergeable <owner>/<repo> <n> [--method squash|
                                naming the head commit checked; exit 1 if anything blocks or is
                                unknown, 2 on a usage error, 3 if gh fails; read-only gh api
                                calls (GET and GraphQL queries); see below the table; module in
-                               lib/pr_mergeable.py
+                               lib/pr_mergeable.py. With --wait <minutes> [--reviewers
+                               <login>,...|none]: the same report once CI and the automated
+                               reviews are done, waiting can't help or the time is up (exit 4
+                               if something is still awaited, 130 on Ctrl+C); module in
+                               lib/pr_mergeable_wait.py
 quota-limit         python3    quota-limit set [<percent>] [--five-hour <percent>] [--soft] |
                     >= 3.10    clear | show [--session <id>]: the weekly and 5-hour quota
                                cutoffs of the current session ($CLAUDE_CODE_SESSION_ID) for
@@ -228,8 +232,60 @@ uniqueg/lloping-llama#174 at 86833a3e413ffb2200126c86aad52ac15c777000: 2 blockin
 github)
 ```
 
-(The long lines are wrapped here; the command prints one line per requirement.) `pr-mergeable`
-only reads, so you can allow it without a prompt (`"Bash(pr-mergeable *)"` in
+(The long lines are wrapped here; the command prints one line per requirement.)
+
+`pr-mergeable --wait <minutes> <owner>/<repo> <n>` waits for CI and automated reviews, then prints the
+same report once, with a line per automated reviewer and a note on why the wait ended. Run it as a
+background command instead of `gh pr checks --watch`, `sleep` loops or review polls. It ends:
+
+- when nothing is running any more: every check is done, the expected automated reviews are in, and
+  no check started or finished in the last minute (some register only then);
+- early, when waiting can't help: the PR is closed or merged, a required check failed, the head
+  changed (check the new commits, then run it again), or the PR needs a new commit (conflicts,
+  unsigned commits, behind a base that requires up-to-date branches; a draft that is behind still
+  waits for its CI). If a check that isn't required failed, it waits for the other checks, but not
+  for reviews;
+- when the time is up.
+
+It never waits for people. The automated reviewers to expect are bots whose review is requested and,
+once the PR isn't a draft, bots that reviewed at least half of the last 10 merged PRs (among the last
+30) by the same kind of author: a person or a bot. `--reviewers <login>,...` names them instead, and
+`--reviewers none` waits for CI only. A review counts if it is about the head commit; a bot's reply in
+a thread doesn't count. If a bot reviewed only an older commit, the check of its app on the head
+decides, 2 minutes after it finished; a bot without such a check gets 5 minutes to review again. An
+expected bot that posts that it can't review (e.g. its quota is used up) blocks: get the review
+another way, or run the command with `--reviewers none`. The `autoreview` lines say which case it
+was, and name bots that reviewed too few PRs to be expected.
+
+It sees only checks that GitHub lists for the head commit. A workflow run that waits for an approval
+or in a concurrency group may not be listed yet; if its check isn't required, it isn't awaited.
+
+```text
+Exit  Meaning
+----  -------------------------------------------------------------------------------------
+0     nothing blocks the merge
+1     something blocks or is unknown (on a draft always, for the draft line)
+2     usage error
+3     gh failed: on the first read, with an error that waiting can't cure, or still when the
+      time was up (outages and rate limits in between are ridden out)
+4     only with --wait: the time is up and something is still awaited
+130   only with --wait: Ctrl+C
+```
+
+The last lines when an expected review didn't come:
+
+```text
+UNKNOWN autoreview review-bot: expected (reviewed 9 of the last 10 merged PRs by people), not
+                   started
+note    wait       time up after 15 min
+example-org/example-repo#1 at 86833a3e413ffb2200126c86aad52ac15c777000: time up, still waiting for
+reviews: review-bot
+```
+
+A wait costs one GraphQL query every 30 seconds, plus 15 calls for the first and the last full
+report. stderr gets a line at the start, every 5 minutes and when a call fails.
+
+`pr-mergeable` only reads, so you can allow it without a prompt (`"Bash(pr-mergeable *)"` in
 `permissions.allow`). It runs `gh` with `gh`'s login: if your Bash tool runs in a sandbox that
 hides `gh`'s config folder, list `pr-mergeable *` in `sandbox.excludedCommands`, as for `pr-reply`.
 
