@@ -47,12 +47,14 @@ them. Each line says what goes wrong and what works. Copy the ones that apply in
 - **GraphQL**: pass the query inline (`-f query='…'`) and keep it small; `-F query=@file` and
   large queries may be refused by the permission rules.
 - **Labels**: `gh issue create --label "a,b"` takes one comma-separated string. `--blocked-by` and
-  `--parent` work at creation; existing issues need the REST sub-issue calls or GraphQL
-  (`addSubIssue`, `removeBlockedBy`). Removals go through GraphQL (`removeSubIssue`,
+  `--parent` (issue number or URL, also across repositories) work at creation; existing issues need
+  the REST sub-issue calls or GraphQL (`addSubIssue`, `removeBlockedBy`). Removals go through GraphQL (`removeSubIssue`,
   `removeBlockedBy`): the profile gate denies every `gh api -X DELETE`.
 - **Issue dependencies** of existing issues:
   `POST /repos/<owner>/<repo>/issues/<n>/dependencies/blocked_by` with the blocking issue's `id`
   (not its number); list them with `gh api repos/<owner>/<repo>/issues/<n>/dependencies/blocked_by`.
+- **Single-select options of a project** (e.g. Status): changing them through the API replaces all
+  options with new IDs and clears the field on every item. Change them in the UI.
 - **After `gh issue transfer`**, board items and "blocked by" links follow with a delay: re-check for
   up to a minute before calling them lost.
 - **`gh api` prints the error body on stdout** (e.g. "No parent issue found"): decide by the exit
