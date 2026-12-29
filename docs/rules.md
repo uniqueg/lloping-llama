@@ -36,7 +36,8 @@ Missing test levels or docs                 skills/software-engineer/SKILL.md, s
 Release steps                               Releases (docs/releases.md)
 GitHub API pitfalls                         Gotchas (docs/gotchas.md), "gh and GitHub"
 Agent counts, requests to other sessions,   the sections below
-board sweeps, broken scripts
+board sweeps, broken scripts, what a to-do
+asks for
 ```
 
 When the file goes over its budget, move a procedure out the same way rather than raising the
@@ -148,26 +149,36 @@ What may be handed over:
 What never qualifies, however long the user waits, because a mistake is hard to undo or widens
 access. These fixes are reviewed and merged first:
 
-- scripts that delete data;
+- scripts whose effect is hard to undo: they delete or overwrite data, push tags, publish releases
+  or packages, or send messages;
 - scripts that handle secrets (read, ask for, write or pass on);
 - scripts that change permissions, hooks, settings or access.
 
-If in doubt whether a script falls under one of these, it does.
+If in doubt whether a script falls under one of these, or whether its effect can be undone, it
+doesn't qualify.
 
 Steps:
 
 1. Test the fix before handing it over: lint it, and do a dry run or run it against a scratch copy
    where that is possible.
 2. Say in the to-do that the script isn't reviewed yet, and what you tested.
-3. Open the PR and start its review at once, without waiting for the user to run the script. The
-   PR's review and merge conditions stay the same. A one-off script that stays out of version
-   control has no PR; review it as you would the PR.
+3. Start the review at once, without waiting for the user to run the script. Give the script to the
+   `adversarial-reviewer`, also where the light lane or `workflow: light` would skip it. If the
+   script belongs in a repository, open its PR at once too; its other review and merge conditions
+   stay the same. A one-off script that stays out of version control has no PR.
 4. If the review finds a problem, tell the user at once, whether or not they have run the script,
    and replace the script in the to-do.
 
-A to-do, on the fast path or not, asks only for what is still missing. Start from what is already
-known: don't test again what an earlier run proved, and don't ask for a value that is known or
-never changes.
+## What a to-do asks for
+
+A to-do, for a broken script or not, asks only for what is still missing. Start from what is
+already known: don't ask the user to test again what an earlier run proved, or for a value that is
+known or never changes. Three things stay:
+
+- the pre-checks and "already done?" checks of a script (`K-RUNBOOK`);
+- tests of what a fix changed;
+- questions about who may run, read or administer what: the owner decides these, never recorded
+  data.
 
 ## Rights: profiles
 

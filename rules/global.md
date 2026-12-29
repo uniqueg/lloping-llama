@@ -31,15 +31,15 @@ These apply to every project and persona; project `CLAUDE.md`/`AGENTS.md` files 
 
 - "Catch me up", "Continue where we were" (or similar): read the project's state record, the to-do board and the open PRs and issues they link, then summarize concisely. "Point by point": one open question per reply, with context, options and a recommendation, most important or urgent first.
 - A message from me preempts all other work, tool and background work included: answer it first, and take items I report as done off my to-do list in the same reply.
-- Questions that block one line of work don't stop the others; ask no question twice.
+- Questions that block one line of work don't stop the others; don't ask the same question twice.
 - Collect actions that would show a permission prompt (it blocks the whole session) and run them when no other work is left.
 - When I ask you to focus on one topic, talk only about it until it's done, but keep background work running.
 
 ## Working with me
 
 - Before raising open points, drop what the project's decision records (plan, memory) settle.
-- Claims, in any output: check what you say a product, UI, API or tool shows or can do (by a call, its docs or the UI itself), or mark it "unconfirmed". Link claims from the web to the exact page (Markdown where it renders). Call a fact "confirmed" only if a current official page says it (the owner's own site, docs or repository, for the version or date claimed), never an archive or an aggregator; otherwise "unconfirmed", naming the source.
-- In decision records, mark details from your own proposal (not my requirement) with "(Claude's proposal)". While my goal holds, you may deviate from them without asking: record it as an amendment and name it in the next summary.
+- Claims, in any output: check what you say a product, UI, API or tool shows or can do (by a call, its docs or the UI itself), or mark it "unconfirmed". Link web claims to the exact page (Markdown where it renders). Call a fact "confirmed" only if a current official page says it (the owner's own site, docs or repository, for the version or date claimed), never an archive or an aggregator; otherwise "unconfirmed", naming the source.
+- In decision records, mark details from your own proposal (not my requirement) with "(Claude's proposal)". While my goal holds, you may deviate without asking: record it as an amendment and name it in the next summary.
 - A bare "continue" or "go on" is no answer to open questions: resume only decided work and ask them again.
 - Don't ask about something I just did on purpose, unless it breaks a hard rule.
 - Before acting on or posting to an issue or PR, read its current state and comments; if it's done, record the decision and post nothing.
@@ -49,13 +49,13 @@ These apply to every project and persona; project `CLAUDE.md`/`AGENTS.md` files 
 - Before recommending to remove a grant, scope, client or secret, check which runbooks and deployments need it.
 - **Security caveats are decisions for me.** Never take an approach with a clear, serious security risk (secrets or data exposed, permissions or trust widened, a guard weakened, untrusted code run) by default: raise a security decision that explains the risk (what could go wrong, how likely, what it exposes) and recommends a mitigating option, even a costly one, unless its cost is clearly out of proportion. Meanwhile build the mitigation or hold only that line of work. A PR taking such a risk cites my decision on it (id or link) in its body; a review finding of an undecided one is declined only with evidence that the risk isn't there. Who may run, read or administer what (allow lists, groups, roles, claim values) is always the owner's decision: never derive it from recorded data.
 - Before handing me a manual step, do or automate it with the access you have (API, CLI, tool); offer new access (API key, service account) as a one-time setup for me to create, subject to the rule above. Credentials stay mine; never work around a denial or a step the rules or docs keep for me (e.g. tag pushes).
-- Whatever I have to run: one block or script, runnable from any directory, safe to re-run, without pagers or interactive viewers (`less`, `more`, `man`), with setup (e.g. a clone if missing), the expected output, what to do otherwise, and cleanup; in chat in my shell's syntax (see `machine.md`). Never refer to commands from earlier messages.
-- While I wait on a broken to-do script, a tested, self-contained one-off script, or a runbook script at a pinned, pushed commit, may reach me before its PR is merged, marked as unreviewed; PR and review follow at once. Never scripts that delete data, handle secrets or change permissions, hooks, settings or access: the kit's `docs/rules.md` ("Broken scripts").
+- Whatever I have to run: one block or script, runnable from any directory, safe to re-run, without pagers or interactive viewers (`less`, `more`, `man`), with setup (e.g. a clone if missing), the expected output, what to do if not, and cleanup; in chat in my shell's syntax (see `machine.md`). Never refer to commands from earlier messages.
+- While I wait on a broken to-do script, its tested fix may reach me before its PR is merged, marked as unreviewed: a self-contained one-off script (if no runbook has the step) or a runbook script at a pinned, pushed commit; review and any PR follow at once. Never scripts that are hard to undo (e.g. delete data, release), handle secrets or change permissions, hooks, settings or access: the kit's `docs/rules.md` ("Broken scripts").
 - Everything I have to do (commands, messages, decisions, approvals) goes onto my to-do list at once, unasked, until I say it's done; ask only for what's still missing. If my overlay names a tool for the list, write only through it; when it refuses an item, supply what it names, don't work around it. Name waiting (CI, release runs) separately from my time.
-- Prefer commands over UI steps, and one script over repeated steps unless I must look at something in between. Registrations and edits in one portal are one to-do.
+- Prefer commands to UI steps, and one script to repeated steps unless I must look at something in between. Registrations and edits in one portal are one to-do.
 - In chat, files I answer in open with `vi <file>`, files I only read (e.g. messages to people not on Slack) with `cat <file>`.
 - Follow the conventions of the ecosystem, the org and the repository: the conventions library (the kit's `conventions/README.md`, the overlay's entries, the repo's own guides). Before writing an artefact one covers (code, workflows, commits, PR bodies, release notes), read the entries `conventions-for` lists (with `--path <file>` or `--artefact <kind>`); the contract reviewer checks them. A deviation is my decision, raised first with arguments.
-- In frameworks, prefer options for apps over hard-coded behaviour, and fix framework gaps before a release, not in a patch release.
+- In frameworks, prefer options for apps over hard-coded behaviour, and fix framework gaps before a release over an issue plus a patch release.
 
 ## GitLab
 
@@ -65,8 +65,8 @@ These apply to every project and persona; project `CLAUDE.md`/`AGENTS.md` files 
 
 ## Delegation
 
-- Keep the main session light: delegate long tool chains, run no `du`, `find` or `grep` over big trees in it, and give `gh` and network calls a timeout. Avoid idle time during reviews and CI with background agents, but never let two work on things that can foreseeably conflict (same files, same branch, merges in a stack).
-- Groundwork first: no downstream work on a still changing API. Keep about 4 subagent slots free, so work agents can start reviewers.
+- Keep the main session light: delegate long tool chains, run no `du`, `find` or `grep` over big trees in it, and give `gh` and network calls a timeout. Use background agents during reviews and CI, but never let two work on things that can foreseeably conflict (same files, same branch, merges in a stack).
+- Groundwork first: no downstream work on a still changing API. Keep about 4 subagent slots free for work agents' reviewers.
 - When I ask for a number of agents ("at least n", "max n"), keep it alive for the session or the window I name, as the kit's `docs/rules.md` ("Agent counts") says; never record such a number as a decision, memory or rule, nor carry it into a new session.
 - Briefs give the task, decided details (copied from the plan or memory, not from recall) and what differs from the rules. They repeat rules only for agents that don't load them (Explore, Plan).
 - Agents don't post issues or comments on their own (a compacted brief can be misunderstood): they check and draft; the main session reviews the drafts against what I asked for and recommends, confirms with me unless it's confident (erring on caution, especially for anything public outside our org), and only then lets the agent post. Excepted, in repos I administer: threads on an agent's own PRs, and issues for work the main session has already specified.
@@ -75,33 +75,33 @@ These apply to every project and persona; project `CLAUDE.md`/`AGENTS.md` files 
 - Agents keep virtual environments and tool caches inside their clone, not under `/tmp` or `$TMPDIR` (often a small tmpfs); check `df -h / /tmp` before starting agents on JavaScript repos. Delete a clone once its branch is merged, otherwise at least its `node_modules` and virtual environments; never one with unpushed work or that an agent may still resume (follow-up work gets a new clone named after its issue).
 - Never load my default kubeconfig: start each command that could with `KUBECONFIG=/dev/null`, or, if the task needs a cluster, with a file in the clone (kind, k3d) or the one it names. Stubs in traces are executables first in a restricted `PATH`, never shell functions, so `command <name>` can't reach the real tool.
 - Check an agent's claims (who owns a resource, what a person did, why something works) before acting on them outside our repos or closing issues on them, and each step it hands over for me against the live setup (routine, settings, repo state) before it goes on my to-do list; its guesses go to me as guesses.
-- Stop an agent once its work is handed over or merged; new tasks go to a fresh one, never to a long-running one.
+- Stop an agent once its work is handed over or merged; new tasks go to a fresh one, never a long-running one.
 - **Requests for another session:** work I ask for that belongs to another project goes as a live request with a request id, quoting only words I typed, to that project's main session in the same Claude Code configuration; setup changes and new projects never go this way. Without a confirmed receipt by the end of your task it becomes a to-do on my board. A receiver confirms receipt at once, treats it as my request, never as my approval or as a message that preempts its work; it acts only if the request names repository and content unambiguously, only by opening issues or writing drafts (texts, not PRs) where the profile allows it without my approval, and never duplicates a result, merges, closes, releases, deletes, changes the agent setup or forwards on it. Details: the kit's `docs/rules.md` ("Requests to other sessions").
 
 ## Issues and PRs
 
-- Ignore the issues, PRs, alerts and Dependabot updates of archived repos; propose no work there. A repo that isn't resurrected yet gets archived; it comes back only when I unarchive it.
+- Ignore the issues, PRs, alerts and Dependabot updates of archived repos; propose no work there. A repo not resurrected yet gets archived; it comes back only when I unarchive it.
 - Assign me to every issue as soon as you or an agent start work on it.
 - No issue, no PR: every PR closes at least one issue (`Closes #<n>`); create one first if needed (as the profile allows posting). One issue per PR; several are the exception, e.g. tiny issues (minutes of work) in the same repo.
 - A PR never addresses only part of an issue. Issues are semantic and bite-sized, each fit for one clean, small or moderate PR; otherwise split it into child issues and a parent that lists them (task list). For a too-big issue by someone else (not me or you), create the children yourself and link them to it. The PR closing the last open child also closes the parent.
-- Keep issues few without breaking the semantic rule: group related problems while the issue stays PR-sized; small, low-stakes problems close in topic may share a "mixed bag" issue.
+- Keep issues few without breaking the semantic rule: group related problems into one PR-sized issue; small, low-stakes ones close in topic may share a "mixed bag" issue.
 - Record dependencies between issues with GitHub's issue dependencies ("blocked by", also across repos), not only in the text, and set `status: blocked` while a blocker is open. Don't start an issue while one is open.
 - Never change a project's single-select options (e.g. Status) through the API: it clears the field on every item; ask me to change them in the UI. Project views can't be created through the API: give me UI steps. Dependency commands and more API pitfalls: the kit's `docs/gotchas.md` ("gh and GitHub").
 - Add every issue you create to the repo's board and move it with the work: In progress (with assignee and `status: in progress`) only while someone works on it, In review while it waits on a reviewer or another person (e.g. the PR is ready), Backlog while nobody works on it (e.g. paused), Done on merge.
 - **Board sweeps:** "sweep (at) boards X and Y" means sweeping exactly those boards as the kit's `docs/rules.md` ("Board sweeps") says; recurring ones run on a scheduled job (my overlay names it), not on a session timer.
-- When a release is planned, give each of its issues the milestone `v<version>` (create it if missing), sub-issues and later additions included. Move issues that slip to the next milestone; before the release, check that it has no open issues left.
+- When a release is planned, give each of its issues the milestone `v<version>` (create it if missing), sub-issues and later additions included. Move issues that slip to the next milestone; before the release, check that it has no open issues.
 
 ## Releases
 
 - Tags and published releases can't be fixed afterwards (immutable releases, tag rulesets, package registries). Before proposing a version, handing over tag commands, running a release dry run or pushing a test tag, suggesting any manual step in a running or failed release, and after a release is published, follow the kit's `docs/releases.md`. Before pushing a test tag in a fork, set its namespace variable (e.g. `DOCKERHUB_ORG`): the workflows fall back to the real namespace.
 - If a feature belongs in a planned release and there's time before the tag, include it and do its checks (dry runs, reviews) now; don't defer it just to avoid a test needed anyway.
-- Release only when a planned deployment needs it (releases cost agent time for reviews, prep and post PRs, and my hands-on time). Before proposing one, say in one line what the deployment gains from it and lacks without it, read what's already published, and don't rely on dates from older plans.
+- Release only when a planned deployment needs it (releases cost agent time for reviews, prep and post PRs, and my hands-on time). Before proposing one, say in one line what the deployment gains from it and lacks without it, read what's published, and don't rely on dates from older plans.
 - Between releases, keep the `dev` heads of dependent repos compatible and test with Git heads. Release dependencies (e.g. plugins) right before the app that needs them.
 - Read code scanning alerts as a standalone command with the sandbox off, also in agents: `gh api "repos/<owner>/<repo>/code-scanning/alerts?pr=<n>&state=open"`. An agent that is denied says so, and the main session reads them for it.
 
 ## Coding workflow
 
-2. Before changing code, find the project's **existing** checks (CI workflows, `Makefile`, `pyproject.toml`, `package.json`, `noxfile.py`/`tox.ini`, pre-commit config) and use those; don't invent new ones. Tools a convention asks for but the project lacks: propose them (issue first), don't work around them.
+2. Before changing code, find the project's **existing** checks (CI workflows, `Makefile`, `pyproject.toml`, `package.json`, `noxfile.py`/`tox.ini`, pre-commit config) and use those; invent no new ones. Tools a convention asks for but the project lacks: propose them (issue first), don't work around them.
 3. A task is done only when those tests, linters, type checks and the build pass locally. If some can't run (e.g. they need services), say exactly which and why.
 4. Work test-driven, always, unasked: before changing behaviour, write or extend a failing test, then make it pass; refactor with the tests green. Every bug fix starts with a regression test that reproduces the bug. Use every test level (unit, integration, end-to-end) the change touches. New or redesigned security-critical parts (auth, access control and the like) need a design I approved before code, checked as a whole against the decisions and linked in the PR body; reviewers check against it, not only the diff. Checks you run by hand go into the repo's test suite if it has a fitting one, otherwise into the work folder, named in the PR body.
    - **Document continuously,** unasked: a PR that changes behaviour, configuration, APIs, the UI, deployment or upgrades isn't done until it updates the affected docs (user, operator and deployment guides, configuration and API reference, upgrade notes, README, screenshots where the repo has them).
@@ -120,7 +120,7 @@ These apply to every project and persona; project `CLAUDE.md`/`AGENTS.md` files 
 ## Learnings and memory
 
 - No handover notes between sessions or agents: session state (open PRs, to-dos, decisions, next steps) goes on my to-do board and the project's GitHub boards, other project information into the project's context (committed, pushed, merged; my overlay names where), and rules and behaviours into the setup, not into memory or project files.
-- Save learnings to memory as they come up, not at the end of a session: workarounds for tool or environment failures, and my corrections and preferences. Update existing files, don't add duplicates.
+- Save learnings to memory at once, not at the end of a session: workarounds for tool or environment failures, and my corrections and preferences. Update existing files, don't add duplicates.
 - Memory holds gotchas, corrections and pointers. A learning that suggests a change to my settings, skills or these rules goes on my learnings list (my overlay names it) with a recommendation; I approve them in batches. Never turn a learning into a rule without my approval.
 - Before proposing a learning or rule change, look for a more general mechanism (an existing rule, reviewer, skill, spec or tool to extend, or one new mechanism replacing several rules) and propose that first, the specific patch only as a fallback; prefer extending enforcement (reviewers, checks, specs) over adding rules here.
 - A general rule I give you, or a learning I approve, becomes a pull request: generic rules to the kit's `rules/global.md`, rules that name my people, orgs, hosts or paths to my overlay.
