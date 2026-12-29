@@ -43,7 +43,9 @@ COUNTLESS = frozenset({"bat", "cat", "less", "more", "nl", "sort", "uniq"})
 # Commands that copy, move or link files; install only as a command of its own
 COPIERS = frozenset({"cp", "install", "ln", "mv", "rsync", "scp"})
 # Commands that print parts of the files after their script or pattern
-FILTERS = frozenset({"awk", "cut", "dd", "egrep", "grep", "jq", "rg", "sed", "xargs", "yq"})
+FILTERS = frozenset(
+    {"awk", "cut", "dd", "egrep", "fgrep", "grep", "jq", "rg", "sed", "xargs", "yq"}
+)
 # For the filters whose arguments can be told apart: how many words after an
 # option aren't files, and the options that hold the script (or pattern),
 # which is otherwise the first argument
@@ -60,6 +62,7 @@ FILTER_OPTIONS: dict[str, tuple[dict[str, int], frozenset[str]]] = {
     "awk": ({"-v": 1, "-F": 1}, frozenset({"-f"})),
     "cut": (dict.fromkeys(("-b", "-c", "-d", "-f"), 1), frozenset()),
     "egrep": _GREP,
+    "fgrep": _GREP,
     "grep": _GREP,
     "jq": _JQ,
     "rg": _GREP,
@@ -95,10 +98,8 @@ COUNT = re.compile(r"[+-]?\d+[a-zA-Z]*")
 DELIMITER = re.compile(r"-?\w+")
 # Starts a word that should be a count, but isn't written out
 COUNT_WORD = "\x06"
-# Starts an argument of a filter, which may be a file or its script
+# Starts an argument of a filter that counts only if it is an existing file
 FILTER_WORD = "\x07"
-# Starts an argument of a filter that is a file by its place, if it isn't known
-FILTER_FILE = "\x08"
 # Ends of a simple command; parentheses don't count (cat $(x) file)
 COMMAND_ENDS = SEPARATORS - {"(", ")"}
 # Where a substitution starts in a quoted word, as profile_gate.tokenize leaves
@@ -123,8 +124,8 @@ def printed_files(parts: Iterable[str]) -> list[str]:
         The words after each of ``FILE_READERS`` and ``FILTERS`` up to the
         end of its command, except options, and the target of every ``<``, as written;
         likewise the words after each of ``COPIERS``, the copy included;
-        an argument of a filter with a variable that is a file by its place
-        is listed again as one (``FILTER_FILE``);
+        an argument of a filter that isn't a file by its place is marked
+        (``FILTER_WORD``);
         a command in a variable (``$C file``) counts as a filter, with its
         own word, which may hold the file;
         also those of substitutions in quoted words. A word too many (the
@@ -153,11 +154,10 @@ def printed_files(parts: Iterable[str]) -> list[str]:
         elif reading and not part.startswith("-"):
             files.append(part)
         elif filtering:
-            files.append(FILTER_WORD + part)
-            if "$" in part and place and place.is_file(part) and previous not in (">", ">>"):
-                files.append(FILTER_FILE + part)
-            elif part.startswith("if=$"):
-                files.append(FILTER_FILE + part.removeprefix("if="))
+            sure = place and place.is_file(part) and previous not in (">", ">>")
+            files.append(part if sure else FILTER_WORD + part)
+            if part.startswith("if="):
+                files.append(part.removeprefix("if="))
         if place:
             place.step(part)
         elif not reading and command_name(part) in FILTER_OPTIONS:
@@ -181,6 +181,7 @@ class FilterPlace:
         scripts: The options that hold the script.
         skip: How many of the next words aren't files.
         script: Whether the script is still to come as an argument.
+        file: Whether an option's file comes next (``--rawfile name file``).
     """
 
     def __init__(self, name: str) -> None:
@@ -192,6 +193,7 @@ class FilterPlace:
         self.counts, self.scripts = FILTER_OPTIONS[name]
         self.skip = 0
         self.script = name != "cut"
+        self.file = False
 
     def is_file(self, word: str) -> bool:
         """Tell whether the next word is a file by its place.
@@ -202,7 +204,7 @@ class FilterPlace:
         Returns:
             Whether it is neither an option, nor an option's value or the script.
         """
-        return not (self.skip or self.script or word.startswith("-"))
+        return not self.skip and (self.file or not (self.script or word.startswith("-")))
 
     def step(self, word: str) -> None:
         """Go on past a word.
@@ -212,10 +214,13 @@ class FilterPlace:
         """
         if self.skip:
             self.skip -= 1
+        elif self.file:
+            self.file = False
         elif word in self.scripts:
             self.skip, self.script = 1, False
         elif word.startswith("-"):
             self.skip = self.counts.get(word, 0)
+            self.file = word in ("--rawfile", "--slurpfile")
             self.script = self.script and not word.startswith(tuple(self.scripts))
         elif not (word and set(word) <= OPERATOR_CHARS):
             self.script = False
@@ -256,7 +261,8 @@ def program(words: Sequence[str]) -> str:
 
     Returns:
         The name behind keywords and assignments, or an empty string if it
-        runs none (an option there continues a command after a substitution).
+        runs none (an option there continues a command after a substitution);
+        ``env`` for commands that print the shell's variables or gh's token.
     """
     # Redirections may stand before the name (< file cmd)
     given = [
@@ -268,6 +274,8 @@ def program(words: Sequence[str]) -> str:
     if names[:1] == ["timeout"]:
         names = [w for w in names[1:] if not TIMEOUT_WORD.fullmatch(w)] or names
     name = next(iter(names), "")
+    if (names[1:] in ([], ["-p"]) and name in ("export", "set")) or names[:2] == ["gh", "auth"]:
+        return "env"
     return "" if name.startswith("-") or name in NO_PROGRAM else command_name(name)
 
 

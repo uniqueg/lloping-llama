@@ -529,7 +529,7 @@ DENIED_REPO_ROUTES: tuple[tuple[re.Pattern[str], frozenset[str], str], ...] = (
     ),
     (_route(r""), PATCH_DELETE, "repository settings"),
     (_route(r"releases/[^/]+"), frozenset({"DELETE"}), "a release"),
-    # Publishing through PATCH releases/<id>: see profile_gate.publishes_release
+    # Publishing through PATCH releases/<id>: see profile_gate.publish_actions
     (_route(r"releases"), POST, "a release"),
     (_route(r"releases/[^/]+/assets"), POST, "a release's files"),
     (_route(r"releases/assets/[^/]+"), PATCH_DELETE, "a release's files"),

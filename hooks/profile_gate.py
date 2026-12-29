@@ -95,7 +95,6 @@ from profile_gate_guards import (
     temp_denial,
 )
 from profile_gate_input import (
-    FILTER_FILE,
     PLAIN,
     PROCESS,
     feeders,
@@ -765,7 +764,7 @@ class Shell:
         printed: Files that the line prints or reads with ``<``, as written
             (see ``printed_files``): a ``gh api`` call that sends a file, its
             standard input or a substitution's output may send any of them.
-        read_in: The directories in which the line's commands read files.
+        read_in: The directories in which the line's commands may read files.
         fed: Programs whose output may reach a ``gh api`` call's standard
             input, but whose output the gate can't tell (see ``feeders``).
         written: Words that may name a file that the line writes, each with
@@ -3562,20 +3561,14 @@ def printed_paths(options: Mapping[str, list[str]], ctx: Context) -> list[tuple[
         If the call sends a file, its standard input or a field with a
         substitution, an unknown variable or what ``xargs`` fills in: every
         file that the line prints (``Shell.printed``), with each directory
-        that it may be relative to. A filter's file (``FILTER_FILE``) counts
-        here only if it stays unknown: like a reader's file, it is then in an
-        unknown folder.
+        that it may be relative to.
     """
     fields = option_values(options, *GH_API_FIELD_OPTIONS)
     # An expansion the gate can't tell may hold what a substitution printed
     unknown = any(FIELD_EXPANSION.search(value) for value in fields)
     if not (ctx.substituted or unknown or body_files(options)):
         return []
-    names: list[str] = []
-    for word in sorted(ctx.shell.printed):
-        given = word.removeprefix(FILTER_FILE)
-        if given == word or EXPANDING.search(substitute(given, ctx.shell)):
-            names.append(expand(given, ctx.shell))
+    names = [expand(word, ctx.shell) for word in sorted(ctx.shell.printed)]
     # An unknown directory comes last: a denial counts more
     folders = sorted({ctx.cwd, *ctx.shell.read_in}, key=lambda folder: (folder is None, folder))
     return [(name, folder) for folder in folders for name in file_names(names, folder)]
@@ -3609,11 +3602,11 @@ def names_word(path: str, words: str) -> bool:
 
     Returns:
         Whether they do, whatever the folder (``--output=n.md``, ``-on.md``,
-        ``open('n.md', 'w')``); never for standard input.
+        ``open('n.md', 'w')``); never for standard input or a folder.
     """
-    name = re.escape(os.path.basename(path))
-    pattern = rf"(?:(?<![\w.-])|(?<!\S)-\w*){name}(?![\w-])"
-    return path not in STDIN_PATHS and bool(re.search(pattern, words))
+    name = os.path.basename(path)
+    pattern = rf"(?:(?<![\w.-])|(?<!\S)-\w*){re.escape(name)}(?![\w-])"
+    return path not in STDIN_PATHS and bool(name.strip(".") and re.search(pattern, words))
 
 
 def body_file_asks(
@@ -5492,7 +5485,6 @@ def scan_line(
     if depth > MAX_DEPTH:
         raise GateError("the command nests too deeply to check")
     shell = Shell() if shell is None else shell
-    start = cwd
     text, masked, heredocs = split_heredocs(command)
     try:
         tokens = join_directories(tokenize(text, marks=marks, quoted=True))
@@ -5510,6 +5502,10 @@ def scan_line(
             shell.printed.update(substituted_files(doc.body))
         if is_script(doc.line):
             shell.written.add((doc.body, True))
+    # The first directory counts if the line may read a file before its last cd
+    last = max((i for i, part in enumerate(parts) if part in ("cd", "pushd")), default=0)
+    if last and (printed_files(parts[:last]) or any(doc.expands for doc in heredocs)):
+        shell.read_in.add(cwd)
     tokens = join_substitutions(tokens)
     commands = command_list(tokens)
     whole_line(commands, tokens, masked, heredocs, shell)
@@ -5607,9 +5603,6 @@ def scan_line(
         if hidden_command(words):
             raise GateError(f"cannot tell which command {words[0]!r} runs")
         name = command_name(words[0])
-        # A substitution is first read without the line's cd: only its own counts
-        if (depth == 0 or cwd != start) and any(printed_files(raw)):
-            shell.read_in.add(cwd)
         if name in ("export", "declare", "typeset", "local", "readonly"):
             assigned = {
                 n: expand_tilde(v, cwd)
@@ -5633,6 +5626,7 @@ def scan_line(
         elif name in ("cd", "pushd"):
             # A change that may not run leaves the directory unknown
             cwd = None if uncertain else change_dir(cwd, words[1:])
+            shell.read_in.add(cwd)
         elif name == "popd":
             cwd = None
         elif name in ("source", "."):

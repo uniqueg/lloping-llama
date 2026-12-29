@@ -405,12 +405,13 @@ too: run the two in separate commands. These count:
 
 - all files of readers such as `cat`, `head`, `tail`, `sort` and `base64`, and all paths of `cp`,
   `mv`, `ln`, `install`, `rsync` and `scp`, the copy included;
-- of filters such as `grep`, `jq`, `sed`, `awk` and `dd`, the arguments that name an existing file, or
-  that stand where a file goes and aren't expanded (`jq -Rs . "$F"`); their scripts, patterns and
-  option values don't.
+- of filters such as `grep`, `jq`, `sed`, `awk` and `dd`, the arguments that stand where a file or
+  folder goes (`jq -Rs . "$F"`), and any other that names an existing file; their scripts, patterns
+  and option values don't.
 
-A relative path counts in the call's directory and in each one in which the line reads files. Standard
-input without such a file, a here-document and `--input /dev/null` pass.
+A relative path counts in the call's directory, in each directory that the line enters, and in the
+first one if the line may read a file before its last `cd`. Standard input without such a file, a
+here-document and `--input /dev/null` pass.
 
 The gate can't tell what other programs print or write, so these calls ask:
 
@@ -1276,9 +1277,10 @@ first three):
   `find -exec`, `ssh`);
 - a value built by a shell feature it doesn't follow (`${V:-x}`, `read`, `printf -v`);
 - an unquoted variable inside an endpoint whose value it can't know, if that value holds options;
-- what a program prints into a field (`-f body="$(<program>)"`), body files written by a program that
-  doesn't name them in the line, and files copied into a root in an earlier command or changed
-  between the check and the call;
+- what a program prints in a quoted substitution (`-f body="$(<program>)"`), what a call
+  sends other than fields, body files and standard input, body files written by a program that doesn't
+  name them in the line, and files copied into a root in an earlier command or changed between the
+  check and the call;
 - `gh api` writes to routes without a word the gate takes for settings or access (see [Hard
   denies](#hard-denies)): the gate applies no profile to them, so only your permission rules and
   GitHub's own permissions hold there.
