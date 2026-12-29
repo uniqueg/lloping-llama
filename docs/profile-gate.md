@@ -56,9 +56,9 @@ write to, e.g. `~/agent-clones`.
 
 The hook needs `python3` with PyYAML, or [uv](https://docs.astral.sh/uv/), which fetches PyYAML on
 the first run. Without either, it asks before every gated action and says why; without `python3`,
-it asks before every Bash command. Claude Code lets a command through when a hook times out, so warm
-uv's cache once, e.g. `uv run --no-project --script hooks/profile_gate.py </dev/null` in the plugin
-folder.
+it asks before every Bash command. A first download that takes too long makes the hook ask or block
+(see [When the gate fails](#when-the-gate-fails)), so warm uv's cache once, e.g. `uv run --no-project
+--script hooks/profile_gate.py </dev/null` in the plugin folder.
 
 Without the plugin, register the script yourself, next to the `env` entry above. Keep the
 `hooks/` folder whole: `profile_gate.py` imports its parts (`profile_gate_*.py`) from the folder it
@@ -75,7 +75,8 @@ one is missing, the hook fails and asks before every Bash command.
           {
             "type": "command",
             "command": "bash /path/to/lloping-llama/hooks/profile-gate",
-            "timeout": 60
+            "timeout": 60,
+            "onFailure": "block"
           }
         ]
       }
@@ -83,6 +84,50 @@ one is missing, the hook fails and asks before every Bash command.
   }
 }
 ```
+
+### When the gate fails
+
+Without `LLOPING_LLAMA_PROFILES`, the hook checks nothing and says nothing. That is by design, since
+the plugin also serves users without an overlay, but a variable that gets lost (a typo in the
+settings) turns the gate off silently. With the variable set, a broken gate lets no command through:
+
+```text
+What fails                                     What happens
+---------------------------------------------  -----------------------------------------------
+the Python part: an error, a crash, more than  the wrapper asks before the command ("the hook
+45 seconds, or output that isn't a whole       failed to run")
+decision
+the wrapper: missing, killed, can't start, or  Claude Code blocks the command, for users
+over the hook's timeout (60 seconds)           without the variable too
+```
+
+The second row needs [`"onFailure": "block"`](https://code.claude.com/docs/en/hooks) on the hook
+entry and Claude Code 2.1.295 or later; with 2.1.290, the setting had no effect and the command ran.
+This was tested on Linux only. A check normally takes well under a second; the 45 seconds are for
+slow GitHub lookups and uv's first download.
+
+If the gate stops every command, Claude can't repair it through the Bash tool. Its file tools still
+work, and so does your own terminal, where no hook runs:
+
+1. Read the reason: it often names what failed. To see more, run the hook by hand in the plugin
+   folder; it prints nothing if it works:
+
+   ```sh
+   echo '{"tool_name":"Bash","tool_input":{"command":"ls"}}' |
+     LLOPING_LLAMA_PROFILES=~/overlay/profiles.yaml bash hooks/profile-gate
+   ```
+
+2. Repair the plugin folder: update or reinstall the plugin, or, if you load it from a checkout,
+   check out the last commit that worked. The scripts are read anew for every command; after a
+   change of `hooks.json`, run `/reload-plugins` or start a new session.
+3. If that takes longer, turn off only the gate: take `LLOPING_LLAMA_PROFILES` out of your settings
+   and start a new session (this needs a wrapper that starts). Or turn off the whole plugin, its
+   other guards included: `claude plugin disable lloping-llama`. Until you turn it on again, only
+   your permission rules hold.
+
+Changed after 0.17.1 ([#193](https://github.com/uniqueg/lloping-llama/issues/193)): before, a gate
+that timed out, was killed or couldn't start let the command through, and so did a decision that was
+cut off.
 
 ## What it checks
 
@@ -128,31 +173,31 @@ where an argument may be a gated verb: `push`, `merge`, `api`, `mr`, `edit` afte
 matches one (`m?rge`), a brace expansion or a `${...}` that names one; a word that only holds one
 doesn't count (`"${VENV}/bin/python" -m pytest tests/api` passes). A brace expansion or glob in a
 `git`, `gh` or `glab` word up to the subcommand asks (`git {push,origin} main`, `git pu?h`, `gh
-{pr,merge} 1`). A `gh api` or `glab api` read passes, with or without words the gate can't expand:
-a call without `-X`/`--method` (or with `GET`) and without `-f`, `-F`, `--field`, `--raw-field`,
-`--input` (or glab's `--form`) is a GET, and no gated route takes GET. A write with a word the gate
-can't expand (an unknown variable, a command substitution) in the endpoint, the method or another
-option that isn't text asks only if the endpoint may be a gated route: each unexpanded part counts
-as one path part of any value (`repos/$R/issues/$N/comments` can't be one, `repos/$R/pulls/$N/merge`
-can), one in the repository part or at the start of the endpoint may also stand for the whole
-repository part (`repos/$R/...` with `R=owner/repo`, `$R/pulls/1/merge` with `R=repos/owner/repo`),
-and a write whose whole endpoint is unexpanded asks. An unquoted `$(...)` or backquotes inside a
-word (`gh api repos/o/r/pulls/$(gh pr view --json number -q .number)/merge -X PUT`) hide the rest
-of the call from the gate, the method included: such a call counts as a write of unknown method
-whose endpoint may go on after the substitution, so it asks where a gated route may start there
-(`pulls/...`, `git/refs/...`) and passes elsewhere (`issues/$(cat n)/comments`). The same holds
-for a substitution in a field value (`-f sha=$(git rev-parse HEAD) -X PUT` on `pulls/5/merge`
-asks), and for a quoted value that ends in `$` (`-f x='5$'`), which the gate can't tell from one.
-So replies typed by hand (`gh api repos/$R/pulls/$N/comments/$ID/replies -F
-body=@/tmp/claude-<uid>/reply.md`, with the body file in an allowed folder;
-agents use `pr-reply` for review threads, which the gate doesn't see), comments and
-issue edits through variables pass. Values of fields (`-f`, `-F`), headers, `--jq` and `--template` don't
-count (for `glab`, see [GitLab](#gitlab)), except the fields and bodies that name a branch in the
-branch writes listed under [API writes](#api-writes) (`ref`, `branch`, `base`, `new_name`); there,
-an unexpanded field name in any field asks too. A `gh api` write also asks when the
-shell may expand a brace expansion in a word other than a field value, header, `--jq` or template
-(`-X{PATCH,PATCH}`, `--input {a,b}.json`, a positional `{-fbranch=main,-fx=y}`), or a glob in the
-method (`-X PU?`). GraphQL calls (`gh api graphql`) that run a ref-changing mutation (e.g.
+{pr,merge} 1`). A `gh api` or `glab api` read passes, also if its endpoint isn't known (but see
+[Calls it can't read](#calls-it-cant-read)): a call without `-X`/`--method` (or with `GET`) and
+without `-f`, `-F`, `--field`, `--raw-field`, `--input` (or glab's `--form`) is a GET, and no gated
+route takes GET. A write with a word the gate can't expand (an unknown variable, a command
+substitution) in the endpoint, the method or another option that isn't text asks only if the
+endpoint may be a gated route: each unexpanded part counts as one path part of any value
+(`repos/$R/issues/$N/comments` can't be one, `repos/$R/pulls/$N/merge` can), one in the repository
+part or at the start of the endpoint may also stand for the whole repository part (`repos/$R/...`
+with `R=owner/repo`, `$R/pulls/1/merge` with `R=repos/owner/repo`), and a write whose whole endpoint
+is unexpanded asks. An unquoted `$(...)` or backquotes inside a word (`gh api repos/o/r/pulls/$(gh
+pr view --json number -q .number)/merge -X PUT`) hide the rest of the call from the gate, the method
+included: such a call counts as a write of unknown method whose endpoint may go on after the
+substitution, so it asks where a gated route may start there (`pulls/...`, `git/refs/...`) and
+passes elsewhere (`issues/$(cat n)/comments`). The same holds for a substitution in a field value
+(`-f sha=$(git rev-parse HEAD) -X PUT` on `pulls/5/merge` asks), and for a quoted value that ends in
+`$` (`-f x='5$'`), which the gate can't tell from one. So replies typed by hand (`gh api
+repos/$R/pulls/$N/comments/$ID/replies -F body=@/tmp/claude-<uid>/reply.md`, with the body file in
+an allowed folder; agents use `pr-reply` for review threads, which the gate doesn't see), comments
+and issue edits through variables pass. Values of fields (`-f`, `-F`), headers, `--jq` and
+`--template` don't count (for `glab`, see [GitLab](#gitlab)), except the fields and bodies that name
+a branch in the branch writes listed under [API writes](#api-writes) (`ref`, `branch`, `base`,
+`new_name`); there, an unexpanded field name in any field asks too. A `gh api` write also asks when
+the shell may expand a brace expansion in a word other than a field value, header, `--jq` or
+template (`-X{PATCH,PATCH}`, `--input {a,b}.json`, a positional `{-fbranch=main,-fx=y}`), or a glob
+in the method (`-X PU?`). GraphQL calls (`gh api graphql`) that run a ref-changing mutation (e.g.
 `createRef`, `createLinkedBranch`, `updatePullRequestBranch`), in a `query` field or an `--input`
 file, always ask, because they name their target by node ID; merging ones (`mergePullRequest`,
 `enqueuePullRequest`, ...) and other mutations outside the allow-list are denied (see [Hard
@@ -161,17 +206,15 @@ aren't strict JSON too, so escapes don't hide a name. `updatePullRequest` asks w
 `baseRefName`, a change of the PR's base. So does a `query` the gate can't read: `query="$(cat f)"`
 (also in backquotes, quoted or not, or as `${ cat f; }`), `query="$Q"` with a `Q` it doesn't know,
 `-F query=@-`, a file that doesn't exist, isn't a regular file (`/dev/stdin`, a FIFO) or is larger
-than 1 MB, a field whose
-name isn't expanded such as `-f "$F"` (for `glab api graphql` too), and a GraphQL URL with a query
-string (`graphql?query=...`), which may carry the query itself; GraphQL variables such as `$id` are
-fine. A `PATCH pulls/<n>` with a field whose name isn't
-expanded, or with an `--input` body that sets `base` or isn't a JSON object in a regular file the
-gate can read (`-`, `/dev/stdin`), counts as a change of the PR's base (see [Guarded
-paths](#guarded-paths)). Gated calls to `repositories/<id>/...` routes ask. Options before the
-subcommand (`gh pr -R x merge`, `glab mr --yes=true merge`) and `-R` at the end of a short-flag
-cluster (`gh pr merge -dR x`) are read as gh and glab read them. A `-h` or `--help` before `--`
-that isn't an option's value (`git push --help`, `glab mr merge --help`) only prints help: the
-gate looks up no target.
+than 1 MB, a field whose name isn't expanded such as `-f "$F"` (for `glab api graphql` too), and a
+GraphQL URL with a query string (`graphql?query=...`), which may carry the query itself; GraphQL
+variables such as `$id` are fine. A `PATCH pulls/<n>` with a field whose name isn't expanded, or
+with an `--input` body that sets `base` or isn't a JSON object in a regular file the gate can read
+(`-`, `/dev/stdin`), counts as a change of the PR's base (see [Guarded paths](#guarded-paths)).
+Gated calls to `repositories/<id>/...` routes ask. Options before the subcommand (`gh pr -R x
+merge`, `glab mr --yes=true merge`) and `-R` at the end of a short-flag cluster (`gh pr merge -dR
+x`) are read as gh and glab read them. A `-h` or `--help` before `--` that isn't an option's value
+(`git push --help`, `glab mr merge --help`) only prints help: the gate looks up no target.
 
 `gh api` endpoints are matched as GitHub may route them: with or without a leading or trailing
 slash, with repeated slashes, `.` parts, a query string or a fragment, as a full URL (any host,
@@ -208,6 +251,21 @@ or backquoted substitution in double quotes didn't have quotes of its own, so `e
 --jq '"\(.a)#\(.b)"')"` couldn't be read, a gated command in such a substitution wasn't found, and
 an `$'...'` string after it wasn't decoded; an escaped backquote or `$` started a substitution.
 `--help` looked up a target.
+
+### Calls it can't read
+
+An API call the gate can't read with certainty asks, a read included, because an option hidden in it
+could make it a write; a denial found in the same line still wins:
+
+- Unquoted variables with a known value split at their spaces, as bash splits them, and quoted ones
+  stay whole (`A="r --method=DELETE"; gh api repos/you/$A` is a delete). Where the split depends on
+  the shell or on an unknown value (options in an unquoted variable, which zsh and fish don't split,
+  empty values, `IFS`, `A+=...`), the call asks.
+- So do arguments that may be several: arrays (`"${ARGS[@]}"`), `$@`, `$1` as the endpoint, a
+  variable named for arguments (`$FLAGS`, `$API_OPTS`), `xargs` without `-I`, and an unknown second
+  word after the endpoint. `gh api "$URL"` is a read and passes.
+- A call that asks the server to take it for another method (an `X-HTTP-Method-Override` header, a
+  `_method` field or query parameter) is denied.
 
 ## Hard denies
 
@@ -247,6 +305,9 @@ teams/<id>/...                                  team access
 user/keys, user/gpg_keys, user/ssh_signing_keys your keys and Codespaces secrets
   user/codespaces/secrets
 ```
+
+The `orgs/<o>` routes count below `organizations/<id>` and `enterprises/<e>`, too, and branch names
+may hold slashes (`branches/feat/x/protection`).
 
 Repository routes count below `repos/<owner>/<repo>/` and `repositories/<id>/`, in every spelling
 listed under [What it checks](#what-it-checks); reads of all of them pass (body files are checked
@@ -290,7 +351,7 @@ to GitHub. The roots are Claude Code's temporary folder `/tmp/claude-<uid>` (the
 `:`-separated list of absolute paths or paths under `~/` (e.g. `~/Work/agent-clones`, so that body
 files in agent clones pass; relative entries are
 ignored). The hook's own `$TMPDIR` is no root: outside the sandbox it is often unset or `/tmp`.
-Standard input (`-`, `/dev/stdin`) passes this check. Variables the gate knows (from the hook's
+Variables the gate knows (from the hook's
 environment, such as `$HOME`, and assignments earlier in the line) are expanded first; since the
 hook's `$TMPDIR` may differ from the command's, write body files' paths out
 (`/tmp/claude-<uid>/reply.md`) rather than `$TMPDIR/reply.md`. A file name it can't
@@ -298,7 +359,17 @@ expand in a folder it can check passes, so loops such as `for i in 1 2; do gh ap
 body=@$D/$i.md; done` work, unless the name starts with a dot; a body file whose folder it can't
 tell (`-F body=@"$F"`, `--input $DIR/x.json`, `-F body=@$f.md`) is denied, with the advice to name
 the folder literally. A body file the shell may expand to several words (`@/tmp/claude-<uid>/*.md`) asks,
-and so does a relative path when the hook gets no working directory.
+and so does a relative path when the hook gets no working directory. A whole field in an unknown
+variable (`-F "$FIELD"`) is denied, since it may name a file.
+
+Files that reach a call another way follow the same folder rule. If a call reads its standard input
+(`--input -`, `-F body=@-`), or a field holds a substitution or an unknown expansion
+(`-f body="$(cat notes.md)"`), every file that the line prints or reads with `<` must lie in a
+root, wherever it stands: the gate doesn't work out which command feeds the call. So `cat
+<file elsewhere>; echo x | gh api ... --input -` is denied, too; run the two in separate commands.
+Readers such as `cat`, `head`, `tail` and `base64` count, and so do filters such as `grep`, `jq`,
+`sed` and `awk` where an argument names an existing file. Standard input without such a file, a here-document and
+`--input /dev/null` pass. For `glab api`, files aren't checked.
 
 These deny lines of the [base settings](rules.md#base-settings) (and of an overlay built on them)
 are covered by the gate from 0.15.0 on and can go once it is installed: `gh api` with `merge`,
@@ -1130,11 +1201,22 @@ assigns stays unknown for the rest of the line. After a fish `function f` header
 isn't a `{ }` group (`f() ( ... )`), the rest of the line counts as the body. Words that hold the
 replace string of `xargs -I`, `-i` or `--replace` count as unexpanded, because xargs fills its input
 in there (`echo main | xargs -I@ gh api .../git/refs/heads/@` asks). A quoted argument made only of
-operator characters (e.g. `-o ";"`) splits the command there. An unquoted variable that splits into
-flags (`gh api $FLAGS repos/o/r/pulls/1/merge`) or holds more path parts than one
-(`gh api -X PUT $PR/merge` with `PR=repos/o/r/pulls/1`) isn't seen. Commands that switch the
+operator characters (e.g. `-o ";"`) splits the command there. Commands that switch the
 branch through a runner the gate doesn't list (`uv run`, `npm run`, `npx`, `just`) don't count
 before a push; shells, interpreters, `make` and scripts named by their path do.
+
+These get past the gate, too ([#195](https://github.com/uniqueg/lloping-llama/issues/195) covers the
+first three):
+
+- a variable whose value is set only under a condition or in a loop (after `&&` or `||`, in an `if`,
+  a `for` or a `case`), used as the command or subcommand of `git`, `gh` or `glab` or inside an
+  endpoint: the gate forgets such a value;
+- a wrapper that comes from a variable, and wrappers it doesn't know (`flock`, `setsid`, `watch`,
+  `find -exec`, `ssh`);
+- a value built by a shell feature it doesn't follow (`${V:-x}`, `read`, `printf -v`);
+- an unquoted variable inside an endpoint whose value it can't know, if that value holds options;
+- files that other programs print (Python, `git show`), files copied into a root first, and files
+  changed between the check and the call.
 
 The gate reads files, the current branch and git settings when the hook runs, before any command of
 the line; `git push` and `gh api` branch writes ask after a command that may switch the branch or
@@ -1174,6 +1256,7 @@ profile_gate_common.py  the error type, action kinds, shell and git vocabulary t
 profile_gate_syntax.py  operator splitting, quote nesting in substitutions, here-document readers
 profile_gate_switch.py  branch changers: commands that make a later push of the current branch ask
 profile_gate_api.py     gh api and glab api endpoints, methods and gated-route matching
+profile_gate_input.py   substitutions in gh api calls, and the files a command line prints
 profile_gate_git.py     git option parsing and the risky options (see Git options)
 profile_gate_guards.py  the guards' checks of rm, find, cluster tools and body files (see Guards)
 ```
