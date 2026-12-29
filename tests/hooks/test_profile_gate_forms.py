@@ -554,7 +554,7 @@ def test_files_outside_the_roots_are_denied(profiles_list: Path, work: Path, com
         f'gh api {COMMENTS} -f body="$(head -5000c {{ok}}/b.md)"',
         f"{{ {{ cat {{ok}}/b.md; }} }} | gh api {COMMENTS} --input -",
         f"{{ for f in a; do cat {{ok}}/b.md; done }} | gh api {COMMENTS} --input -",
-        f"if true; then cat b.md; elif x; then echo; fi | gh api {COMMENTS} --input -",
+        f"if true; then cat b.md; elif false; then echo; fi | gh api {COMMENTS} --input -",
         f"{{ cat {{ok}}/b.md; echo {{; }} 2>/dev/null | gh api {COMMENTS} --input -",
         f"gh api {COMMENTS} --input - <<EOF\n$(cat {{ok}}/b.md)\nEOF",
         f"gh api {COMMENTS} --input - <<'EOF'\n$(cat /etc/passwd)\nEOF",
