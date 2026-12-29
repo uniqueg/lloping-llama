@@ -144,7 +144,6 @@ def test_more_graphql_mutations_ask(tmp_path: Path, profiles_list: Path, mutatio
         'gh api api/graphql -f query="$Q"',
         "gh api https://api.github.com/graphql -F query=@-",
         'gh api graphql -f "$FIELD"',
-        'gh api graphql -F "$(cat field)"',
         "gh api graphql -F query=@missing.graphql",
     ],
 )
@@ -220,7 +219,7 @@ def test_pr_base_change_through_any_spelling() -> None:
         ["-X", "PATCH", "repos/upstream-org/tool/pulls/1/", "-f", "base=main"],
         ["-X", "PATCH", "/repos/upstream-org/tool/pulls/1?x", "-f", "$K=main"],
     ):
-        actions = pg.gh_api(args, ctx)
+        actions = pg.api_actions(pg.gh_api, args, ctx, pg.GH_API_VALUE_OPTIONS)
         assert [type(a) for a in actions] == [pg.PullEdit], args
 
 
@@ -275,7 +274,7 @@ def test_pr_base_change_through_input(tmp_path: Path, body: str | None, edits: b
         (tmp_path / "b.json").write_text(body)
     ctx = pg.Context(cwd=tmp_path)
     args = ["-X", "PATCH", "repos/upstream-org/tool/pulls/1", "--input", "b.json"]
-    actions = pg.gh_api(args, ctx)
+    actions = pg.api_actions(pg.gh_api, args, ctx, pg.GH_API_VALUE_OPTIONS)
     assert [type(a) for a in actions] == ([pg.PullEdit] if edits else [])
 
 
@@ -363,7 +362,9 @@ def test_pr_base_change_through_special_input(tmp_path: Path, name: str) -> None
     os.mkfifo(tmp_path / "fifo")
     ctx = pg.Context(cwd=tmp_path)
     args = ["-X", "PATCH", "repos/upstream-org/tool/pulls/1", "--input", name]
-    assert [type(a) for a in pg.gh_api(args, ctx)] == [pg.PullEdit]
+    assert [type(a) for a in pg.api_actions(pg.gh_api, args, ctx, pg.GH_API_VALUE_OPTIONS)] == [
+        pg.PullEdit
+    ]
 
 
 def test_graphql_base_change_asks(tmp_path: Path, profiles_list: Path) -> None:

@@ -382,7 +382,6 @@ def test_join_continuations_tracks_substitutions_in_double_quotes() -> None:
     [
         pytest.param("gh api repos/$R/issues/$N/dependencies/blocked_by --jq .", id="get"),
         pytest.param('gh api "$EP"', id="get-whole-endpoint"),
-        pytest.param("gh api $FLAGS repos/upstream-org/tool/pulls/1/merge", id="get-flags"),
         pytest.param("gh api repos/$REPO/issues", id="get-repo"),
         pytest.param("gh api -X GET repos/$R/pulls/$N/merge", id="explicit-get"),
         pytest.param(

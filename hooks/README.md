@@ -6,7 +6,8 @@ Event hooks of the plugin go into `hooks/hooks.json`, with their scripts next to
 ```text
 slack_send_guard.py   PreToolUse on slack_send_message and slack_schedule_message: blocks
                       sends to channels and groups, to persons not marked `send: auto` in
-                      the people file, and auto-sent messages without the auto-send note
+                      the people file, and auto-sent messages without the auto-send note;
+                      blocks the send if it fails or times out (`onFailure`)
 exit_plan_guard.py    PreToolUse on ExitPlanMode: holds the plan, once per turn, while the
                       user's last message asks Claude a question or offers material
 quota_guard.py        PreToolUse on Agent, Task and Workflow: refuses new agents
@@ -45,6 +46,13 @@ can go; `docs/profile-gate.md#git-options` lists which, and which stay. Its guar
 the shared temporary folder as a whole, cluster tools in subagents without their own kubeconfig and
 `gh` writes with a missing or blank body file (`docs/profile-gate.md#guards`). The shell hooks are
 tested in `tests/smoke.sh`.
+
+The profile gate and the Slack guard have `"onFailure": "block"` in `hooks.json`: from Claude Code
+2.1.295 on, a hook that can't start, is killed or times out blocks the call instead of letting it
+through. `docs/profile-gate.md#when-the-gate-fails` says how to get out if the gate blocks every
+command. The other hooks don't have it: `deny-env-files.sh` blocks on its own errors, and blocking
+when it can't start would take away the file tools a repair needs; the rest only warn or let calls
+through on purpose.
 
 Every hook script is checked in CI (shell scripts with shellcheck; Python scripts with ruff,
 mypy and pytest at 100% coverage, `tests/`) and gets a full review (adversarial and quality

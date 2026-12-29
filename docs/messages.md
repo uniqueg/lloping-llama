@@ -135,9 +135,9 @@ of its own. Otherwise it denies the call and tells the agent to draft instead.
 
 The hook fails closed: without the variable, with a missing or unreadable people file, without an
 owner, on invalid input or an unexpected error, it blocks the send. If `python3` is missing, the
-command exits with status 2, which also blocks. A hook that runs into its 10-second timeout may
-not block (Claude Code treats a timeout as a non-blocking error); the guard reads one small file,
-so that shouldn't happen.
+command exits with status 2, which also blocks. If the hook can't start or runs into its 10-second
+timeout, Claude Code 2.1.295 or later blocks the send too (`"onFailure": "block"` in `hooks.json`);
+older versions let it through.
 
 Allowed calls still go through Claude Code's normal permission rules: the hook never approves a
 call on its own.

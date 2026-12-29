@@ -2,8 +2,10 @@
 # PreToolUse hook (Bash): apply the repository profiles of profiles.yaml to
 # gh and git commands; see docs/profile-gate.md. Does nothing unless
 # LLOPING_LLAMA_PROFILES names the file. Runs profile_gate.py with a Python
-# that has PyYAML, or through uv; if the interpreter itself fails, the hook
-# asks, so that a broken gate never lets actions through silently.
+# that has PyYAML, or through uv; if the interpreter itself fails, takes too
+# long or prints anything but a whole decision, the hook asks, so that a
+# broken gate never lets actions through silently. If this script can't run
+# or finish either, the onFailure setting in hooks.json blocks the command.
 set -uo pipefail
 
 [[ -n ${LLOPING_LLAMA_PROFILES:-} ]] || exit 0
@@ -11,21 +13,35 @@ set -uo pipefail
 # which Python leaves off sys.path when PYTHONSAFEPATH is set
 unset PYTHONSAFEPATH
 
+# Seconds for all attempts together, below the hook's timeout (60 s in
+# hooks.json); profile_gate.py stops itself when they are over
+limit=45
+SECONDS=0
+
 script="$(dirname "${BASH_SOURCE[0]}")/profile_gate.py"
 input=$(cat)
+
+# A decision as profile_gate.py prints it (json.dumps, ASCII only). Claude
+# Code takes cut-off JSON for plain text, which is no objection
+decision='^\{"hookSpecificOutput": \{"hookEventName": "PreToolUse", "permissionDecision": "(deny|ask)", "permissionDecisionReason": "([^"\\[:cntrl:]]|\\.)*"\}\}$'
 
 # Prefer a python3 that has PyYAML; else uv (which fetches PyYAML once), with
 # python3 without PyYAML as a fallback (the gate then asks on gated actions)
 runs=("python3")
 if ! python3 -c 'import yaml' >/dev/null 2>&1 && command -v uv >/dev/null 2>&1; then
   runs=("uv run --quiet --no-project --script" "python3")
+  # On a slow network, leave time for the fallback (macOS has no timeout)
+  timeout 5 true 2>/dev/null && runs[0]="timeout 25 ${runs[0]}"
 fi
 
 for run in "${runs[@]}"; do
+  left=$((limit - SECONDS))
+  [[ $left -gt 0 ]] || break
   read -ra cmd <<<"$run"
-  if output=$(printf '%s' "$input" | "${cmd[@]}" "$script" 2>/dev/null); then
+  if output=$(printf '%s' "$input" | PROFILE_GATE_SECONDS=$left "${cmd[@]}" "$script" 2>/dev/null) &&
+    [[ -z $output || $output =~ $decision ]]; then
     printf '%s' "$output"
     exit 0
   fi
 done
-printf '%s' '{"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "ask", "permissionDecisionReason": "profile-gate: the hook failed to run (needs python3)"}}'
+printf '%s' '{"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "ask", "permissionDecisionReason": "profile-gate: the hook failed to run (needs python3) or took too long"}}'
