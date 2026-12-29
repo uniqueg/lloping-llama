@@ -89,10 +89,18 @@ from profile_gate_guards import (
     shared_target,
     temp_denial,
 )
-from profile_gate_input import Sources, mark_sources, split_marks, take_sources
+from profile_gate_input import (
+    PROCESS,
+    file_names,
+    has_substitution,
+    join_substitutions,
+    printed_files,
+    substituted_files,
+)
 from profile_gate_switch import branch_doubt, may_switch
 from profile_gate_syntax import (
     OPERATOR_CHARS,
+    QUOTED,
     SEPARATORS,
     Nesting,
     Parens,
@@ -141,7 +149,7 @@ CHAINS = frozenset({"&&", "||", "|", "|&"})
 PIPES = frozenset({"|", "|&", "&"})
 # $(...), <(...), >(...) without nested parentheses, `...`, and bash 5.3's
 # ${ ...; } and ${| ...; } with at most one level of braces in it
-SUBSTITUTION = re.compile(r"[$<>]\(([^()]*)\)|`([^`]*)`|\$\{[\s|]((?:[^{}]|\{[^{}]*\})*)\}")
+SUBSTITUTION = re.compile(r"[$<>]\(|`([^`]*)`|\$\{[\s|]((?:[^{}]|\{[^{}]*\})*)\}")
 # Where a quoted substitution stood in a word (see ``split_backquotes``)
 CUT = "$ ( "
 # Shell keywords (and fish's and/or/not) that may precede a command
@@ -184,6 +192,8 @@ DIR_VALUE = re.compile(r"(?:^| )(?:-\w*[CD] ?|--(?:chdir|git-dir|work-tree)[ =])
 DIR_COMMANDS = frozenset({"git", "gh", "glab", *CHDIR_OPTIONS})
 # What xargs fills in: a word the gate treats as an unexpanded substitution
 XARGS_INPUT = "`xargs input`"
+# The same as more words of the command: any number, options too
+XARGS_WORDS = f"{XARGS_INPUT}..."
 # Wrappers whose first positional argument is not the command
 WRAPPER_POSITIONALS = {"timeout": 1}
 # mise's options that take a value, and its commands that run another one
@@ -196,8 +206,9 @@ SUBSCRIPT = re.compile(r"\[[^\]]*\]")
 # NAME=, NAME+= and NAME[...]= (groups: the name, the subscript, the +)
 ASSIGNMENT = re.compile(rf"^({IDENTIFIER.pattern})({SUBSCRIPT.pattern})?(\+?)=")
 # The value of an assignment the gate can't tell (NAME+=, NAME[...]=): it holds
-# a $ that no variable expands, so the variable counts as unknown
-UNKNOWN_VALUE = "$"
+# a $ that no variable expands, so the variable counts as unknown, and a space,
+# so that it may be several words (see ``holds_spaces``)
+UNKNOWN_VALUE = "$ "
 # Names of the gated commands, and words that a gated call needs, for the
 # quick filters (see ``mentions``)
 GATED_NAMES = re.compile(r"\b(git|gh|glab)\b")
@@ -270,15 +281,19 @@ HEREDOC_DELIMITER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 HEREDOC_DELIMITER_END = frozenset(" \t\n;&|<>()")
 # Marks that decode_quotes puts into the text (see ``mark_literals``): LITERAL
 # after a $ that the shell keeps as it is ('$x', \$x), ESCAPED after an escaped
-# $ in double quotes ("\$x"), whose backslash shlex keeps, and NAME_END after a
-# $name that a quote ends ($x"b"). A known value (``Shell.variables``) holds
+# $ in double quotes ("\$x"), whose backslash shlex keeps, NAME_END after a
+# $name that a quote ends ($x"b"), and QUOTED after a $name in double quotes,
+# whose value stays one word ("$x"). A known value (``Shell.variables``) holds
 # marks only after a $, so checks that refuse a $ in it never see one. In a
 # command itself, such a character only joins the text around it when the marks
 # go, which makes the gate no less strict
 LITERAL = "\x01"
 ESCAPED = "\x02"
 NAME_END = "\x03"
-MARKS = str.maketrans("", "", LITERAL + ESCAPED + NAME_END)
+MARKS = str.maketrans("", "", LITERAL + ESCAPED + NAME_END + QUOTED)
+# Stands for the spaces in the value of an unquoted variable, where the shell
+# splits the word (see ``expand_words``)
+SPLIT = "\x05"
 # What ends a $name, though shlex may join what comes after it to the name
 NAME_ENDERS = ('"', "'", "\\", "$")
 # A backslash that the shell takes out of an unquoted here-document's body and
@@ -342,6 +357,10 @@ FALSE_VALUES = frozenset({"false", "no", "off", "0"})
 CONTINUATIONS = ("|", "&&", "||", "|&", "\\")
 # A brace expansion ({a,b}, {1..3}), which may turn into a forced refspec
 BRACE_EXPANSION = re.compile(r"\{[^{}]*(?:,|\.\.)[^{}]*\}")
+# An expansion that may add an option to an API call: {a,-X} and ${A:-b -X} in
+# the endpoint, and -{X,f} or a ${ that the reader splits in any word
+HIDDEN_OPTION = re.compile(r"\{[^{}]*,-|\{-[^{}]*,|\$\{[^}]*\s")
+OPEN_EXPANSION = re.compile(r"^-[^=\s]*\{[^{}]*,|\$\{[^}]*$")
 # Characters that start a substitution, whose output the gate can't know
 SUBSTITUTION_CHARS = frozenset("$`")
 # Characters that make a word a glob, which the shell may expand to file names
@@ -354,8 +373,8 @@ GITHUB_SSH_HOSTS = frozenset({"github.com", "ssh.github.com"})
 # A host name that may be passed to ssh -G
 SSH_HOST = re.compile(r"[A-Za-z0-9_.][A-Za-z0-9_.-]*")
 VARIABLE = re.compile(r"\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))")
-# The same with the mark that ends the name, which goes with the name
-MARKED_VARIABLE = re.compile(rf"{VARIABLE.pattern}{NAME_END}?")
+# The same with the marks after the name, which go with it
+MARKED_VARIABLE = re.compile(rf"{VARIABLE.pattern}{NAME_END}?{QUOTED}?")
 
 GH_PR_MERGE_VALUE_OPTIONS = frozenset(
     {
@@ -726,6 +745,11 @@ class Shell:
         anywhere: Whether a command stands in a function body or a trap,
             which may run after any command of the line, so that
             ``any_switches`` counts for it too.
+        printed: Files that the line prints or reads with ``<``, as written
+            (see ``printed_files``): a ``gh api`` call that sends its
+            standard input or a substitution's output may send any of them.
+        spaced: Variables that some assignment of the line gives a value with
+            spaces, or one the gate doesn't follow (``A+=...``).
     """
 
     variables: dict[str, str] = field(default_factory=dict)
@@ -748,6 +772,8 @@ class Shell:
     gh_default: bool = False
     later: bool = False
     anywhere: bool = False
+    printed: set[str] = field(default_factory=set)
+    spaced: set[str] = field(default_factory=set)
 
 
 class Block(NamedTuple):
@@ -851,19 +877,15 @@ class Context:
         env_unset: Whether the command runs under ``env -u``, ``env -i`` or
             ``env -``, which unset variables or start from an empty
             environment (set by ``strip_wrappers``).
-        sources: The files whose content a ``gh api`` call gets on its
-            standard input or from a substitution, and its words after an
-            unquoted one (see ``mark_sources``).
-        variables: The command's words that start with a variable, expanded:
-            unquoted, bash makes several words of one with spaces.
+        substituted: Whether a field of a ``gh api`` call holds a
+            substitution, so that it may send files the line prints.
     """
 
     cwd: Path | None
     env: dict[str, str] = field(default_factory=dict)
     shell: Shell = field(default_factory=Shell)
     env_unset: bool = False
-    sources: Sources = field(default_factory=Sources)
-    variables: frozenset[str] = frozenset()
+    substituted: bool = False
 
 
 @dataclass(frozen=True)
@@ -1086,13 +1108,14 @@ def repo_from_gh_arg(value: str) -> str | None:
     return normalise_repo("github.com", value)
 
 
-def tokenize(command: str, marks: bool = False) -> list[str]:
+def tokenize(command: str, marks: bool = False, quoted: bool = False) -> list[str]:
     """Split a shell command into words and operators.
 
     Args:
         command: The command line.
         marks: Whether the words keep the marks of ``mark_literals``, for
             ``substitute``.
+        quoted: Whether they keep ``QUOTED`` at least (see ``expand_words``).
 
     Returns:
         The tokens; operators (``&&``, ``;``, newline, ...) are tokens of
@@ -1101,7 +1124,7 @@ def tokenize(command: str, marks: bool = False) -> list[str]:
     Raises:
         ValueError: If the command has unbalanced quotes.
     """
-    text = decode_quotes(join_continuations(command), marks=marks)
+    text = decode_quotes(join_continuations(command), marks=marks, quoted=quoted)
     lexer = shlex.shlex(
         split_backquotes(text),
         posix=True,
@@ -1353,7 +1376,9 @@ def _any_reading(m: re.Match[str]) -> str:
     return chr(value) if value <= sys.maxunicode else ""
 
 
-def decode_quotes(command: str, strict: bool = True, marks: bool = False) -> str:
+def decode_quotes(
+    command: str, strict: bool = True, marks: bool = False, quoted: bool = False
+) -> str:
     r"""Turn ``$'...'`` into a single-quoted string with its escapes decoded, and ``$"`` into ``"``.
 
     Bash and zsh read ``$'...'`` (ANSI-C quoting) as one quoted string with
@@ -1377,6 +1402,10 @@ def decode_quotes(command: str, strict: bool = True, marks: bool = False) -> str
             quick filter.
         marks: Whether to mark what the shell doesn't expand (see
             ``mark_literals``).
+        quoted: Whether to mark variables in double quotes (``QUOTED``) also
+            where ``mark_literals`` doesn't, and to escape the quotes of a
+            substitution in double quotes, so that ``shlex`` keeps it in one
+            word.
 
     Returns:
         The command line for ``shlex``.
@@ -1392,19 +1421,32 @@ def decode_quotes(command: str, strict: bool = True, marks: bool = False) -> str
     parens = Parens()
     nest = Nesting()
     i, n = 0, len(command)
+
+    def inner(text: str) -> str:
+        # Not before a backquote, whose escape split_backquotes reads
+        if not (quoted and nest.stack) or command.startswith("`", i + 1):
+            return text
+        return text.replace("\\", "\\\\").replace('"', '\\"')
+
     while i < n:
         c = command[i]
-        # Not in a substitution in double quotes: shlex reads its quotes flat, so
-        # every known value goes in there; its command is checked on its own
+        # Not in a substitution in double quotes: every known value goes in
+        # there, whatever its quotes; its command is checked on its own
         marking = marks and not nest.stack
-        if marking and c in "$\\" and (marked := mark_literals(command, i, quote, backquoted)):
+        if quoted and not marking and (nest.stack or quote == '"'):
+            if name := VARIABLE.match(command, i):
+                # The value stays in the quoted word
+                out.append(name[0] + QUOTED)
+                i = name.end()
+                continue
+        elif marking and c in "$\\" and (marked := mark_literals(command, i, quote, backquoted)):
             out.append(marked)
-            i += len(marked) - 1
+            i += len(marked.translate(MARKS))
             continue
         if quote == "'":
             quote = "" if c == "'" else quote
         elif c == "\\":
-            out.append(command[i : i + 2])
+            out.append(inner(command[i : i + 2]))
             i += 2
             continue
         elif quote == '"':
@@ -1427,16 +1469,16 @@ def decode_quotes(command: str, strict: bool = True, marks: bool = False) -> str
         elif command.startswith("$'", i):
             body, i = _ansi_c_body(command, i + 2, strict)
             body = body.replace("$", "$" + LITERAL) if marking else body
-            out.append("'" + body.replace("'", "'\"'\"'") + "'")
+            out.append(inner("'" + body.replace("'", "'\"'\"'") + "'"))
             continue
         elif command.startswith('$"', i):
             quote = '"'
-            out.append('"')
+            out.append(inner('"'))
             i += 2
             continue
         elif c in "'\"":
             quote = c
-        out.append(c)
+        out.append(inner(c))
         i += 1
     return "".join(out)
 
@@ -1467,9 +1509,11 @@ def mark_literals(command: str, i: int, quote: str, backquoted: bool) -> str:
     if command.startswith('$"' if quote else "$\\", i):
         return "$" + LITERAL
     name = VARIABLE.match(command, i)
-    if name and command.startswith(NAME_ENDERS, name.end()):
-        return name[0] + NAME_END
-    return ""
+    if not name:
+        return ""
+    ends = command.startswith(NAME_ENDERS, name.end())
+    marks = NAME_END * ends + QUOTED * bool(quote)
+    return name[0] + marks if marks else ""
 
 
 def _ansi_c_body(command: str, start: int, strict: bool) -> tuple[str, int]:
@@ -1947,10 +1991,8 @@ def strip_wrappers(words: list[str], ctx: Context) -> list[str]:
         ctx: The command's context, updated in place.
 
     Returns:
-        The words from the command name on; marked words (see
-        ``mark_sources``) come last, where no wrapper is taken to end.
+        The words from the command name on.
     """
-    words, marked = split_marks(words)
     i = 0
     while i < len(words):
         word = words[i]
@@ -1999,11 +2041,10 @@ def strip_wrappers(words: list[str], ctx: Context) -> list[str]:
         if replace:
             # xargs fills its input in for the replace string: the gate can't read it
             words = words[:i] + [w.replace(replace, XARGS_INPUT) for w in words[i:]]
-            marked = [w[:2] + w[2:].replace(replace, XARGS_INPUT) for w in marked]
         elif name == "xargs" and i < len(words):
             # Without one, it appends its input as more arguments
-            words = [*words, XARGS_INPUT]
-    return words[i:] + marked if words[i:] else []
+            words = [*words, XARGS_WORDS]
+    return words[i:]
 
 
 def mise_command(words: Sequence[str], ctx: Context) -> list[str]:
@@ -3095,7 +3136,7 @@ def gh_actions(words: Sequence[str], ctx: Context) -> list[Action]:
     if head == ["pr", "edit"]:
         return gh_pr_edit(rest, ctx)
     if head[:1] == ["api"]:
-        return every_reading(gh_api, head[1:] + rest, ctx, GH_API_VALUE_OPTIONS)
+        return api_actions(gh_api, head[1:] + rest, ctx, GH_API_VALUE_OPTIONS)
     return []
 
 
@@ -3228,11 +3269,47 @@ def gh_pr_merge(args: Sequence[str], ctx: Context) -> list[Action]:
     return [PullMerge("merge", repos, "gh pr merge", pr=pr, auto="--auto" in options)]
 
 
-def gh_api(args: Sequence[str], ctx: Context) -> list[Action]:
-    """Turn ``gh api`` arguments into actions.
+def api_actions(
+    read: Callable[[dict[str, list[str]], str, Context], list[Action]],
+    args: Sequence[str],
+    ctx: Context,
+    value_options: frozenset[str],
+) -> list[Action]:
+    """Turn the arguments of ``gh api`` or ``glab api`` into actions.
 
     Args:
+        read: ``gh_api`` or ``glab_api``.
         args: Arguments after ``api``.
+        ctx: The command's context.
+        value_options: The options that take a value.
+
+    Returns:
+        The actions for every positional argument as the endpoint: a call
+        takes one, so another may be the rest of a word that a substitution
+        cut, or an unexpanded variable. Where one can't be told, an action
+        that asks stands for it, which hides no denial.
+    """
+    options, positionals = split_cobra(args, value_options)
+    actions: list[Action] = []
+    unread = [a for a in args if holds_arguments(a) or OPEN_EXPANSION.search(a)]
+    unread += [p for p in positionals if HIDDEN_OPTION.search(p)]
+    if unread:
+        reason = f"cannot tell what the api call does: {unread[0]!r} may hold a method"
+        actions.append(Asked("push", (), "an api call", reason=reason))
+    for endpoint in positionals:
+        try:
+            actions += read(options, endpoint, ctx)
+        except GateError as error:
+            actions.append(Asked("push", (), "an api call", reason=str(error)))
+    return list(dict.fromkeys(actions))
+
+
+def gh_api(options: dict[str, list[str]], endpoint: str, ctx: Context) -> list[Action]:
+    """Turn a ``gh api`` call into actions.
+
+    Args:
+        options: The call's options (see ``split_cobra``).
+        endpoint: The endpoint as given.
         ctx: The command's context.
 
     Returns:
@@ -3246,11 +3323,8 @@ def gh_api(args: Sequence[str], ctx: Context) -> list[Action]:
             that decides what the call does isn't expanded, or the call is a
             GraphQL mutation that changes refs or whose query can't be read.
     """
-    options, positionals = api_arguments(args, ctx, GH_API_VALUE_OPTIONS)
-    if not positionals:
-        return []
     # Body files are read and sent with any method, GET included
-    denied = method_override_denials("gh", options, positionals[0])
+    denied = method_override_denials("gh", options, endpoint)
     denied = denied or body_file_denials(options, ctx)
     if denied:
         return denied
@@ -3258,36 +3332,35 @@ def gh_api(args: Sequence[str], ctx: Context) -> list[Action]:
     # A DELETE given literally is denied, even where a substitution may add
     # another -X later (agents don't write that)
     if given == frozenset({"DELETE"}):
-        what = f"gh api DELETE {positionals[0]}"
+        what = f"gh api DELETE {endpoint}"
         return [Denied("push", (), what, reason=never(what, "a resource (DELETE)"))]
-    known = None if cut_at_substitution(args) else given
+    known = None if cut_at_substitution(call_words(options, endpoint)) else given
     if known == frozenset({"GET"}):
         # A read: no gated route takes GET
-        check_endpoint_given("gh", positionals)
         return []
     keys = [f.partition("=")[0] for f in option_values(options, *GH_API_FIELD_OPTIONS)]
     rules = API_RULES + DENY_RULES
     if any(k == "base" or "$" in k or "`" in k for k in keys) or "--input" in options:
         rules += (PULL_BASE_RULE,)
-    check_api_expanded(options, positionals, GH_API_TEXT_OPTIONS, "gh", rules)
-    check_denied_expanded(options, positionals)
+    check_api_expanded(options, [endpoint], GH_API_TEXT_OPTIONS, "gh", rules)
+    check_denied_expanded(options, [endpoint])
     methods = option_values(options, "-X", "--method")
-    check_shell_expanded(options, positionals, methods)
+    check_shell_expanded(options, [endpoint], methods)
     fields = option_values(options, "-f", "--raw-field", "-F", "--field")
     # Reads returned above: without -X, fields or --input make it a POST
     method = methods[-1].upper() if methods else "POST"
-    endpoints = gh_endpoints(positionals[0])
-    for endpoint in endpoints:
-        change = api_denial(endpoint, method)
+    endpoints = gh_endpoints(endpoint)
+    for route in endpoints:
+        change = api_denial(route, method)
         if change:
-            call = f"gh api {method} {endpoint}"
+            call = f"gh api {method} {route}"
             return [Denied("push", (), call, reason=never(call, change))]
     inputs = options.get("--input", [])
     # GitHub.com serves GraphQL at graphql, GitHub Enterprise Server at
     # api/graphql, and gh sends the fields as the body at any spelling. The
     # REST rules below still apply, e.g. to a file named graphql
     if any(re.search(r"(?:^|/)graphql$", e, re.IGNORECASE) for e in endpoints):
-        check_graphql_url(positionals[0])
+        check_graphql_url(endpoint)
         denied = graphql_actions(fields + [f"query=@{i}" for i in inputs], ctx)
         if denied:
             return denied
@@ -3299,126 +3372,24 @@ def gh_api(args: Sequence[str], ctx: Context) -> list[Action]:
     )
     raw = [(f, False) for f in option_values(options, "-f", "--raw-field")]
     typed = [(f, True) for f in option_values(options, "-F", "--field")]
-    query = positionals[0].partition("#")[0].partition("?")[2]
+    query = endpoint.partition("#")[0].partition("?")[2]
     params = tuple(urllib.parse.parse_qsl(query, keep_blank_values=True))
-    body = ApiBody(tuple(raw + typed), tuple(inputs), params, positionals[0])
+    body = ApiBody(tuple(raw + typed), tuple(inputs), params, endpoint)
     actions = [a for e in endpoints for a in gh_rest_actions(e, method, sets_base, ctx, body)]
     return list(dict.fromkeys(actions))
 
 
-def every_reading(
-    read: Callable[[Sequence[str], Context], list[Action]],
-    args: Sequence[str],
-    ctx: Context,
-    value_options: frozenset[str],
-) -> list[Action]:
-    """Check an API call whose words may be one argument or several.
-
-    The gate can't always tell ``gh api $A`` from ``gh api "$A"`` or from a
-    quoted option with a space in its value, so both readings count.
+def call_words(options: Mapping[str, list[str]], endpoint: str) -> list[str]:
+    """List the words of an API call.
 
     Args:
-        read: ``gh_api`` or ``glab_api``.
-        args: Arguments after ``api``.
-        ctx: The command's context.
-        value_options: The options that take a value.
+        options: The call's options.
+        endpoint: The endpoint.
 
     Returns:
-        The actions of the call as it is and with such words split.
-
-    Raises:
-        GateError: If a reading can't be checked and none is denied.
+        The endpoint, the options and their values.
     """
-    actions: list[Action] = []
-    doubt: GateError | None = None
-    split = split_expanded(args, ctx.variables, value_options)
-    for reading in [args] if split == list(args) else [args, split]:
-        try:
-            actions += read(reading, ctx)
-        except GateError as error:
-            doubt = doubt or error
-    if doubt and not any(isinstance(action, Denied) for action in actions):
-        raise doubt
-    return list(dict.fromkeys(actions))
-
-
-def api_arguments(
-    args: Sequence[str], ctx: Context, value_options: frozenset[str]
-) -> tuple[dict[str, list[str]], list[str]]:
-    """Read the arguments of ``gh api`` or ``glab api``.
-
-    Args:
-        args: Arguments after ``api``.
-        ctx: The command's context.
-        value_options: The options that take a value.
-
-    Returns:
-        The options and the positional arguments (see ``split_cobra``),
-        those after an unquoted substitution, which the reader cuts off,
-        included. Only without a positional argument before it does one
-        after it count: it may be the rest of the substitution's word.
-    """
-    options, positionals = split_cobra(args, value_options)
-    later, more = split_cobra(ctx.sources.later, value_options)
-    for name, values in later.items():
-        options.setdefault(name, []).extend(values)
-    return options, positionals or more
-
-
-def check_endpoint_given(tool: str, positionals: Sequence[str]) -> None:
-    """Make sure that what looks like a read names its endpoint.
-
-    Args:
-        tool: ``gh`` or ``glab``.
-        positionals: The call's positional arguments.
-
-    Raises:
-        GateError: If the only one is a variable that may hold a method too.
-    """
-    if len(positionals) == 1 and holds_arguments(positionals[0]):
-        raise GateError(
-            f"cannot tell what {tool} does: {positionals[0]!r} may hold a method and an endpoint"
-        )
-
-
-def split_expanded(
-    args: Sequence[str], variables: frozenset[str], value_options: frozenset[str]
-) -> list[str]:
-    """Split the words of an API call's arguments that came from one variable.
-
-    ``A="-X PUT repos/o/r/hooks"; gh api $A`` runs with three words in bash,
-    where the gate's expansion leaves one. A word counts as such if it
-    starts with an option and a space, or holds an option as a word of its
-    own after an endpoint; values of options (``-f 'body=a -f b'``) don't.
-
-    Args:
-        args: The arguments, expanded.
-        variables: Those that start with a variable. Only in these does an
-            option with an attached value (``--method=PUT``) count, since a
-            quoted ``--raw-field=body='a b'`` is one word.
-        value_options: The options that take a value.
-
-    Returns:
-        The arguments, with such words split.
-    """
-    out: list[str] = []
-    value = False
-    for arg in args:
-        words = arg.split()
-        held = arg in variables
-        options = [
-            w
-            for w in words
-            if w in value_options
-            or w.startswith("-X")
-            or (held and w.partition("=")[0] in value_options)
-        ]
-        if value or len(words) < 2 or not options or (arg[0] == "-" and options[0] != words[0]):
-            out.append(arg)
-        else:
-            out += words
-        value = not value and arg in value_options
-    return out
+    return [endpoint, *options, *(v for values in options.values() for v in values)]
 
 
 def method_override_denials(
@@ -3482,8 +3453,9 @@ def body_file_denials(options: Mapping[str, list[str]], ctx: Context) -> list[Ac
 
     gh reads ``-F key=@file`` and ``--input file`` and sends their content,
     so a file elsewhere (``~/.ssh``, ``/etc``, a dotfile) may leak a secret.
-    The same holds for files the call gets on its standard input or from a
-    substitution (``Context.sources``).
+    The same holds for every file that the line prints (``Shell.printed``)
+    if the call reads its standard input or a field holds a substitution or
+    an unknown variable.
     A file name the gate can't expand (``$D/$i.md`` in a loop) passes in an
     allowed folder named literally; a folder it can't expand is denied.
 
@@ -3505,9 +3477,11 @@ def body_file_denials(options: Mapping[str, list[str]], ctx: Context) -> list[Ac
         if value.partition("=")[2].startswith("@")
     ]
     paths += option_values(options, "--input")
-    if STDIN_PATHS.intersection(paths):
-        paths += ctx.sources.stdin
-    paths += ctx.sources.values
+    fields = option_values(options, *GH_API_FIELD_OPTIONS)
+    # A variable the gate can't tell may hold what a substitution printed
+    unknown = any(VARIABLE.search(value) for value in fields)
+    if ctx.substituted or unknown or STDIN_PATHS.intersection(paths):
+        paths += file_names(expand(f, ctx.shell) for f in sorted(ctx.shell.printed))
     for value in option_values(options, "-F", "--field"):
         if "=" not in value and value.startswith(("$", "`")):
             what = f"gh api with the field {value}"
@@ -3517,7 +3491,7 @@ def body_file_denials(options: Mapping[str, list[str]], ctx: Context) -> list[Ac
             )
             return [Denied("push", (), what, reason=reason)]
     for path in paths:
-        if path in STDIN_PATHS or path == "/dev/null":
+        if path in STDIN_PATHS or path == "/dev/null" or path == PROCESS.translate(MARKS):
             continue
         folder, _, base = path.rpartition("/")
         if "$" in path or "`" in path:
@@ -4513,7 +4487,7 @@ def glab_actions(words: Sequence[str], ctx: Context) -> list[Action]:
         selector = positionals[0] if positionals and key[0] == "mr" else ""
         return [Action("push", glab_target(options, selector, ctx), f"glab {' '.join(key)}")]
     if head[:1] == ["api"]:
-        return every_reading(glab_api, head[1:] + rest, ctx, GLAB_API_VALUE_OPTIONS)
+        return api_actions(glab_api, head[1:] + rest, ctx, GLAB_API_VALUE_OPTIONS)
     return []
 
 
@@ -4565,11 +4539,12 @@ def glab_mr_create(args: Sequence[str], ctx: Context) -> list[Action]:
     return actions
 
 
-def glab_api(args: Sequence[str], ctx: Context) -> list[Action]:
-    """Turn ``glab api`` arguments into actions.
+def glab_api(options: dict[str, list[str]], endpoint: str, ctx: Context) -> list[Action]:
+    """Turn a ``glab api`` call into actions.
 
     Args:
-        args: Arguments after ``api``.
+        options: The call's options (see ``split_cobra``).
+        endpoint: The endpoint as given.
         ctx: The command's context.
 
     Returns:
@@ -4579,24 +4554,20 @@ def glab_api(args: Sequence[str], ctx: Context) -> list[Action]:
         GateError: If a gated call's project can't be determined, or the call
             is a GraphQL mutation (whose target the gate can't tell).
     """
-    options, positionals = api_arguments(args, ctx, GLAB_API_VALUE_OPTIONS)
-    if not positionals:
-        return []
-    denied = method_override_denials("glab", options, positionals[0])
+    denied = method_override_denials("glab", options, endpoint)
     if denied:
         return denied
-    if not cut_at_substitution(args) and api_methods(options, GLAB_API_BODY_OPTIONS) == frozenset(
-        {"GET"}
-    ):
+    if not cut_at_substitution(call_words(options, endpoint)) and api_methods(
+        options, GLAB_API_BODY_OPTIONS
+    ) == frozenset({"GET"}):
         # A read: no gated route takes GET
-        check_endpoint_given("glab", positionals)
         return []
-    check_api_expanded(options, positionals, GLAB_TEXT_OPTIONS, "glab", GITLAB_API_RULES)
+    check_api_expanded(options, [endpoint], GLAB_TEXT_OPTIONS, "glab", GITLAB_API_RULES)
     fields = option_values(options, "-f", "--raw-field", "-F", "--field")
     methods = option_values(options, "-X", "--method")
     # Reads returned above: without -X, fields, --form or --input make it a POST
     method = methods[-1].upper() if methods else "POST"
-    endpoint = positionals[0]
+    given = endpoint
     hostnames = options.get("--hostname", [])
     url = re.match(r"^https?://([^/]+)/(.*)$", endpoint, re.IGNORECASE)
     if url:
@@ -4610,7 +4581,7 @@ def glab_api(args: Sequence[str], ctx: Context) -> list[Action]:
         # Broader than for gh: any GitLab mutation asks, since mutations name
         # their project by ID or path and GitLab has many that change refs or
         # merge. --input files are read as plain text, so a JSON body counts
-        check_graphql_url(positionals[0])
+        check_graphql_url(given)
         inputs = [f"query=@{i}" for i in options.get("--input", [])]
         for text in map(with_json_decoded, graphql_queries(fields + inputs, ctx)):
             if re.search(r"\bmutation\b", text):
@@ -5080,13 +5051,15 @@ def script_text(word: str) -> str:
     return word.replace("\\$" + ESCAPED, "$").translate(MARKS)
 
 
-def substitute(word: str, shell: Shell) -> str:
+def substitute(word: str, shell: Shell, split: bool = False) -> str:
     """Expand ``$NAME`` and ``${NAME}`` from the shell state or the environment.
 
     Args:
         word: A word of a command, with the marks of ``mark_literals``: a
             marked ``$`` isn't expanded.
         shell: The shell state.
+        split: Whether to put ``SPLIT`` for the spaces in the values of
+            unquoted variables.
 
     Returns:
         The word with known variables replaced and the other marks kept; unknown
@@ -5101,9 +5074,92 @@ def substitute(word: str, shell: Shell) -> str:
 
     def value(m: re.Match[str]) -> str:
         name = m[1] or m[2]
-        return shell.variables.get(name, environ.get(name, m[0]))
+        found = shell.variables.get(name, environ.get(name, m[0]))
+        return re.sub(r"[ \t\n]+", SPLIT, found) if split and QUOTED not in m[0] else found
 
     return MARKED_VARIABLE.sub(value, word)
+
+
+def expand_words(words: Sequence[str], shell: Shell) -> list[str]:
+    """Expand the variables of a command and split it into words as bash does.
+
+    Args:
+        words: The command's words, with the marks of ``mark_literals``.
+        shell: The shell state.
+
+    Returns:
+        The words as the checks read them (see ``expand``): the value of an
+        unquoted variable is split at its spaces, and a word that ends up
+        empty goes (see ``split_doubt`` for what the gate can't tell).
+    """
+    out: list[str] = []
+    for word in words:
+        text = substitute(word, shell, split=True)
+        parts = text.translate(MARKS).split(SPLIT)
+        out += [part for part in parts if part] if bare_values(word, shell) else parts
+    return out
+
+
+def holds_spaces(value: str) -> bool:
+    """Tell whether an assigned value may hold several words.
+
+    Args:
+        value: The value as written.
+
+    Returns:
+        Whether it holds a space outside substitutions.
+    """
+    # Backquotes, as split_backquotes leaves them
+    value = value.replace(CUT, "$(").replace(" ) ", ")")
+    for start, end, _ in reversed(substitution_spans(value)):
+        value = value[:start] + value[end:]
+    return bool(re.search(r"\s", value))
+
+
+def bare_values(word: str, shell: Shell) -> list[str]:
+    """List the values of the unquoted variables in a word.
+
+    Args:
+        word: The word, with the marks of ``mark_literals``.
+        shell: The shell state.
+
+    Returns:
+        The known ones.
+    """
+    found = [m for m in MARKED_VARIABLE.finditer(word) if QUOTED not in m[0]]
+    return [v for m in found if (v := substitute(m[0], shell)) != m[0]]
+
+
+def split_doubt(words: Sequence[str], shell: Shell) -> str:
+    """Tell why the gate can't know into which words the shell splits a command's.
+
+    Args:
+        words: The command's words, with the marks of ``mark_literals``.
+        shell: The shell state.
+
+    Returns:
+        The reason, or an empty string. An unquoted variable is in doubt if
+        its value
+
+        - is empty or starts or ends with a space: quotes next to it, which
+          the words have lost, decide whether a word is left;
+        - holds options: bash splits it, zsh and fish don't;
+        - isn't known, but holds spaces (``Shell.spaced``);
+
+        and any is if the line sets or uses ``IFS``.
+    """
+    for word in words:
+        values = bare_values(word, shell)
+        bare = {m[1] or m[2] for m in MARKED_VARIABLE.finditer(word) if QUOTED not in m[0]}
+        if (
+            any(value != value.strip() or not value or " -" in value for value in values)
+            or (values and any(part.startswith("-") for part in expand_words([word], shell)[1:]))
+            or "IFS" in bare
+            or (bare and "IFS" in shell.variables)
+            or any(expand(f"${name}", shell) == f"${name}" for name in bare & shell.spaced)
+        ):
+            return f"cannot tell how the shell splits {word.translate(MARKS)!r}: write it out"
+    return ""
 
 
 def remember(assignments: Mapping[str, str], shell: Shell) -> None:
@@ -5214,22 +5270,27 @@ def scan_line(
     shell = Shell() if shell is None else shell
     text, masked, heredocs = split_heredocs(command)
     try:
-        tokens = mark_sources(join_directories(tokenize(text, marks=marks)))
+        tokens = join_directories(tokenize(text, marks=marks, quoted=True))
     except ValueError:
         if mentions(GATED_NAMES, text) and mentions(GATED_VERBS, text):
             raise GateError("cannot parse the command") from None
         return Line([], None)
     actions: list[Action] = []
+    shell.printed.update(printed_files(split_operators(tokens)))
+    for doc in heredocs:
+        if doc.expands:
+            shell.printed.update(substituted_files(doc.body))
+    tokens = join_substitutions(tokens)
     commands = command_list(tokens)
     whole_line(commands, tokens, masked, heredocs, shell)
     # Command and process substitutions, also inside double quotes, where the
     # tokenizer keeps them in one word; not inside single quotes
-    substitutions = [(m, text) for m in SUBSTITUTION.finditer(masked)]
-    for m, source in substitutions + [
-        (m, d.body) for d in heredocs if d.expands for m in SUBSTITUTION.finditer(d.body)
-    ]:
-        inner = substitution_text(m, source)
-        if m[3] is None:
+    inners = substitutions(masked, text)
+    nested = Nested(inner for inner, _ in inners)
+    for doc in heredocs:
+        inners += substitutions(doc.body, doc.body) if doc.expands else []
+    for inner, own_shell in inners:
+        if own_shell:
             actions += actions_in(inner, cwd, depth + 1, shell)
         else:
             # ${ cmd; } runs in the line's own shell, like eval
@@ -5249,6 +5310,7 @@ def scan_line(
     functions = FunctionTracker()
     opaque = shell.opaque
     for words, sure, steady in unrolled:
+        actions += nested.actions(cwd, depth, shell)
         functions.step(words)
         if words == ["("]:
             stack.append(cwd)
@@ -5300,10 +5362,11 @@ def scan_line(
         shell.env_change = shell.env_change or changes_env(words)
         ctx = Context(cwd, shell=shell)
         words = strip_wrappers(words, ctx)
-        raw, _ = take_sources(words)
+        raw, words = words, expand_words(words, shell)
         if not words:
             # Assignments on their own stay set for later commands, if they
             # surely run in this shell
+            shell.spaced.update(n for n, v in ctx.env.items() if holds_spaces(v))
             if sure:
                 remember(ctx.env, shell)
             else:
@@ -5311,8 +5374,6 @@ def scan_line(
             shell.ran = shell.ran or counts
             continue
         ctx.env = {name: value.translate(MARKS) for name, value in ctx.env.items()}
-        ctx.variables = frozenset(expand(w, shell) for w in words if w.startswith("$"))
-        words, ctx.sources = take_sources([expand(word, shell) for word in words])
         if hidden_command(words):
             raise GateError(f"cannot tell which command {words[0]!r} runs")
         name = command_name(words[0])
@@ -5321,6 +5382,7 @@ def scan_line(
                 n: expand_tilde(v, cwd)
                 for n, v in filter(None, (assignment(substitute(w, shell)) for w in raw[1:]))
             }
+            shell.spaced.update(n for n, v in assigned.items() if holds_spaces(v))
             flags = "".join(w[1:] for w in words[1:] if w.startswith("-"))
             if name == "export" or "x" in flags:
                 names = (variable_name(w) for w in words[1:] if not w.startswith("-"))
@@ -5364,15 +5426,27 @@ def scan_line(
                 expanded = expand_script(parts[0], shell)
                 actions += scan_script(expanded, cwd, depth + 1, copy.deepcopy(shell)).actions
                 trap_effects(trap, parts[1], shell)
-        elif name == "git":
+        if (
+            name in ("git", "gh", "glab")
+            and not GATED_VERB_WORDS.isdisjoint(words)
+            and (doubt := split_doubt(raw, shell))
+        ):
+            # The commands are read as bash splits them: a denial counts more
+            actions.append(Asked("push", (), name, reason=doubt))
+        if name == "git":
             actions += in_both_places(functools.partial(git_actions, words, depth=depth), ctx, cwd)
-        elif name == "gh":
-            actions += in_both_places(functools.partial(gh_actions, words), ctx, cwd)
-        elif name == "glab":
-            actions += in_both_places(functools.partial(glab_actions, words), ctx, cwd)
+        elif name in ("gh", "glab"):
+            check = functools.partial(gh_actions if name == "gh" else glab_actions, words)
+            ctx.substituted = has_substitution(raw)
+            try:
+                actions += in_both_places(check, ctx, cwd)
+            except GateError as error:
+                # Keep looking: a denial counts more
+                actions.append(Asked("push", (), name, reason=str(error)))
         shell.ran = shell.ran or counts
         shell.switched = shell.switched or (counts and may_switch(words))
     shell.opaque = opaque
+    actions += nested.actions(cwd, depth, shell)
     cwd = None if shell.lost_dir else cwd
     return Line(actions + recheck_traps(traps, cwd, depth, shell), cwd)
 
@@ -5488,23 +5562,139 @@ def merge_effects(shell: Shell, after: Shell) -> None:
         known += [url for url in urls if url not in known]
 
 
-def substitution_text(m: re.Match[str], text: str) -> str:
-    """Get a substitution's command from the command line itself.
+def substitutions(masked: str, text: str) -> list[tuple[str, bool]]:
+    """List the substitutions of a command line that aren't in another one.
 
-    The substitution is found in the masked line (see ``split_heredocs``),
-    where single-quoted text is blanked; its command is read from the
-    line, where it stands at the same place, so that its quotes count.
+    They are found in the masked line (see ``split_heredocs``), where
+    single-quoted text is blanked; their commands are read from the line,
+    where they stand at the same place, so that their quotes count.
 
     Args:
-        m: A match of ``SUBSTITUTION`` in the masked line.
-        text: The command line, as ``split_heredocs`` returns it.
+        masked: The masked line, or a here-document's body.
+        text: The command line, as ``split_heredocs`` returns it, or the body.
 
     Returns:
-        The substitution's command, as its shell reads it (see ``unescape``).
+        Each one's command, as its shell reads it (see ``unescape``), and
+        whether that is a shell of its own (not for ``${ cmd; }``).
     """
-    group = m.lastindex or 1
-    inner = text[m.start(group) : m.end(group)]
-    return unescape(inner) if group == 2 else inner
+    found: list[tuple[str, bool]] = []
+    for start, end, kind in substitution_spans(masked):
+        inner = text[start:end]
+        found.append((unescape(inner) if kind == "`" else inner, kind != "{"))
+    return found
+
+
+def substitution_spans(text: str) -> list[tuple[int, int, str]]:
+    """Find the outermost substitutions in a text.
+
+    Args:
+        text: The text.
+
+    Returns:
+        Where the command of each starts and ends, and ``(``, ````` or
+        ``{`` for its kind.
+    """
+    spans: list[tuple[int, int, str]] = []
+    position = 0
+    while m := SUBSTITUTION.search(text, position):
+        if m.lastindex:
+            spans.append((*m.span(m.lastindex), "`{"[m.lastindex - 1]))
+            position = m.end()
+        else:
+            end = substitution_end(text, m.end())
+            spans.append((m.end(), end, "("))
+            position = end + 1
+    return spans
+
+
+def in_case(text: str) -> bool:
+    """Tell whether a ``)`` after a text ends a pattern of ``case``, not a group.
+
+    Args:
+        text: The group's text before the ``)``.
+
+    Returns:
+        Whether a ``case`` in it is open.
+    """
+    return len(re.findall(r"\bcase\b", text)) > len(re.findall(r"\besac\b", text))
+
+
+def substitution_end(text: str, start: int) -> int:
+    """Find the ``)`` that closes a substitution, past quotes and other parentheses.
+
+    Args:
+        text: The text.
+        start: Where the substitution's command starts.
+
+    Returns:
+        The index of the ``)``, or the text's length if it isn't closed.
+    """
+    for cases in (True, False):
+        # The open quotes and parentheses, and where the text in each starts
+        stack = [(")", start)]
+        i = start
+        while i < len(text):
+            c = text[i]
+            top, inside = stack[-1]
+            if c == "\\":
+                i += 1
+            elif c == '"':
+                stack.append((c, i)) if top != c else stack.pop()
+            elif c == "(" and (top == ")" or text[i - 1] == "$"):
+                stack.append((")", i + 1))
+            elif c == "'" and top == ")":
+                i = max(text.find("'", i + 1), i)
+            elif c == top and not (cases and in_case(text[inside:i])):
+                stack.pop()
+                if not stack:
+                    return i
+            i += 1
+    return len(text)
+
+
+class Nested:
+    """Check a line's quoted substitutions again with the variables the line sets.
+
+    They are checked before the line's own commands, when the values of
+    ``A=...; x="$(gh api $A)"`` aren't known yet, and the words don't tell
+    which command they stand in. So each is checked with every set of values
+    that its variables have in the line.
+
+    Attributes:
+        checked: The values that each substitution was checked with.
+    """
+
+    def __init__(self, inners: Iterable[str]) -> None:
+        """Start with a line's substitutions.
+
+        Args:
+            inners: Their commands.
+        """
+        self.checked: dict[str, set[tuple[str, ...]]] = {i: set() for i in inners if "$" in i}
+
+    def actions(self, cwd: Path | None, depth: int, shell: Shell) -> list[Action]:
+        """Check the substitutions whose variables have new values.
+
+        Args:
+            cwd: The current directory.
+            depth: The nesting depth of the line.
+            shell: The shell state, which stays as it is.
+
+        Returns:
+            The gated actions; one that asks for what can't be told.
+        """
+        actions: list[Action] = []
+        for inner, checked in self.checked.items():
+            names = [m[1] or m[2] for m in VARIABLE.finditer(inner)]
+            values = tuple(shell.variables.get(name, "") for name in names)
+            if values in checked:
+                continue
+            checked.add(values)
+            try:
+                actions += actions_in(inner, cwd, depth + 1, copy.deepcopy(shell))
+            except GateError as error:
+                actions.append(Asked("push", (), "a substitution", reason=str(error)))
+        return actions
 
 
 def unescape(text: str) -> str:
@@ -5810,10 +6000,8 @@ def whole_line(
         is_coproc(c) for c in simple
     )
     loops = any(block_word(c) in LOOP_OPENERS for c, _, _ in commands)
-    docs = any(
-        body_is_code(d.line) or (d.expands and SUBSTITUTION.search(d.body)) for d in heredocs
-    )
-    if (len(simple) > 1 and (together or loops or docs)) or SUBSTITUTION.search(masked):
+    docs = any(body_is_code(d.line) or (d.expands and substitution_spans(d.body)) for d in heredocs)
+    if (len(simple) > 1 and (together or loops or docs)) or substitution_spans(masked):
         shell.compound = True
     if len(simple) > 1 and (together or loops or docs):
         shell.later = True

@@ -200,9 +200,7 @@ def test_may_gate(command: str, expected: bool) -> None:
 )
 def test_substitution_text(command: str, inner: str) -> None:
     """A substitution's command is taken from the text with its quotes."""
-    m = pg.SUBSTITUTION.search(command)
-    assert m is not None
-    assert pg.substitution_text(m, command) == inner
+    assert pg.substitutions(command, command)[0][0] == inner
 
 
 @pytest.mark.parametrize(

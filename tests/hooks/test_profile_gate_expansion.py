@@ -280,10 +280,10 @@ def test_eval_that_sets_two_values_loses_the_variable(repo: Path, config: Path) 
 
 def test_a_script_that_one_reading_cant_tell_asks(repo: Path, config: Path) -> None:
     """Where one reading can't be told, an ask stands for it, and the directory is unknown."""
-    result = run("C='origin feat'; bash -c 'git push $C'", repo, config)
+    result = run("C=\"origin fe'at\"; bash -c 'git push $C'", repo, config)
     assert result is not None
     assert result[0] == "ask", result
-    shell = pg.Shell(variables={"C": "origin feat"})
+    shell = pg.Shell(variables={"C": "origin fe'at"})
     line = pg.scan_script("git push $C", repo, 1, shell)
     assert [type(a) is pg.Asked for a in line.actions] == [False, True]
     assert line.cwd is None

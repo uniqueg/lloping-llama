@@ -293,20 +293,23 @@ def overrides_method(options: Mapping[str, list[str]], endpoint: str) -> bool:
 
 
 def holds_arguments(word: str) -> bool:
-    """Tell whether an unexpanded word stands for a call's arguments, not its endpoint.
+    """Tell whether an unexpanded word may stand for several arguments of a call.
 
     ``gh api "${ARGS[@]}"`` and ``gh api $ARGS`` may hold a method; ``gh api
     "$URL"`` holds an endpoint and is a read.
 
     Args:
-        word: The word where the endpoint should be.
+        word: One of the call's words.
 
     Returns:
-        Whether it is a whole array (``${X[@]}``) or a variable named for
-        arguments (``$ARGS``, ``$API_OPTS``, ``$flags``).
+        Whether it holds a whole array (``${X[@]}``), all arguments of a
+        function (``$@``) or what ``xargs`` appends, or is a variable named
+        for arguments (``$ARGS``, ``$API_OPTS``, ``$flags``).
     """
     name = r"(?:\w*_)?(?:args?|arguments|opts?|options|flags|params)"
-    return bool(re.fullmatch(rf"\$(?:\{{\w+\[[@*]\]\}}|\{{?{name}\}}?)", word, re.IGNORECASE))
+    several = r"\$[@*]|\$\{(?:\w+\[)?[@*]|`xargs input`[.]{3}"
+    named = re.fullmatch(rf"\$\{{?{name}\}}?", word, re.IGNORECASE)
+    return bool(named or re.search(several, word))
 
 
 def check_api_expanded(
