@@ -26,6 +26,7 @@ import os
 import re
 import shlex
 from collections.abc import Iterable, Sequence
+from pathlib import Path
 
 from profile_gate_common import COMMENT, command_name
 from profile_gate_syntax import OPERATOR_CHARS, QUOTED, SEPARATORS, split_operators
@@ -35,7 +36,7 @@ FILE_READERS = frozenset({"base64", "bat", "cat", "fold", "head", "less", "more"
     *("paste", "rev", "sort", "strings", "tac", "tail", "uniq", "xxd", "zcat")
 }
 # Commands that print parts of the files after their script or pattern
-FILTERS = frozenset({"awk", "cut", "dd", "egrep", "grep", "jq", "rg", "sed", "yq"})
+FILTERS = frozenset({"awk", "cut", "dd", "egrep", "grep", "jq", "rg", "sed", "xargs", "yq"})
 # Options whose value is a count: -n 5, --lines 5, and a cluster (tail -fn 5)
 COUNT_OPTION = re.compile(r"-[a-zA-Z]*[nc]|--lines|--bytes")
 # A count (5, +3, 1k), or a file descriptor before a redirection
@@ -67,6 +68,8 @@ def printed_files(parts: Iterable[str]) -> list[str]:
     Returns:
         The words after each of ``FILE_READERS`` and ``FILTERS`` up to the
         end of its command, except options, and the target of every ``<``, as written;
+        a command in a variable (``$C file``) counts as a filter, with its
+        own word, which may hold the file;
         also those of substitutions in quoted words. A word too many (the
         target of a ``>``) only makes the gate stricter.
     """
@@ -94,6 +97,9 @@ def printed_files(parts: Iterable[str]) -> list[str]:
             files.append(FILTER_WORD + part)
         reading = reading or command_name(part) in FILE_READERS
         filtering = filtering or command_name(part) in FILTERS
+        if part.startswith("$") and (not previous or previous in SEPARATORS):
+            filtering = True
+            files.append(FILTER_WORD + part)
         previous = part
     return files
 
@@ -145,41 +151,46 @@ def has_substitution(words: Sequence[str]) -> bool:
     )
 
 
-def file_names(words: Iterable[str]) -> list[str]:
+def file_names(words: Iterable[str], cwd: Path | None) -> list[str]:
     """Get the names that the words found by ``printed_files`` may stand for.
 
     Args:
         words: The words, expanded.
+        cwd: The current directory, or None if unknown.
 
     Returns:
         Each word and, if it holds spaces, each part of it, since a variable
         may hold several names; no counts, and of a filter's arguments only
-        absolute paths of files.
+        those that are files (``dd``'s without ``if=``).
     """
     names: list[str] = []
     for word in words:
         text = word.lstrip(COUNT_WORD + FILTER_WORD)
-        for name in dict.fromkeys([text, *text.split()]):
+        for given in dict.fromkeys([text, *text.split()]):
+            name = given.removeprefix("if=") if word.startswith(FILTER_WORD) else given
             if (
                 COUNT.fullmatch(name)
                 or (word.startswith(COUNT_WORD) and "$" in name)
-                or (word.startswith(FILTER_WORD) and not _is_file(name))
+                or (word.startswith(FILTER_WORD) and not _is_file(name, cwd))
             ):
                 continue
             names.append(name)
     return names
 
 
-def _is_file(name: str) -> bool:
+def _is_file(name: str, cwd: Path | None) -> bool:
     """Tell whether an argument of a filter is a file and not its script.
 
     Args:
         name: The argument.
+        cwd: The current directory; if None, only absolute paths and those
+            from ``~`` count.
 
     Returns:
-        Whether it is the absolute path (or one from ``~``) of a file.
+        Whether it is the path of a file.
     """
-    return name.startswith(("/", "~")) and os.path.isfile(os.path.expanduser(name))
+    path = os.path.expanduser(name)
+    return (cwd is not None or os.path.isabs(path)) and os.path.isfile(Path(cwd or "/", path))
 
 
 def join_substitutions(tokens: Sequence[str]) -> list[str]:

@@ -340,6 +340,9 @@ LITERAL_PREFIXES = KEYWORDS | GROUP_PREFIXES | {"command", "exec", "env", "nohup
 GIT_PATH_OPTIONS = frozenset({"-C", "--git-dir", "--work-tree"})
 # Most commands that the ``for`` loops of a command line may add by unrolling
 MAX_LOOP_COMMANDS = 256
+# Checks of quoted substitutions with other values of their variables, in a
+# whole command line: they multiply with each nesting level
+MAX_RECHECKS = 200
 # Commands that change the working directory
 DIR_CHANGERS = frozenset({"cd", "pushd", "popd"})
 # Words that may stand before ``function`` (``time``, ``!``, ``then``, ...)
@@ -373,7 +376,11 @@ GITHUB_SSH_HOSTS = frozenset({"github.com", "ssh.github.com"})
 # A host name that may be passed to ssh -G
 SSH_HOST = re.compile(r"[A-Za-z0-9_.][A-Za-z0-9_.-]*")
 VARIABLE = re.compile(r"\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))")
-# The same with the marks after the name, which go with it
+# An argument of a function or script, which bash splits if it isn't quoted
+FUNCTION_ARGUMENT = re.compile(r"\$(?:[1-9]|\{[1-9]\d*\})")
+# Any expansion in a field ($1, ${x:0:9}, ${x[0]}), and what xargs fills in
+FIELD_EXPANSION = re.compile(rf"\$[\w{{@*]|{XARGS_INPUT}")
+# The same as VARIABLE with the marks after the name, which go with it
 MARKED_VARIABLE = re.compile(rf"{VARIABLE.pattern}{NAME_END}?{QUOTED}?")
 
 GH_PR_MERGE_VALUE_OPTIONS = frozenset(
@@ -750,6 +757,8 @@ class Shell:
             standard input or a substitution's output may send any of them.
         spaced: Variables that some assignment of the line gives a value with
             spaces, or one the gate doesn't follow (``A+=...``).
+        rechecks: The number of repeated checks of substitutions (see
+            ``Nested``), one count for the line and all shells in it.
     """
 
     variables: dict[str, str] = field(default_factory=dict)
@@ -774,6 +783,7 @@ class Shell:
     anywhere: bool = False
     printed: set[str] = field(default_factory=set)
     spaced: set[str] = field(default_factory=set)
+    rechecks: Rechecks = field(default_factory=lambda: Rechecks())
 
 
 class Block(NamedTuple):
@@ -3293,6 +3303,10 @@ def api_actions(
     actions: list[Action] = []
     unread = [a for a in args if holds_arguments(a) or OPEN_EXPANSION.search(a)]
     unread += [p for p in positionals if HIDDEN_OPTION.search(p)]
+    # The endpoint is one word: another that isn't known may be an option
+    several = len(positionals) > 1
+    unread += [p for p in positionals if FUNCTION_ARGUMENT.fullmatch(p)]
+    unread += [p for p in positionals if several and p.startswith(("$", "`"))]
     if unread:
         reason = f"cannot tell what the api call does: {unread[0]!r} may hold a method"
         actions.append(Asked("push", (), "an api call", reason=reason))
@@ -3454,8 +3468,8 @@ def body_file_denials(options: Mapping[str, list[str]], ctx: Context) -> list[Ac
     gh reads ``-F key=@file`` and ``--input file`` and sends their content,
     so a file elsewhere (``~/.ssh``, ``/etc``, a dotfile) may leak a secret.
     The same holds for every file that the line prints (``Shell.printed``)
-    if the call reads its standard input or a field holds a substitution or
-    an unknown variable.
+    if the call reads its standard input or a field holds a substitution, an
+    unknown variable or what ``xargs`` fills in.
     A file name the gate can't expand (``$D/$i.md`` in a loop) passes in an
     allowed folder named literally; a folder it can't expand is denied.
 
@@ -3478,10 +3492,11 @@ def body_file_denials(options: Mapping[str, list[str]], ctx: Context) -> list[Ac
     ]
     paths += option_values(options, "--input")
     fields = option_values(options, *GH_API_FIELD_OPTIONS)
-    # A variable the gate can't tell may hold what a substitution printed
-    unknown = any(VARIABLE.search(value) for value in fields)
+    # An expansion the gate can't tell may hold what a substitution printed
+    unknown = any(FIELD_EXPANSION.search(value) for value in fields)
     if ctx.substituted or unknown or STDIN_PATHS.intersection(paths):
-        paths += file_names(expand(f, ctx.shell) for f in sorted(ctx.shell.printed))
+        printed = (expand(f, ctx.shell) for f in sorted(ctx.shell.printed))
+        paths += file_names(printed, ctx.cwd)
     for value in option_values(options, "-F", "--field"):
         if "=" not in value and value.startswith(("$", "`")):
             what = f"gh api with the field {value}"
@@ -5554,7 +5569,7 @@ def merge_effects(shell: Shell, after: Shell) -> None:
         old, new = getattr(shell, f.name), getattr(after, f.name)
         if isinstance(old, set):
             old |= new
-        elif not isinstance(old, dict):
+        elif isinstance(old, int):
             # Flags and the count of unrolled commands
             setattr(shell, f.name, max(old, new))
     for name, urls in after.remotes.items():
@@ -5652,13 +5667,28 @@ def substitution_end(text: str, start: int) -> int:
     return len(text)
 
 
+class Rechecks:
+    """A count that copies of a shell state share.
+
+    Attributes:
+        count: The count.
+    """
+
+    count = 0
+
+    def __deepcopy__(self, _: dict[int, object]) -> Rechecks:
+        """Keep one count for all copies."""
+        return self
+
+
 class Nested:
     """Check a line's quoted substitutions again with the variables the line sets.
 
     They are checked before the line's own commands, when the values of
     ``A=...; x="$(gh api $A)"`` aren't known yet, and the words don't tell
     which command they stand in. So each is checked with every set of values
-    that its variables have in the line.
+    that its variables have in the line, up to ``MAX_RECHECKS``; beyond, an
+    action that asks stands for the rest, which hides no denial.
 
     Attributes:
         checked: The values that each substitution was checked with.
@@ -5690,6 +5720,10 @@ class Nested:
             if values in checked:
                 continue
             checked.add(values)
+            shell.rechecks.count += 1
+            if shell.rechecks.count > MAX_RECHECKS:
+                reason = "the command sets the variables of its substitutions too often to check"
+                return [*actions, Asked("push", (), "a substitution", reason=reason)]
             try:
                 actions += actions_in(inner, cwd, depth + 1, copy.deepcopy(shell))
             except GateError as error:
