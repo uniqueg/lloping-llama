@@ -91,24 +91,19 @@ from profile_gate_guards import (
     is_temp_root,
     is_temp_root_word,
     kube_denial,
-    names_file,
     shared_target,
     temp_denial,
 )
 from profile_gate_input import (
-    COUNT_WORD,
-    EXPANSION,
     FILTER_FILE,
-    FILTER_WORD,
     PLAIN,
     PROCESS,
-    Written,
     feeders,
     file_names,
     has_substitution,
     join_substitutions,
+    printed_files,
     program,
-    sent_files,
     substituted_files,
     written_files,
 )
@@ -768,13 +763,14 @@ class Shell:
             which may run after any command of the line, so that
             ``any_switches`` counts for it too.
         printed: Files that the line prints or reads with ``<``, as written
-            (see ``printed_files``): a ``gh api`` call that sends its
+            (see ``printed_files``): a ``gh api`` call that sends a file, its
             standard input or a substitution's output may send any of them.
+        read_in: The directories in which the line's commands read files.
         fed: Programs whose output may reach a ``gh api`` call's standard
             input, but whose output the gate can't tell (see ``feeders``).
         written: Words that may name a file that the line writes, each with
-            whether the gate can't tell what goes into it, and the files that
-            do (see ``written_files`` and ``writers``).
+            whether the gate can't tell what goes into it (see
+            ``written_files`` and ``written_words``).
         spaced: Variables that some assignment of the line gives a value with
             spaces, or one the gate doesn't follow (``A+=...``).
         rechecks: The number of repeated checks of substitutions (see
@@ -803,7 +799,8 @@ class Shell:
     anywhere: bool = False
     printed: set[str] = field(default_factory=set)
     fed: set[str] = field(default_factory=set)
-    written: set[Written] = field(default_factory=set)
+    read_in: set[Path | None] = field(default_factory=set)
+    written: set[tuple[str, bool]] = field(default_factory=set)
     spaced: set[str] = field(default_factory=set)
     rechecks: Rechecks = field(default_factory=lambda: Rechecks())
 
@@ -3554,59 +3551,7 @@ def body_files(options: Mapping[str, list[str]]) -> list[str]:
     return named + option_values(options, "--input")
 
 
-def printed_names(words: Iterable[str], shell: Shell) -> list[str]:
-    """Expand the words of files that the line prints (``Shell.printed``).
-
-    Args:
-        words: The words.
-        shell: The shell state.
-
-    Returns:
-        The words. A filter's file (``FILTER_FILE``) counts here only if it
-        stays unknown: like a reader's file, it is then in an unknown folder.
-    """
-    names: list[str] = []
-    for word in sorted(words):
-        given = word.removeprefix(FILTER_FILE)
-        if given == word or EXPANDING.search(substitute(given, shell)):
-            names.append(expand(given, shell))
-    return names
-
-
-def writers(path: str, ctx: Context) -> list[tuple[bool, frozenset[str]]]:
-    """Find what earlier commands of the line write into a file (``Shell.written``).
-
-    Args:
-        path: The file, as the call or a command names it.
-        ctx: The call's context.
-
-    Returns:
-        For each command that may write it, whether the gate can't tell what
-        (otherwise it is the line's own text or files that the line prints),
-        and the words of the files that go into it.
-    """
-    if not ctx.shell.compound or path in STDIN_PATHS:
-        return []
-    target = os.path.join(ctx.cwd or "/", os.path.expanduser(path))
-    # Named inside a script (python3 -c "open('b.json', 'w')")
-    inside = re.compile(rf"(?<![\w./-])(?:{re.escape(path)}|{re.escape(target)})(?![\w-])")
-    found: list[tuple[bool, frozenset[str]]] = []
-    for word, unknown, sources, by in ctx.shell.written:
-        runs = expand(by, ctx.shell)
-        if by and command_name(runs) in PLAIN - {"sed"}:
-            continue
-        name = expand(word, ctx.shell)
-        named = name == path or names_file(name, target, ctx.cwd)
-        if unknown and not named:
-            full = os.path.normpath(os.path.join(ctx.cwd or "/", os.path.expanduser(name)))
-            copied = "*" in name and fnmatch.fnmatchcase(os.path.normpath(target), full)
-            named = copied or bool(inside.search(name))
-        if named:
-            found.append((unknown, frozenset(ctx.shell.printed) if sources is None else sources))
-    return found
-
-
-def sent_words(options: Mapping[str, list[str]], ctx: Context) -> set[str]:
+def printed_paths(options: Mapping[str, list[str]], ctx: Context) -> list[tuple[str, Path | None]]:
     """List the files whose content the line's commands may pass on to a ``gh api`` call.
 
     Args:
@@ -3614,42 +3559,61 @@ def sent_words(options: Mapping[str, list[str]], ctx: Context) -> set[str]:
         ctx: The command's context.
 
     Returns:
-        The words (see ``printed_files``): every file that the line prints if
-        the call reads its standard input or a field holds a substitution, an
-        unknown variable or what ``xargs`` fills in; and the files that go
-        into a file that the line writes first and the call sends.
+        If the call sends a file, its standard input or a field with a
+        substitution, an unknown variable or what ``xargs`` fills in: every
+        file that the line prints (``Shell.printed``), with each directory
+        that it may be relative to. A filter's file (``FILTER_FILE``) counts
+        here only if it stays unknown: like a reader's file, it is then in an
+        unknown folder.
     """
-    paths = body_files(options)
     fields = option_values(options, *GH_API_FIELD_OPTIONS)
     # An expansion the gate can't tell may hold what a substitution printed
     unknown = any(FIELD_EXPANSION.search(value) for value in fields)
-    words: set[str] = set()
-    if ctx.substituted or unknown or STDIN_PATHS.intersection(paths):
-        words |= ctx.shell.printed
-    todo = paths + word_names(words, ctx.shell)
-    seen: set[str] = set()
-    while todo:
-        path = todo.pop()
-        if path in seen:
-            continue
-        seen.add(path)
-        for _, sources in writers(path, ctx):
-            words |= sources
-            todo += word_names(sources, ctx.shell)
-    return words
+    if not (ctx.substituted or unknown or body_files(options)):
+        return []
+    names: list[str] = []
+    for word in sorted(ctx.shell.printed):
+        given = word.removeprefix(FILTER_FILE)
+        if given == word or EXPANDING.search(substitute(given, ctx.shell)):
+            names.append(expand(given, ctx.shell))
+    # An unknown directory comes last: a denial counts more
+    folders = sorted({ctx.cwd, *ctx.shell.read_in}, key=lambda folder: (folder is None, folder))
+    return [(name, folder) for folder in folders for name in file_names(names, folder)]
 
 
-def word_names(words: Iterable[str], shell: Shell) -> list[str]:
-    """Get the names that words of printed files may stand for, whether or not they exist yet.
+def written_words(ctx: Context) -> tuple[str, str]:
+    """Expand the words that may name a file the line writes (``Shell.written``).
 
     Args:
-        words: The words (see ``printed_files``).
-        shell: The shell state.
+        ctx: The call's context.
 
     Returns:
-        The words, expanded and without their marks.
+        The words of commands whose output the gate can't tell, and those of
+        commands that write the line's own text or files that count as
+        printed, one per line; empty if nothing may run before the call.
     """
-    return [expand(w.lstrip(COUNT_WORD + FILTER_WORD + FILTER_FILE), shell) for w in words]
+    words = sorted(ctx.shell.written) if ctx.shell.compound else []
+    unknown, known = (
+        "\n".join(expand(word, ctx.shell) for word, doubt in words if doubt is wanted)
+        for wanted in (True, False)
+    )
+    return unknown, known
+
+
+def names_word(path: str, words: str) -> bool:
+    """Tell whether words hold a file's name.
+
+    Args:
+        path: The file.
+        words: The words (see ``written_words``).
+
+    Returns:
+        Whether they do, whatever the folder (``--output=n.md``, ``-on.md``,
+        ``open('n.md', 'w')``); never for standard input.
+    """
+    name = re.escape(os.path.basename(path))
+    pattern = rf"(?:(?<![\w.-])|(?<!\S)-\w*){name}(?![\w-])"
+    return path not in STDIN_PATHS and bool(re.search(pattern, words))
 
 
 def body_file_asks(
@@ -3664,10 +3628,10 @@ def body_file_asks(
 
     Returns:
         An action that asks if an earlier command of the line writes a file
-        that the call sends, itself or through other commands
-        (``sent_words``), and either the gate can't tell what (``writers``)
-        or the file may hold a GraphQL query, or if a program feeds the
-        call's standard input (``Shell.fed``); else nothing.
+        that the call may send (see ``printed_paths``) and either the gate
+        can't tell what (``written_words``) or the file may hold a GraphQL
+        query, or if a program feeds the call's standard input
+        (``Shell.fed``); else nothing.
     """
     paths = body_files(options)
     queries: list[str] = []
@@ -3676,11 +3640,9 @@ def body_file_asks(
         queries = [f.removeprefix("query=@") for f in fields if f.startswith("query=@")]
         queries += option_values(options, "--input")
     reason = ""
-    # A name in an unknown folder is denied anyway, or not a file
-    passed = (n for n in word_names(sent_words(options, ctx), ctx.shell) if n[:1] != "$")
-    for path in sorted({*paths, *passed}):
-        how = writers(path, ctx)
-        if any(unknown for unknown, _ in how) or (how and path in queries):
+    unknown, known = written_words(ctx)
+    for path in sorted({*paths, *(name for name, _ in printed_paths(options, ctx))}):
+        if names_word(path, unknown) or (path in queries and names_word(path, known)):
             reason = (
                 f"an earlier command in the same line may write {path!r}, which gh api sends:"
                 " write it in a command of its own"
@@ -3702,7 +3664,7 @@ def body_file_denials(options: Mapping[str, list[str]], ctx: Context) -> list[Ac
     gh reads ``-F key=@file`` and ``--input file`` and sends their content,
     so a file elsewhere (``~/.ssh``, ``/etc``, a dotfile) may leak a secret.
     The same holds for the files whose content other commands of the line
-    may pass on to the call (``sent_words``).
+    may pass on to the call (``printed_paths``).
     A file name the gate can't expand (``$D/$i.md`` in a loop) passes in an
     allowed folder named literally; a folder it can't expand is denied.
 
@@ -3718,8 +3680,7 @@ def body_file_denials(options: Mapping[str, list[str]], ctx: Context) -> list[Ac
         GateError: If the shell may expand a file's path to several words, or
             a relative path has no working directory.
     """
-    paths = body_files(options)
-    paths += file_names(printed_names(sent_words(options, ctx), ctx.shell), ctx.cwd)
+    paths = [(path, ctx.cwd) for path in body_files(options)] + printed_paths(options, ctx)
     for value in option_values(options, "-F", "--field"):
         if "=" not in value and value.startswith(("$", "`")):
             what = f"gh api with the field {value}"
@@ -3728,7 +3689,8 @@ def body_file_denials(options: Mapping[str, list[str]], ctx: Context) -> list[Ac
                 f"and the file's folder out (-F body=@{CLAUDE_TMP}/<name>)"
             )
             return [Denied("push", (), what, reason=reason)]
-    for path in paths:
+    roots = file_roots()
+    for path, cwd in dict.fromkeys(paths):
         if path in STDIN_PATHS or path == "/dev/null" or path == PROCESS.translate(MARKS):
             continue
         folder, _, base = path.rpartition("/")
@@ -3749,10 +3711,9 @@ def body_file_denials(options: Mapping[str, list[str]], ctx: Context) -> list[Ac
             raise GateError(f"cannot tell what gh does: the shell may expand {path!r}")
         name = os.path.expanduser(path) if path.startswith("~") else path
         if not os.path.isabs(name):
-            if ctx.cwd is None:
+            if cwd is None:
                 raise GateError(f"cannot tell which file gh api sends: {path!r} is relative")
-            name = str(ctx.cwd / name)
-        roots = file_roots()
+            name = str(cwd / name)
         for candidate in (Path(os.path.abspath(name)), Path(os.path.realpath(name))):
             hidden = {p for p in candidate.parts[:-1] if p.startswith(".")} - BODY_HIDDEN_ALLOWED
             inside = any(candidate.is_relative_to(root) for root in roots)
@@ -3840,7 +3801,11 @@ def input_sets(path: str, keys: frozenset[str], ctx: Context) -> bool:
         body = json.loads(read_body(path, ctx))
     except (GateError, ValueError):
         return True
-    return not isinstance(body, dict) or not keys.isdisjoint(body) or bool(writers(path, ctx))
+    return (
+        not isinstance(body, dict)
+        or not keys.isdisjoint(body)
+        or any(names_word(path, words) for words in written_words(ctx))
+    )
 
 
 def read_body(path: str, ctx: Context) -> str:
@@ -5527,6 +5492,7 @@ def scan_line(
     if depth > MAX_DEPTH:
         raise GateError("the command nests too deeply to check")
     shell = Shell() if shell is None else shell
+    start = cwd
     text, masked, heredocs = split_heredocs(command)
     try:
         tokens = join_directories(tokenize(text, marks=marks, quoted=True))
@@ -5536,17 +5502,14 @@ def scan_line(
         return Line([], None)
     actions: list[Action] = []
     parts = split_operators(tokens)
-    shell.printed.update(sent_files(parts))
+    shell.printed.update(printed_files(parts))
     shell.fed.update(feeders(parts))
-    # What a here-document's expansions print may go into any file
-    whole = any(doc.expands and EXPANSION.search(doc.body) for doc in heredocs)
-    written = written_files(parts)
-    shell.written.update(w._replace(sources=None) if whole else w for w in written)
+    shell.written.update(written_files(parts))
     for doc in heredocs:
         if doc.expands:
             shell.printed.update(substituted_files(doc.body))
         if is_script(doc.line):
-            shell.written.add(Written(doc.body, True))
+            shell.written.add((doc.body, True))
     tokens = join_substitutions(tokens)
     commands = command_list(tokens)
     whole_line(commands, tokens, masked, heredocs, shell)
@@ -5644,6 +5607,9 @@ def scan_line(
         if hidden_command(words):
             raise GateError(f"cannot tell which command {words[0]!r} runs")
         name = command_name(words[0])
+        # A substitution is first read without the line's cd: only its own counts
+        if (depth == 0 or cwd != start) and any(printed_files(raw)):
+            shell.read_in.add(cwd)
         if name in ("export", "declare", "typeset", "local", "readonly"):
             assigned = {
                 n: expand_tilde(v, cwd)

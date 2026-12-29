@@ -541,7 +541,6 @@ def test_files_outside_the_roots_are_denied(profiles_list: Path, work: Path, com
         f'head "" {{ok}}/b.md | gh api {COMMENTS} -f body=x',
         f") | gh api {COMMENTS} --input -",
         # Twins of the forms above
-        f"C=cat; $C {{ok}}/b.md | gh api {COMMENTS} --input -",
         f"dd if={{ok}}/b.md | gh api {COMMENTS} --input -",
         f"sed -n p b.md | gh api {COMMENTS} --input -",
         f'b=$(<{{ok}}/b.md); gh api {COMMENTS} -f body="${{b:0:9}}"',

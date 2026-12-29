@@ -396,26 +396,34 @@ the folder literally. A body file the shell may expand to several words (`@/tmp/
 and so does a relative path when the hook gets no working directory. A whole field in an unknown
 variable (`-F "$FIELD"`) is denied, since it may name a file.
 
-Files that reach a call another way follow the same folder rule. If a call reads its standard input
-(`--input -`, `-F body=@-`), or a field holds a substitution or an unknown expansion
-(`-f body="$(cat notes.md)"`), every file that the line prints or reads with `<` must lie in a
-root, wherever it stands: the gate doesn't work out which command feeds the call. So `cat
-<file elsewhere>; echo x | gh api ... --input -` is denied, too; run the two in separate commands.
-Readers such as `cat`, `head`, `tail` and `base64` count, and so do filters such as `grep`, `jq`,
-`sed` and `awk` where an argument names an existing file, or stands where a file goes and isn't
-expanded (`jq -Rs . "$F"`; their scripts, patterns and option values don't count). Standard input
-without such a file, a here-document and `--input /dev/null` pass.
+The same line can pass a file on to a call in many ways, and the gate doesn't work out which command
+feeds which. If a call sends a body file, its standard input (`--input -`, `-F body=@-`) or a field
+with a substitution or an unknown expansion (`-f body="$(cat notes.md)"`), every file that the line
+prints, reads with `<` or copies must lie in a root, wherever it stands and whether or not it has to
+do with the call. So `cat <file elsewhere>; gh api ... -F body=@/tmp/claude-<uid>/n.md` is denied,
+too: run the two in separate commands. These count:
+
+- all files of readers such as `cat`, `head`, `tail`, `sort` and `base64`, and all paths of `cp`,
+  `mv`, `ln`, `install`, `rsync` and `scp`, the copy included;
+- of filters such as `grep`, `jq`, `sed`, `awk` and `dd`, the arguments that name an existing file, or
+  that stand where a file goes and aren't expanded (`jq -Rs . "$F"`); their scripts, patterns and
+  option values don't.
+
+A relative path counts in the call's directory and in each one in which the line reads files. Standard
+input without such a file, a here-document and `--input /dev/null` pass.
 
 The gate can't tell what other programs print or write, so these calls ask:
 
 - the call reads its standard input (or `<(...)`) from a program that isn't a known reader, filter
   or `echo` and the like (`git show HEAD:x | gh api ... --input -`);
-- an earlier command of the line may write the body file, or a file that a reader passes on to the
-  call: such a program names the file, prints into it or copies a file of its name into its folder
-  (`cp <file> n.md && gh api ... -F body=@n.md`), or any command writes a file that decides what the
-  call does (a GraphQL query, the `--input` body of a release edit). Write the file in a command of
-  its own. A file written from the line's own text (`printf 'Done.' > n.md`, a here-document)
-  passes, and where a reader or filter writes it, the files that it reads follow the folder rule.
+- an earlier command of the line runs such a program that may write a file of the same name as the
+  body file, or as a file that the line prints: it names the file, in any folder, or prints into it
+  (`git show HEAD:x > n.md; gh api ... -F body=@n.md`);
+- any earlier command writes a file that decides what the call does (a GraphQL query, the `--input`
+  body of a release edit).
+
+Write the file in a command of its own. A file written from the line's own text (`printf 'Done.' >
+n.md`, a here-document) passes.
 
 For `glab api`, files aren't checked.
 
@@ -1268,7 +1276,7 @@ first three):
   `find -exec`, `ssh`);
 - a value built by a shell feature it doesn't follow (`${V:-x}`, `read`, `printf -v`);
 - an unquoted variable inside an endpoint whose value it can't know, if that value holds options;
-- what a program prints into a field (`-f body="$(<program>)"`), body files written by a script that
+- what a program prints into a field (`-f body="$(<program>)"`), body files written by a program that
   doesn't name them in the line, and files copied into a root in an earlier command or changed
   between the check and the call;
 - `gh api` writes to routes without a word the gate takes for settings or access (see [Hard
