@@ -25,7 +25,8 @@ argument-hint: <what to build or fix>
      PR body.
 3. Test first: add or extend a test that fails for the right reason.
    A tool that deletes data needs a design review before code: see "Tools that delete data" in
-   the `implement-issue` skill.
+   the `implement-issue` skill. A new or redesigned security-critical part (auth, access control and
+   the like) needs a design the owner approved before code; link it in the PR body.
 4. Implement the smallest change that passes. Follow the surrounding style; no drive-by refactors.
    Before you write code, workflows, charts or specs, run
    `conventions-for <repo> <base> --path <file>...` with the files you will touch and read the
