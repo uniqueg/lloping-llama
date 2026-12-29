@@ -28,6 +28,10 @@ PR bodies, Python and TypeScript style)
 Body files, review threads (bin/pr-reply),  skills/implement-issue/SKILL.md, "GitHub and GitLab
 CI iterations, Sourcery, glab commands      recipes"
 Hand-back of agents, time box               skills/implement-issue/SKILL.md, step 8 and after 9
+Merge check (bin/pr-mergeable)              skills/implement-issue/SKILL.md, step 9
+Design review of tools that delete data     skills/implement-issue/SKILL.md, "Tools that delete data"
+What goes into a PR body (declined          conventions/pull-requests.md (K-PRBODY)
+findings, open questions, lane, merge gate)
 Missing test levels or docs                 skills/software-engineer/SKILL.md, step 2
 Release steps                               Releases (docs/releases.md)
 GitHub API pitfalls                         Gotchas (docs/gotchas.md), "gh and GitHub"
