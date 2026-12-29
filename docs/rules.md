@@ -141,7 +141,7 @@ nobody waits for, take the normal way.
 
 What may be handed over:
 
-- a self-contained one-off script, or
+- a self-contained one-off script, where no runbook holds the step (see `K-RUNBOOK`), or
 - a runbook script at a pinned commit that is pushed: the to-do names the full commit hash, never a
   branch.
 
