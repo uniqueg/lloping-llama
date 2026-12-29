@@ -124,9 +124,10 @@ hard rules, merge rights
 - PRs take the [light lane](reviewers.md#light-lane): the author reads the diff, and the PR body
   says "light lane" and gives the setting as the reason.
 - The adversarial-reviewer, alone, still reviews changes to security (secrets, access, input
-  validation, release workflows), permissions, hooks, the profile gate, and agents' rules, settings
-  and profiles. This list replaces the coding workflow's "always fully reviewed" list, so e.g.
-  Dockerfiles, Helm charts and dependency manifests get no reviewer.
+  validation, release workflows), permissions, hooks, the profile gate, tools that delete data
+  (their design first), and agents' rules, settings and profiles. This list replaces the coding
+  workflow's "always fully reviewed" list, so e.g. Dockerfiles, Helm charts and dependency
+  manifests get no reviewer.
 - A release that another project needs still goes through all the checks of
   [Releases](releases.md).
 - Not waiting for automated reviews doesn't mean ignoring them: threads that are open when the PR

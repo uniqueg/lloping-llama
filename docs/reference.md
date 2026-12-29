@@ -67,9 +67,8 @@ syncs the to-do board, updates the project's state and decision records, saves m
 learnings, moves paused issues on the GitHub boards, checks that nothing is left, sends a push
 notification, and reports what waits on whom, ending with one startup message to paste into the next
 session (usually "Catch me up"). It writes no handover notes: it leaves everything where "Catch me up" in the next
-session can find it (the state record, the boards, the open PRs); the rules' catch-up line doesn't
-list those sources yet (a planned rules change). It acts only on this session's agents and
-clones.
+session finds it (the state record, the boards, the open PRs). It acts only on this session's
+agents and clones.
 
 `align-repo` ships `scripts/export-settings.sh` (read-only export of repository settings, run by the
 repository owner) and `scripts/bulk-template.sh` (a resumable, dry-run-by-default skeleton for bulk
