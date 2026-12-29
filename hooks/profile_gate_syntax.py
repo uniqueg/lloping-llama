@@ -15,6 +15,8 @@ from collections.abc import Sequence
 
 # Tokens that end a simple command
 SEPARATORS = frozenset({"&&", "||", ";", ";;", "|", "|&", "&", "\n", "(", ")"})
+# Follows a $name in double quotes (see ``profile_gate.mark_literals``)
+QUOTED = "\x04"
 # Characters of shell operators, and the operators in a token that shlex joined
 OPERATOR_CHARS = frozenset("();<>|&\n")
 OPERATOR = re.compile(r"&&|\|\||;;|\|&|[<>]+&?|&>|[;&|()\n]")

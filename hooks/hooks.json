@@ -28,7 +28,8 @@
           {
             "type": "command",
             "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/slack_send_guard.py\" || exit 2",
-            "timeout": 10
+            "timeout": 10,
+            "onFailure": "block"
           }
         ]
       },
@@ -38,7 +39,8 @@
           {
             "type": "command",
             "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/profile-gate\"",
-            "timeout": 60
+            "timeout": 60,
+            "onFailure": "block"
           }
         ]
       },

@@ -53,9 +53,10 @@ Put scratch files in one uniquely named directory
 its full name: the temporary folder is shared with other sessions.
 
 Never start the application under review outside a test cluster or
-container, and run every command with `KUBECONFIG` unset or pointing to an
-empty file: an app can load a kubeconfig or other credentials on its own and
-act on a real cluster. Stub external tools as executables first in `PATH`,
+container, and run every command with `KUBECONFIG` pointing to an empty
+file, never unset (tools then fall back to the user's default login): an app
+can load a kubeconfig or other credentials on its own and act on a real
+cluster. Stub external tools as executables first in `PATH`,
 not as shell functions.
 
 ## Output

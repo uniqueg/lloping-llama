@@ -314,7 +314,8 @@ slack_send_guard.py  PreToolUse  mcp__.*__slack_(send|schedule)_message$    pyth
                                                                             or _PEOPLE
 ```
 
-The guard denies Slack sends that the people file doesn't allow and fails closed; see
+The guard denies Slack sends that the people file doesn't allow and fails closed, on a timeout too
+(Claude Code 2.1.295 or later); see
 [Messages](messages.md#the-slack-send-guard-hook).
 
 ```text
@@ -400,7 +401,8 @@ profile-gate  PreToolUse (Bash)   bash; python3 with PyYAML  denies or asks befo
                                                              subagents without their own
                                                              kubeconfig and gh writes with a
                                                              missing or blank body file; opt-in
-                                                             via LLOPING_LLAMA_PROFILES
+                                                             via LLOPING_LLAMA_PROFILES; blocks or
+                                                             asks when it fails or times out
 ```
 
 See [Profile gate](profile-gate.md).

@@ -21,7 +21,6 @@ import pytest
 
 import profile_gate as pg
 import profile_gate_api as pga
-from profile_gate_common import GateError
 
 Result = tuple[str, str] | None
 
@@ -560,8 +559,11 @@ def test_graphql_mutations_of_batches_and_broken_queries() -> None:
 
 def test_relative_body_file_without_a_working_directory() -> None:
     """A relative body file asks where the working directory is unknown."""
-    with pytest.raises(GateError, match="is relative"):
-        pg.gh_api(["repos/you/r/issues/1/comments", "-F", "body=@b.md"], pg.Context(cwd=None))
+    args = ["repos/you/r/issues/1/comments", "-F", "body=@b.md"]
+    actions = pg.api_actions(pg.gh_api, args, pg.Context(cwd=None), pg.GH_API_VALUE_OPTIONS)
+    assert [type(a) for a in actions] == [pg.Asked]
+    assert isinstance(actions[0], pg.Asked)
+    assert "is relative" in actions[0].reason
 
 
 def test_relative_roots_are_ignored(
