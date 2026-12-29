@@ -24,11 +24,14 @@ print count. Where another program's output feeds a call's standard input
 
 from __future__ import annotations
 
+import itertools
 import os
 import re
 import shlex
+from collections import Counter
 from collections.abc import Iterable, Sequence
 from pathlib import Path
+from typing import NamedTuple
 
 from profile_gate_common import COMMENT, command_name
 from profile_gate_syntax import OPERATOR_CHARS, QUOTED, SEPARATORS, split_operators
@@ -72,6 +75,15 @@ PLAIN = (FILE_READERS | FILTERS | QUIET | {"date", "echo", "gh", "printf", "tee"
 }
 # Commands that may name a file without writing it
 NON_WRITERS = PLAIN | {"diff", "file", "ls", "stat"}
+# git subcommands that may name a file without writing it
+GIT_READS = frozenset({"add", "commit", "diff", "log", "status"})
+LINTERS = frozenset({"markdownlint", "markdownlint-cli2"})
+# Programs that write a file of the same name into the folder named last
+COPIERS = frozenset({"cp", "install", "mv", "rsync"})
+# An expansion in a word; a literal $ has a mark behind it
+EXPANSION = re.compile(r"\$[\w{(@*#?!$ -]")
+# An option of timeout, or a duration
+TIMEOUT_WORD = re.compile(r"-.*|[\d.]+[smhd]?")
 # Words that may stand before a command's name
 LEADERS = frozenset({"{", "!", "then", "do", "else", "elif", "time", "if", "while", "until"})
 # Commands that end a group, whose whole output goes on
@@ -246,9 +258,30 @@ def program(words: Sequence[str]) -> str:
         The name behind keywords and assignments, or an empty string if it
         runs none (an option there continues a command after a substitution).
     """
-    names = (w for w in words if w not in LEADERS and not ASSIGNMENT.match(w))
-    name = next(names, "")
+    # Redirections may stand before the name (< file cmd)
+    given = [
+        w
+        for previous, w in zip(["", *words], words, strict=False)
+        if not (_is_operator(previous) or _is_operator(w))
+    ]
+    names = [w for w in given if w not in LEADERS and not ASSIGNMENT.match(w)]
+    if names and command_name(names[0]) == "timeout":
+        # timeout -k 5 30s cmd
+        names = [*itertools.dropwhile(TIMEOUT_WORD.fullmatch, names[1:]), names[0]]
+    name = next(iter(names), "")
     return "" if name.startswith("-") or name in NO_PROGRAM else command_name(name)
+
+
+def _is_operator(word: str) -> bool:
+    """Tell whether a word is a redirection operator, not text.
+
+    Args:
+        word: The word.
+
+    Returns:
+        Whether it only holds operator characters.
+    """
+    return bool(word) and set(word) <= OPERATOR_CHARS
 
 
 def feeders(parts: Sequence[str]) -> list[str]:
@@ -291,39 +324,131 @@ def feeders(parts: Sequence[str]) -> list[str]:
     return [name for name in dict.fromkeys(found) if name and name not in PLAIN]
 
 
-def written_files(parts: Sequence[str]) -> list[tuple[str, bool]]:
+class Written(NamedTuple):
+    """A word of a line that may name a file it writes.
+
+    Attributes:
+        word: The word as written.
+        unknown: Whether the gate can't tell what goes into the file: True
+            unless the line's own text or files that it prints do
+            (``printf ... > file``, ``cat file | tee file``).
+        sources: The files that go into it (see ``printed_files``), None if
+            any file that the line prints may.
+        by: The variable that holds the program whose argument the word is;
+            a known value may be one of ``PLAIN``.
+    """
+
+    word: str
+    unknown: bool
+    sources: frozenset[str] | None = None
+    by: str = ""
+
+
+def writes(name: str, words: Sequence[str]) -> bool:
+    """Tell whether a program may write a file that it names.
+
+    Args:
+        name: The program.
+        words: The command's words.
+
+    Returns:
+        False for ``NON_WRITERS`` (but ``sed -i``), reads of git and linters
+        that don't fix.
+    """
+    if name == "sed":
+        return any(w.startswith(("-i", "--in-place")) for w in words)
+    if name == "git":
+        after = itertools.dropwhile(lambda w: command_name(w) != "git", words)
+        verbs = (w for a, w in itertools.pairwise(after) if w[:1] != "-" and a not in ("-C", "-c"))
+        return next(verbs, "") not in GIT_READS or any(w.startswith("--output") for w in words)
+    if name in LINTERS:
+        return "--fix" in words
+    return name not in NON_WRITERS
+
+
+def written_files(parts: Sequence[str]) -> list[Written]:
     """List the words of a line that may name a file it writes.
 
     Args:
         parts: Its words and operators.
 
     Returns:
-        The targets of ``>``, and the words of the programs outside
-        ``NON_WRITERS``, each with whether the gate can't tell what goes into
-        the file: True unless the line's own text or files that it prints do
-        (``printf ... > file``, ``cat file | tee file``).
+        The targets of ``>``, the words of the programs that write files
+        (``writes``) and the copies that ``COPIERS`` make in a folder.
     """
-    files: list[tuple[str, bool]] = []
+    files: list[Written] = []
     piped = False
     before: list[str] = []
+    pipeline: list[str] = []
     closed = ""
     for words, end in simple_parts(parts):
         name = program(words)
         before.append(name)
-        if closed == ")" or (words[:1] and words[0] in GROUP_ENDS):
+        pipeline += words
+        group = closed == ")" or (words[:1] and words[0] in GROUP_ENDS)
+        if group:
             # What a group prints: any command before may stand in it
             piped = piped or not PLAIN.issuperset(before)
         closed = end
-        writes = name not in NON_WRITERS or (name == "sed" and any(w[:2] == "-i" for w in words))
+        known = not group and not any(EXPANSION.search(w) or w.endswith("$") for w in pipeline)
+        sources = frozenset(printed_files(pipeline)) if known else None
+        # Not the file of $(< file)
+        named = writes(name, words) and not (not name and words and _is_operator(words[0]))
+        by = name if name.startswith("$") else ""
         for previous, word in zip(["", *words], words, strict=False):
             if previous and set(previous) <= {">", "&", "|"}:
-                files.append((word, piped or name not in PLAIN))
-            elif writes:
-                files.append((word, True))
+                files.append(Written(word, piped or name not in PLAIN, sources))
+            elif named:
+                files.append(Written(word, True, by=by))
             elif name == "tee":
-                files.append((word, piped))
+                files.append(Written(word, piped, sources))
+        if name in COPIERS:
+            *copied, folder = [w for w in words if not w.startswith("-")]
+            copies = (w.rstrip("/").rpartition("/")[2] for w in copied)
+            files += [Written(f"{folder.rstrip('/')}/{copy}", True) for copy in copies]
         piped = end in ("|", "|&") and (piped or name not in PLAIN)
+        if end in ("|", "|&"):
+            pipeline.append(end)
+        else:
+            pipeline = []
     return files
+
+
+def sent_files(parts: Sequence[str]) -> list[str]:
+    """List the files that a line prints, without those it only shows.
+
+    Args:
+        parts: Its words and operators.
+
+    Returns:
+        The files (see ``printed_files``), without the unknown files of
+        filters (``FILTER_FILE``) whose pipeline prints to the terminal: no
+        group, redirection, substitution or other program takes its output.
+    """
+    files = Counter(printed_files(parts))
+    commands = simple_parts(parts)
+    if any(
+        words[:1] and words[0] in GROUP_ENDS and (len(words) > 1 or end in ("|", "|&"))
+        for words, end in commands
+    ):
+        return list(files)
+    depth = 0
+    pipeline: list[str] = []
+    shown = True
+    for words, end in commands:
+        name = program(words)
+        targets = {b for a, b in itertools.pairwise(words) if a and set(a) <= {">", "&", "|"}}
+        # A loop or group behind a pipe may read the output
+        shown = shown and not (pipeline and words[:1] and words[0] in LEADERS)
+        shown = shown and name in (PLAIN | {""}) - {"gh", "tee"} and targets <= {"/dev/null", "1"}
+        pipeline += [*words, end]
+        if end in ("|", "|&"):
+            continue
+        depth += (end == "(") - (end == ")")
+        if shown and not depth and end != ")":
+            files.subtract(f for f in printed_files(pipeline) if f.startswith(FILTER_FILE))
+        pipeline, shown = [], True
+    return list(+files)
 
 
 def substituted_files(text: str) -> list[str]:

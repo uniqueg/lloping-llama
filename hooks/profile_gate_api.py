@@ -541,7 +541,13 @@ DENIED_REPO_ROUTES: tuple[tuple[re.Pattern[str], frozenset[str], str], ...] = (
     (_route(r"secret-scanning/push-protection-bypasses"), POST, "push protection"),
     (_route(r"code-scanning/default-setup|code-quality/setup"), PATCH_DELETE, "security settings"),
     (_route(r"immutable-releases"), PUT_DELETE, "security settings"),
+    (_route(r"actions/workflows/[^/]+/(?:en|dis)able"), PUT_DELETE, "whether a workflow runs"),
 )
+# GraphQL's endpoint, on GitHub.com and GitHub Enterprise Server
+GRAPHQL_ROUTE = re.compile(r"(?:^|/)graphql$", re.IGNORECASE)
+# An edit of a release, and its keys that publish it or make it the latest one
+RELEASE_ROUTE = _route(r"(?:repos/[^/]+|repositories)/[^/]+/releases/\d+")
+PUBLISHING_KEYS = frozenset({"draft", "make_latest"})
 # Whole endpoints outside a repository's routes. organizations/<id> is orgs/<o> by
 # ID (with "team" for "teams"); enterprises/<e> has the same admin routes
 ADMIN_OWNER = r"(?:orgs|organizations|enterprises)/[^/]+"
@@ -579,7 +585,7 @@ DENIED_ROUTES: tuple[tuple[re.Pattern[str], frozenset[str], str], ...] = (
 SENSITIVE = re.compile(
     r"merge|protect|secret|variable|hook|ruleset|collaborat|environment|delet|transfer"
     r"|token|credential|permission|access|invit|member|bypass|suspend|interaction-limit"
-    r"|polic(?:y|ies)|configuration|customization|billing|registr|immutable|visibility|able_all|setup"
+    r"|polic(?:y|ies)|configuration|customization|billing|registr|immutable|visibility|able_all|setup|propert(?:y|ies)$"
     r"|pending_deployments"
     r"|(?:setting|role)s?$|(?:^|[_-])keys?$",
     re.IGNORECASE,
