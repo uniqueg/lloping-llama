@@ -190,7 +190,8 @@ medium findings.
 
 ### Light lane
 
-No reviewer agent runs, so the author checks the diff:
+No reviewer agent runs (except for a script handed over before its merge, see [Broken
+scripts](rules.md#broken-scripts)), so the author checks the diff:
 
 - against the entries that `conventions-for <repo> <base> --artefact commit --artefact pull-request`
   lists: release notes, READMEs and changelogs are where conventions matter most;

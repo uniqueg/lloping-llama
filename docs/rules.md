@@ -147,7 +147,8 @@ What may be handed over:
   branch.
 
 What never qualifies, however long the user waits, because a mistake is hard to undo or widens
-access. These fixes are reviewed and merged first:
+access. These fixes are reviewed first, by the `adversarial-reviewer` at least, and merged first if
+they have a PR:
 
 - scripts whose effect is hard to undo: they delete or overwrite data, push tags, publish releases
   or packages, or send messages;
