@@ -638,7 +638,6 @@ def test_mise_exec_is_a_wrapper(profiles_list: Path, work: Path, command: str) -
         "mise x node@20 -- npm test",
         "mise x shellcheck -- bash tests/lint.sh; gh api user",
         "mise x node@20; gh api user",
-        "mise run lint -- gh api -X DELETE x",
         "mise --version",
         "mise exec -- gh api repos/you/r",
     ],
@@ -646,6 +645,12 @@ def test_mise_exec_is_a_wrapper(profiles_list: Path, work: Path, command: str) -
 def test_other_mise_commands_pass(profiles_list: Path, work: Path, command: str) -> None:
     """Other tools that mise runs, and its other commands, pass."""
     assert verdict(command, work, profiles_list) is None
+
+
+def test_mise_tasks_ask(profiles_list: Path, work: Path) -> None:
+    """The gate can't tell whether a task runs the gated command it gets."""
+    command = "mise run lint -- gh api -X DELETE x"
+    assert verdict(command, work, profiles_list) == "ask"
 
 
 def test_directory_of_mise(profiles_list: Path, work: Path) -> None:

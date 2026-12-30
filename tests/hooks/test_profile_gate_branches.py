@@ -710,7 +710,7 @@ def test_git_environment_changes_before_substitutions_ask(
         pytest.param("git status; env FOO=1 git push origin feat:feat", id="env-assignment"),
         pytest.param("git status; env -v git push origin feat:feat", id="env-option"),
         pytest.param("git status; env -v", id="env-alone"),
-        pytest.param("git status; env -Sxiu git push origin feat:feat", id="env-split-value"),
+        pytest.param("git status; env -Siu=1 git push origin feat:feat", id="env-split-value"),
         pytest.param("git status; env -Cdir_u git push origin feat:feat", id="env-chdir-value"),
         pytest.param("git status; env -C dir_u git push origin feat:feat", id="env-chdir-word"),
         pytest.param("env -u GIT_DIR git push origin HEAD", id="lone-env-u"),

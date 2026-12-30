@@ -213,8 +213,10 @@ def may_be_route(
     the endpoint names its route, see ``without_leading_variables``) or for
     that and the start of a route
     (``$PR/merge``, see ``may_end_route``). One that is the whole endpoint
-    (``-X PUT "$URL"``) may be any route. The gate is no defence against a
-    variable elsewhere that hides more path parts on purpose.
+    (``-X PUT "$URL"``) may be any route, and the last part of a write that
+    has no route of its own (``-X PUT pulls/$N``, see ``_no_bare_route``)
+    any end of one. The gate is no defence against a variable elsewhere that
+    hides more path parts on purpose.
 
     Args:
         endpoint: The normalised endpoint, with unexpanded parts marked.
@@ -244,9 +246,26 @@ def may_be_route(
             rests.append(parts[2:])
     else:
         return False
-    if open_end:
+    if open_end or any(_no_bare_route(rest, methods) for rest in rests):
         rests = [[*rest, *[UNEXPANDED] * k] for rest in rests for k in range(MAX_UNEXPANDED_PARTS)]
     return any(_may_fill(rest, rules) for rest in rests)
+
+
+def _no_bare_route(rest: Sequence[str], methods: frozenset[str] | None) -> bool:
+    """Tell whether an unexpanded last part must hold more path parts for the call to do anything.
+
+    Args:
+        rest: The endpoint's parts below the repository.
+        methods: The methods the call may use, or None for any.
+
+    Returns:
+        Whether it is ``pulls/$N`` with PUT or ``branches/$B`` with any
+        write, which GitHub has no route for. ``PATCH pulls/$N`` edits a PR.
+    """
+    if len(rest) != 2 or UNEXPANDED not in rest[1] or not methods:
+        return False
+    group = rest[0].lower()
+    return (group == "pulls" and "PUT" in methods) or (group == "branches" and "GET" not in methods)
 
 
 def _later_starts(parts: Sequence[str]) -> list[list[str]]:

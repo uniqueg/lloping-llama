@@ -169,7 +169,8 @@ strings, substitutions and refspecs), bash's `$"..."` read as a double-quoted st
 hex digits and octal `\N` to `\NNN` (not NUL, at most `\377`); any other escape (an unknown letter
 such as `\m`, `\x` without a digit, `\x{6d}`, `\c`, `\u`, `\U`, `\N{...}`) or a NUL makes the
 command unreadable where it may push, so it asks. Outside `$'...'`, a backslash only quotes the next
-character (`\t` is `t`). A command word with a brace expansion (`{git,push} origin main`) asks. One
+character (`\t` is `t`). See [Commands it can't tell](#commands-it-cant-tell) for programs and subcommands in variables.
+A command word with a brace expansion (`{git,push} origin main`) asks. One
 with a glob character or a `${` the gate doesn't read (`/usr/bin/gi[t] push`, `${:-git} push`) asks
 where an argument may be a gated verb: `push`, `merge`, `api`, `mr`, `edit` after `pr`, a glob that
 matches one (`m?rge`), a brace expansion or a `${...}` that names one; a word that only holds one
@@ -186,6 +187,9 @@ part or at the start of the endpoint may also stand for the whole repository par
 with `R=owner/repo`, `$R/pulls/1/merge` with `R=repos/owner/repo`), and a write whose whole endpoint
 is unexpanded asks. Unexpanded parts before a known start of a route (`$API/repos/o/r/...`) may be
 the server's address, so the endpoint is checked without them, too, and the strictest answer counts.
+A write that GitHub has no route for asks as well, since the last variable must then hold more path
+parts: `PUT repos/o/r/pulls/$N` and any write to `repos/o/r/branches/$B` (`PATCH .../pulls/$N` edits
+a PR and passes).
 A call that names several methods is checked for each of them. An unquoted `$(...)` or backquotes
 inside a word (`gh api repos/o/r/pulls/$(gh pr view --json number -q .number)/merge -X PUT`) hide
 the rest of the call from the gate, the method
@@ -272,6 +276,33 @@ could make it a write; a denial found in the same line still wins:
   word after the endpoint. `gh api "$URL"` is a read and passes.
 - A call that asks the server to take it for another method (an `X-HTTP-Method-Override` header, a
   `_method` field or query parameter) is denied.
+
+### Commands it can't tell
+
+If a value that the gate doesn't know decides what a `git`, `gh` or `glab` command does, it asks. A
+value is known if the line surely sets it; one set after `&&` or `||`, in an `if`, a `case` or a loop
+over an unknown list, by `read`, `printf -v`, `V+=...` or a command substitution, or never, isn't, and
+neither is an expansion such as `${V:-x}` or a function's or script's `$1` and `$@`:
+
+```text
+Form                        Asks if
+--------------------------  -----------------------------------------------------------
+git $V, gh $V, gh pr $V     the word stands where a gated subcommand may: after git, gh
+                            and glab, and after gh pr, glab mr, glab release and glab
+                            stack (gh issue $V passes)
+$V push up main             the words after it make a gated command of git, gh or glab
+$V 5                        the line may give V a value with git, gh or glab that these
+                            words complete to a gated or unknown command (V='gh pr
+                            merge' && $V 5); $RUN tests and G="git -C $D"; $G log pass
+setsid git push up main     the gate doesn't know the program before the command, and
+                            the command is a gated or an unknown one; not after commands
+                            that only take text (echo, grep, sed, man, ...)
+```
+
+The question only adds to the other checks: a denial in the same line still wins. A variable with a
+known value is read, also one that holds a wrapper or a shell (`V='timeout 60'; $V git push up main`).
+`--help` passes. In a quoted substitution (`x="$(git $V)"`), a variable that the line sets first, or
+that is the variable of an unrolled loop, is checked with those values only.
 
 ## Hard denies
 
@@ -1239,8 +1270,8 @@ function bodies, coprocesses, `trap` strings, `VAR=value` prefixes, wrappers suc
 `timeout` and `command`, `bash -c`, `eval`, `source` (as unknown), quotes and escapes in names,
 redirections and git aliases. It does not see through scripts in files, functions defined elsewhere
 (a call of `f` alone), `xargs` input or gh and glab aliases (`gh alias set`, `glab alias set`),
-command names from command substitutions or unknown plain variables (`$(echo git) push`, `$CMD
-push`), and shell aliases defined earlier in the line (`alias g=git; g push`, see
+command names from unquoted command substitutions (`$(echo git) push`), unknown variables in lines
+that name none of the three tools (`$CMD push`), and shell aliases defined earlier in the line (`alias g=git; g push`, see
 [#98](https://github.com/uniqueg/lloping-llama/issues/98)); variables assigned in a `{ ...; }` group
 count as set. A `trap` set in an `eval` string is checked again where that string ends, not where
 the line ends. A function body is read where it is defined, with the variables unknown and the
@@ -1253,15 +1284,12 @@ operator characters (e.g. `-o ";"`) splits the command there. Commands that swit
 branch through a runner the gate doesn't list (`uv run`, `npm run`, `npx`, `just`) don't count
 before a push; shells, interpreters, `make` and scripts named by their path do.
 
-These get past the gate, too ([#195](https://github.com/uniqueg/lloping-llama/issues/195) covers the
-first three):
+The gate doesn't read these either:
 
-- a variable whose value is set only under a condition or in a loop (after `&&` or `||`, in an `if`,
-  a `for` or a `case`), used as the command or subcommand of `git`, `gh` or `glab` or inside an
-  endpoint: the gate forgets such a value;
-- a wrapper that comes from a variable, and wrappers it doesn't know (`flock`, `setsid`, `watch`,
-  `find -exec`, `ssh`);
-- a value built by a shell feature it doesn't follow (`${V:-x}`, `read`, `printf -v`);
+- commands in the quoted string of a program other than a shell (`watch '...'`, `ssh host '...'`,
+  `script -c '...'`) or of a shell in a variable it doesn't know, in a here-string (`bash <<<
+  '...'`), and text piped into a shell (`echo '...' | bash`);
+- a command in an array (`"${CMD[@]}"`);
 - an unquoted variable inside an endpoint whose value it can't know, if that value holds options;
 - files that other programs print (Python, `git show`), files copied into a root first, and files
   changed between the check and the call;
@@ -1307,15 +1335,16 @@ profile_gate_common.py  the error type, action kinds, shell and git vocabulary t
 profile_gate_syntax.py  operator splitting, quote nesting in substitutions, here-document readers
 profile_gate_switch.py  branch changers: commands that make a later push of the current branch ask
 profile_gate_api.py     gh api and glab api endpoints, methods and gated-route matching
+profile_gate_verbs.py   programs and subcommands it can't tell (see Commands it can't tell)
 profile_gate_input.py   substitutions in gh api calls, and the files a command line prints
 profile_gate_git.py     git option parsing and the risky options (see Git options)
 profile_gate_guards.py  the guards' checks of rm, find, cluster tools and body files (see Guards)
 ```
 
 At runtime, the modules import nothing from `profile_gate.py` (`profile_gate_switch.py` imports its
-`Shell` type for type checking only), and only `profile_gate_switch.py` and `profile_gate_api.py`
-import `profile_gate_common.py`; `profile_gate_git.py` imports none of them; nor does
-`profile_gate_guards.py`. The tests (`tests/hooks/`) use local git repositories and a stub `gh`
+`Shell` type for type checking only), and only `profile_gate_switch.py`, `profile_gate_api.py` and
+`profile_gate_verbs.py` import `profile_gate_common.py`; `profile_gate_git.py` imports none of them;
+nor does `profile_gate_guards.py`. The tests (`tests/hooks/`) use local git repositories and a stub `gh`
 first in `PATH`, and never call the real `gh`, `glab` or `ssh`.
 
 `tests/replay_profile_gate.py` replays the git commands of Claude Code transcripts through two
