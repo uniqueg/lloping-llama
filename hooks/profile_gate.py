@@ -57,6 +57,8 @@ from profile_gate_api import (
     DENY_RULES,
     GH_API_BODY_OPTIONS,
     GLAB_API_BODY_OPTIONS,
+    PUBLISHING_KEYS,
+    RELEASE_ROUTE,
     api_denial,
     api_methods,
     check_api_expanded,
@@ -67,6 +69,8 @@ from profile_gate_api import (
     graphql_tokens,
     holds_arguments,
     overrides_method,
+    sensitive_doubt,
+    without_leading_variables,
 )
 from profile_gate_common import (
     BODY_RUNNERS,
@@ -476,9 +480,7 @@ API_RULES: tuple[tuple[re.Pattern[str], frozenset[str], Kind], ...] = (
     (re.compile(r"^pulls/\d+/update-branch$", re.I), frozenset({"PUT"}), "push"),
     # Syncs a fork's branch with its upstream
     (re.compile(r"^merge-upstream$", re.I), frozenset({"POST"}), "push"),
-    # Creates the release's tag if it doesn't exist
-    (re.compile(r"^releases$", re.I), frozenset({"POST"}), "push"),
-    # Publishing a draft release creates its tag
+    # Edits a release (see publish_actions for publishing one)
     (re.compile(r"^releases/\d+$", re.I), frozenset({"PATCH"}), "push"),
 )
 URL_PATTERNS = (
@@ -591,7 +593,7 @@ GITLAB_API_RULES: tuple[tuple[re.Pattern[str], frozenset[str], Kind], ...] = (
 # A PATCH of a PR, gated where it may set the base (see gh_api)
 PULL_BASE_RULE: tuple[re.Pattern[str], frozenset[str], Kind] = (
     re.compile(r"^pulls/\d+$", re.I),
-    frozenset({"PATCH"}),
+    frozenset({"PATCH", "POST"}),
     "push",
 )
 # Options whose values only carry text (titles, bodies): an unexpanded value
@@ -3296,8 +3298,10 @@ def api_actions(
     Returns:
         The actions for every positional argument as the endpoint: a call
         takes one, so another may be the rest of a word that a substitution
-        cut, or an unexpanded variable. Where one can't be told, an action
-        that asks stands for it, which hides no denial.
+        cut, or an unexpanded variable. One that starts with an unknown
+        variable is also read without it (``without_leading_variables``),
+        and a call with several methods once for each. Where one can't be
+        told, an action that asks stands for it, which hides no denial.
     """
     options, positionals = split_cobra(args, value_options)
     actions: list[Action] = []
@@ -3310,12 +3314,35 @@ def api_actions(
     if unread:
         reason = f"cannot tell what the api call does: {unread[0]!r} may hold a method"
         actions.append(Asked("push", (), "an api call", reason=reason))
-    for endpoint in positionals:
+    bare = filter(None, map(without_leading_variables, positionals))
+    endpoints = dict.fromkeys([*positionals, *bare])
+    # Each reading on its own: a doubt about one hides no denial of another
+    for endpoint, given in itertools.product(endpoints, one_method_each(options)):
         try:
-            actions += read(options, endpoint, ctx)
+            actions += read(given, endpoint, ctx)
         except GateError as error:
             actions.append(Asked("push", (), "an api call", reason=str(error)))
     return list(dict.fromkeys(actions))
+
+
+def one_method_each(options: dict[str, list[str]]) -> list[dict[str, list[str]]]:
+    """Split a call that names several methods into one call for each.
+
+    The options don't tell which of ``-X`` and ``--method`` comes last and
+    counts.
+
+    Args:
+        options: The call's options.
+
+    Returns:
+        The options with each of the methods as the only one, or as they are
+        if the call names at most one.
+    """
+    methods = list(dict.fromkeys(option_values(options, "-X", "--method")))
+    if len(methods) < 2:
+        return [options]
+    rest = {name: values for name, values in options.items() if name not in ("-X", "--method")}
+    return [{**rest, "-X": [method]} for method in methods]
 
 
 def gh_api(options: dict[str, list[str]], endpoint: str, ctx: Context) -> list[Action]:
@@ -3382,15 +3409,52 @@ def gh_api(options: dict[str, list[str]], endpoint: str, ctx: Context) -> list[A
     # whose key isn't expanded, or an --input body, may set the base
     keys = [f.partition("=")[0] for f in fields]
     sets_base = any(k == "base" or "$" in k or "`" in k for k in keys) or any(
-        input_sets_base(i, ctx) for i in inputs
+        input_sets(i, frozenset({"base"}), ctx) for i in inputs
     )
     raw = [(f, False) for f in option_values(options, "-f", "--raw-field")]
     typed = [(f, True) for f in option_values(options, "-F", "--field")]
     query = endpoint.partition("#")[0].partition("?")[2]
     params = tuple(urllib.parse.parse_qsl(query, keep_blank_values=True))
     body = ApiBody(tuple(raw + typed), tuple(inputs), params, endpoint)
-    actions = [a for e in endpoints for a in gh_rest_actions(e, method, sets_base, ctx, body)]
+    actions: list[Action] = []
+    release = next(filter(RELEASE_ROUTE.search, endpoints), None)
+    # GitHub may take a POST for a PATCH, and gh sends one without -X
+    if release and method in ("PATCH", "POST"):
+        actions = publish_actions(f"gh api {method} {release}", body, ctx)
+        if any(isinstance(action, Denied) for action in actions):
+            return actions
+    actions += [a for e in endpoints for a in gh_rest_actions(e, method, sets_base, ctx, body)]
+    doubt = sensitive_doubt(endpoint, known)
+    if doubt:
+        actions.append(Asked("push", (), "an api call", reason=doubt))
     return list(dict.fromkeys(actions))
+
+
+def publish_actions(what: str, body: ApiBody, ctx: Context) -> list[Action]:
+    """Stop an edit of a release that publishes it.
+
+    Args:
+        what: The call, e.g. ``gh api PATCH repos/o/r/releases/1``.
+        body: The call's fields, ``--input`` files and query parameters.
+        ctx: The command's context.
+
+    Returns:
+        A ``Denied`` action if the call sets one of ``PUBLISHING_KEYS``, an
+        ``Asked`` one if a field's name isn't expanded or an ``--input`` body
+        may set one or may change before the call runs, or nothing: other
+        edits (the notes) go by the profile.
+    """
+    names = [item.partition("=")[0] for item, _ in body.fields] + [key for key, _ in body.query]
+    keys = {name.partition("[")[0].strip().lower() for name in names}
+    if keys & PUBLISHING_KEYS:
+        return [Denied("push", (), what, reason=never(what, "whether a release is published"))]
+    unknown = any("$" in name or "`" in name or may_expand(name) for name in names)
+    # An earlier command of the line may write the file after the gate reads it
+    late = ctx.shell.compound and bool(body.inputs)
+    if unknown or late or any(input_sets(i, PUBLISHING_KEYS, ctx) for i in body.inputs):
+        reason = f"cannot tell whether {what} publishes the release (draft, make_latest)"
+        return [Asked("push", (), what, reason=reason)]
+    return []
 
 
 def call_words(options: Mapping[str, list[str]], endpoint: str) -> list[str]:
@@ -3437,8 +3501,8 @@ def never(what: str, change: str) -> str:
     """
     return (
         f"{what} changes {change}: agents never do this through gh api "
-        "(merge with gh pr merge; settings, secrets, access, keys, webhooks and "
-        "deletes stay with the user)"
+        "(merge with gh pr merge; settings, secrets, access, keys, webhooks, "
+        "releases, deployment approvals and deletes stay with the user)"
     )
 
 
@@ -3599,22 +3663,23 @@ def check_graphql_url(endpoint: str) -> None:
         raise GateError(f"cannot read the GraphQL query in the URL {endpoint!r}")
 
 
-def input_sets_base(path: str, ctx: Context) -> bool:
-    """Tell whether an ``--input`` body may set a PR's base.
+def input_sets(path: str, keys: frozenset[str], ctx: Context) -> bool:
+    """Tell whether an ``--input`` body may set a key, e.g. a PR's ``base``.
 
     Args:
         path: The ``--input`` value (``-`` for stdin).
+        keys: The keys.
         ctx: The command's context.
 
     Returns:
-        False only for a JSON object without a ``base`` key; True if the body
-        has one or can't be read.
+        False only for a JSON object without the keys; True if the body has
+        one or can't be read.
     """
     try:
         body = json.loads(read_body(path, ctx))
     except (GateError, ValueError):
         return True
-    return not isinstance(body, dict) or "base" in body
+    return not isinstance(body, dict) or not keys.isdisjoint(body)
 
 
 def read_body(path: str, ctx: Context) -> str:
@@ -3720,7 +3785,7 @@ def gh_rest_actions(
         return []
     kinds = [k for p, ms, k in API_RULES if method in ms and p.match(rest)]
     pr = re.match(r"^pulls/\d+$", rest, re.IGNORECASE)
-    base_change = method == "PATCH" and sets_base and pr is not None
+    base_change = method in ("PATCH", "POST") and sets_base and pr is not None
     if not kinds and not base_change:
         return []
     kind = kinds[0] if kinds else "push"

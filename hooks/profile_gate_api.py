@@ -32,6 +32,15 @@ MAX_UNEXPANDED_PARTS = 4
 # At most this many path parts are tried for a leading variable that holds the
 # start of a route ($PR/merge with PR=repos/o/r/pulls/1), after its repository
 MAX_LEADING_PARTS = 2
+# First parts of the endpoints that a leading variable is taken off from
+# ($API/repos/..., see without_leading_variables)
+ENDPOINT_ROOTS = frozenset(
+    {"agents", "app", "applications", "enterprises", "graphql", "organizations", "orgs"}
+    | {"projects", "repos", "repositories", "teams", "user", "users"}
+)
+# What may stand between such a variable and the root: the rest of a host or
+# scheme, and the version prefix of GitHub Enterprise Server and GitLab
+HOST_PART = re.compile(r":?|api|v\d+|:\d+|[\w-]+(?:\.[\w-]+)+(?::\d+)?", re.IGNORECASE)
 # Headers and the parameter that make a server take a request for another method
 METHOD_OVERRIDE = re.compile(r"x-(?:http-)?method(?:-override)?", re.IGNORECASE)
 METHOD_PARAMETER = "_method"
@@ -120,32 +129,71 @@ def mark_unexpanded(word: str) -> str:
         The word with each such part marked.
     """
     out: list[str] = []
-    i, n = 0, len(word)
-    while i < n:
-        c = word[i]
-        if c == "`":
-            end = word.find("`", i + 1)
-            i = n if end < 0 else end + 1
-            out.append(UNEXPANDED)
-        elif c == "$" and i + 1 < n and word[i + 1] in "({":
-            close = ")" if word[i + 1] == "(" else "}"
-            depth, j = 0, i + 1
-            while j < n:
-                depth += (word[j] == word[i + 1]) - (word[j] == close)
-                j += 1
-                if depth == 0:
-                    break
-            i = j
-            out.append(UNEXPANDED)
-        elif c == "$":
-            # A $ at the end is a word cut at a substitution (``cut_at_substitution``)
-            m = IDENTIFIER.match(word, i + 1)
-            i = m.end() if m else i + 2
-            out.append(UNEXPANDED)
-        else:
-            out.append(c)
-            i += 1
+    i = 0
+    while i < len(word):
+        end = _expansion_end(word, i)
+        out.append(UNEXPANDED if end > i else word[i])
+        i = max(end, i + 1)
     return "".join(out)
+
+
+def _expansion_end(word: str, i: int) -> int:
+    """Find the end of the part that the shell expands at an index of a word.
+
+    Args:
+        word: The word.
+        i: The index.
+
+    Returns:
+        The index after the part (see ``mark_unexpanded``), or ``i`` if none
+        starts there.
+    """
+    if word[i] == "`":
+        end = word.find("`", i + 1)
+        return len(word) if end < 0 else end + 1
+    if word[i] != "$":
+        return i
+    if word[i + 1 : i + 2] in ("(", "{"):
+        close = ")" if word[i + 1] == "(" else "}"
+        depth = 0
+        for j in range(i + 1, len(word)):
+            depth += (word[j] == word[i + 1]) - (word[j] == close)
+            if depth == 0:
+                return j + 1
+        return len(word)
+    # A $ at the end is a word cut at a substitution (``cut_at_substitution``)
+    m = IDENTIFIER.match(word, i + 1)
+    return m.end() if m else i + 2
+
+
+def without_leading_variables(endpoint: str) -> str | None:
+    """Take unknown variables off the start of an endpoint that names its route after them.
+
+    ``$API/repos/o/r/hooks`` is most likely ``repos/o/r/hooks`` below a
+    server's address: the gate checks it as such, too.
+
+    Args:
+        endpoint: The endpoint as given, after the known variables are filled in.
+
+    Returns:
+        The endpoint from its first part in ``ENDPOINT_ROOTS`` on; None if it
+        doesn't start with a variable, or if anything but more variables and
+        the rest of an address (``HOST_PART``) stands before that part.
+    """
+    rest = endpoint.lstrip("/")
+    if not rest or _expansion_end(rest, 0) == 0:
+        return None
+    while rest:
+        if end := _expansion_end(rest, 0):
+            rest = rest[end:]
+            continue
+        part = re.split(r"[/?#]", rest, maxsplit=1)[0]
+        if part.lower() in ENDPOINT_ROOTS:
+            return rest
+        if not HOST_PART.fullmatch(part):
+            return None
+        rest = rest[len(part) + 1 :]
+    return None
 
 
 def may_be_route(
@@ -161,7 +209,9 @@ def may_be_route(
     used in practice (``repos/$R/issues/$N``); in the repository part, one
     may also stand for ``<owner>/<repo>`` (``repos/$R/...``), and one that
     starts the endpoint for the whole repository part (``$R/pulls/1/merge``
-    with ``R=repos/o/r``) or for that and the start of a route
+    with ``R=repos/o/r``), for less of it (``$API/o/r/pulls/1/merge``, unless
+    the endpoint names its route, see ``without_leading_variables``) or for
+    that and the start of a route
     (``$PR/merge``, see ``may_end_route``). One that is the whole endpoint
     (``-X PUT "$URL"``) may be any route. The gate is no defence against a
     variable elsewhere that hides more path parts on purpose.
@@ -186,7 +236,7 @@ def may_be_route(
     if UNEXPANDED in parts[0]:
         if may_end_route(parts[1:], rules):
             return True
-        rests = [parts[1:]]
+        rests = [parts[1:], *_later_starts(parts)]
     elif parts[0].lower() in API_PREFIXES:
         skip = API_PREFIXES[parts[0].lower()]
         rests = [parts[1 + skip :]]
@@ -197,6 +247,41 @@ def may_be_route(
     if open_end:
         rests = [[*rest, *[UNEXPANDED] * k] for rest in rests for k in range(MAX_UNEXPANDED_PARTS)]
     return any(_may_fill(rest, rules) for rest in rests)
+
+
+def _later_starts(parts: Sequence[str]) -> list[list[str]]:
+    """List where a route may start behind a leading variable and more parts.
+
+    Args:
+        parts: An endpoint's parts, the first with a leading variable.
+
+    Returns:
+        The rest from each later literal part on, up to one whose own rest is
+        a name that users choose (``NAMED_ROUTES``); nothing if the endpoint
+        names its route (``without_leading_variables``).
+    """
+    if names_route(parts):
+        return []
+    starts: list[list[str]] = []
+    for i in range(2, len(parts)):
+        if NAMED_ROUTES.match("/".join(parts[i - 1 :])):
+            break
+        if UNEXPANDED not in parts[i]:
+            starts.append(list(parts[i:]))
+    return starts
+
+
+def names_route(parts: Sequence[str]) -> bool:
+    """Tell whether an endpoint with a leading variable names its route after it.
+
+    Args:
+        parts: The endpoint's parts, unexpanded ones marked (``UNEXPANDED``).
+
+    Returns:
+        Whether ``without_leading_variables`` reads the route.
+    """
+    # The marks stand for variables
+    return without_leading_variables("/".join(parts).replace(UNEXPANDED, "$_/")) is not None
 
 
 def may_end_route(
@@ -404,7 +489,7 @@ def _route(pattern: str) -> re.Pattern[str]:
     return re.compile(rf"^(?:{pattern})$", re.IGNORECASE)
 
 
-SECRETS = r"(?:actions|dependabot|codespaces)/(?:secrets|variables)"
+SECRETS = r"(?:actions|agents|dependabot|codespaces)/(?:secrets|variables)"
 PROTECTION = (
     r"(?:required_status_checks(?:/contexts)?|enforce_admins|required_pull_request_reviews"
     r"|required_signatures|restrictions(?:/(?:apps|teams|users))?)"
@@ -418,7 +503,7 @@ ACTIONS_ADMIN = (
     r"|oidc/customization/[^/]+)"
 )
 DENIED_REPO_ROUTES: tuple[tuple[re.Pattern[str], frozenset[str], str], ...] = (
-    (_route(r"pulls/[^/]+/merge"), frozenset({"PUT"}), "a merge"),
+    (_route(r"pulls/[^/]+/merge(?:-async)?"), frozenset({"PUT"}), "a merge"),
     (_route(r"merges|merge-upstream"), POST, "a merge"),
     (_route(rf"branches/.+/protection(?:/{PROTECTION})?"), WRITES, "branch protection"),
     (_route(r"tags/protection(?:/[^/]+)?"), WRITES, "tag protection"),
@@ -443,7 +528,23 @@ DENIED_REPO_ROUTES: tuple[tuple[re.Pattern[str], frozenset[str], str], ...] = (
     ),
     (_route(r""), PATCH_DELETE, "repository settings"),
     (_route(r"releases/[^/]+"), frozenset({"DELETE"}), "a release"),
+    # Publishing through PATCH releases/<id>: see profile_gate.publish_actions
+    (_route(r"releases"), POST, "a release"),
+    (_route(r"releases/[^/]+/assets"), POST, "a release's files"),
+    (_route(r"releases/assets/[^/]+"), WRITES, "a release's files"),
+    (
+        _route(r"actions/runs/[^/]+/(?:pending_deployments|deployment_protection_rule)"),
+        POST,
+        "a deployment's approval",
+    ),
+    (_route(r"secret-scanning/push-protection-bypasses"), POST, "push protection"),
+    (_route(r"code-scanning/default-setup|code-quality/setup"), PATCH_DELETE, "security settings"),
+    (_route(r"immutable-releases"), PUT_DELETE, "security settings"),
+    (_route(r"actions/workflows/[^/]+/(?:en|dis)able"), PUT_DELETE, "whether a workflow runs"),
 )
+# An edit of a release, and its keys that publish it or make it the latest one
+RELEASE_ROUTE = _route(r"(?:repos/[^/]+|repositories)/[^/]+/releases/\d+")
+PUBLISHING_KEYS = frozenset({"draft", "make_latest"})
 # Whole endpoints outside a repository's routes. organizations/<id> is orgs/<o> by
 # ID (with "team" for "teams"); enterprises/<e> has the same admin routes
 ADMIN_OWNER = r"(?:orgs|organizations|enterprises)/[^/]+"
@@ -466,12 +567,107 @@ DENIED_ROUTES: tuple[tuple[re.Pattern[str], frozenset[str], str], ...] = (
     ),
     (_route(r"user/(?:keys|gpg_keys|ssh_signing_keys)(?:/[^/]+)?"), WRITES, "a key"),
     (_route(r"user/installations/[^/]+/repositories/[^/]+"), WRITES, "app access"),
+    (_route(r"agents/repos/[^/]+/[^/]+/pulls/[^/]+/agent-merge"), WRITES, "a merge"),
+    (_route(r"app-manifests/[^/]+/conversions"), POST, "an app's credentials"),
+    (_route(r"user/memberships/orgs/[^/]+"), WRITES, "organisation access"),
+    (_route(r"user/repository_invitations/[^/]+"), WRITES, "repository access"),
     (
         _route(r"user/codespaces/secrets/[^/]+(?:/repositories(?:/[^/]+)?)?"),
         WRITES,
         "a secret",
     ),
 )
+# A repository, organisation or enterprise itself. PATCH and DELETE are in the tables;
+# gh sends a POST without -X, which GitHub may take for a PATCH. Not in the tables,
+# since there "repos/$R/issues" may be one, with $R as the owner
+OWN_ROUTE = _route(rf"repos/[^/]+/[^/]+|repositories/[^/]+|{ADMIN_OWNER}")
+# Words of a route that changes merges, protection, secrets, access or settings:
+# a write to such a route is denied even if the tables above don't list it, since
+# GitHub adds routes
+SENSITIVE = re.compile(
+    r"merge|protect|secret|variable|hook|ruleset|collaborat|environment|delet|transfer"
+    r"|token|credential|permission|access|invit|member|bypass|suspend|(?:interaction|retention|storage)-limit"
+    r"|polic(?:y|ies)|configuration|customization|billing|registr|immutable|visibility|able_all|setup|propert(?:y|ies)$"
+    r"|pending_deployments|preferences|content_exclusion|ai-scan|hosted-runner|^runner$"
+    r"|(?:setting|role)s?$|(?:^|[_-])keys?$",
+    re.IGNORECASE,
+)
+# Routes that end in a name users choose (a file, branch, label, workflow, ...),
+# whose words say nothing about the route: the group is what counts
+NAMED = (
+    r"(?:contents|statuses|labels|git/refs|pulls/[^/]+/artifacts|dependabot/updates)/.*"
+    r"|branches/.+/rename|commits/.+/comments|actions/workflows/[^/]+(?P<rest>(?:/.*)?)"
+)
+NAMED_ROUTES = re.compile(rf"^(?:{NAMED})$", re.IGNORECASE)
+# The same behind a leading variable, which may hold parts of the route
+NAMED_LATER = re.compile(rf"(?:^|/)(?:{NAMED})$", re.IGNORECASE)
+# Names of owners, repositories and packages in endpoints outside a repository's routes
+OWNER_NAMES = re.compile(
+    r"(?:^|/)(?:(?:repos|user/starred|user/subscriptions|packages)/[^/]+/[^/]+"
+    r"|(?:orgs|organizations|enterprises|users|blocks|following)/[^/]+)",
+    re.IGNORECASE,
+)
+
+
+def sensitive_part(endpoint: str) -> str | None:
+    """Find a part of a write's endpoint that names something agents never change.
+
+    The fallback for routes that ``DENIED_ROUTES`` and
+    ``DENIED_REPO_ROUTES`` don't list (``SENSITIVE``). Names of owners,
+    repositories, files, branches, labels and workflows don't count.
+
+    Args:
+        endpoint: The normalised endpoint, unexpanded parts marked
+            (``UNEXPANDED``).
+
+    Returns:
+        The part, or None. An unexpanded repository part may stand for the
+        owner or for ``<owner>/<repo>``: the part must be there both ways.
+    """
+    parts = endpoint.split("/")
+    named, first = NAMED_ROUTES, parts[0].lower()
+    if UNEXPANDED in first:
+        if names_route(parts):
+            return None
+        named, rests = NAMED_LATER, ["/".join(parts[1:])]
+    elif first in ("repos", "repositories"):
+        below = 1 + API_PREFIXES[first]
+        rests = ["/".join(parts[below:])]
+        if below == 3 and UNEXPANDED in "".join(parts[1:2]):
+            rests = [*filter(None, rests), "/".join(parts[2:])]
+    elif len(parts) == 1:
+        # No such route; most likely the rest of an endpoint cut at a substitution
+        return None
+    else:
+        rests = [OWNER_NAMES.sub("", endpoint)]
+    found = [_first_sensitive(named.sub(_named_rest, rest)) for rest in rests]
+    return found[0] if all(found) else None
+
+
+def _named_rest(m: re.Match[str]) -> str:
+    """Keep what follows the name in a match of ``NAMED``.
+
+    Args:
+        m: The match.
+
+    Returns:
+        The route's parts after the name, if it has any.
+    """
+    return m["rest"] or ""
+
+
+def _first_sensitive(path: str) -> str | None:
+    """Find the first part of a path that holds a word of ``SENSITIVE``.
+
+    Args:
+        path: The path.
+
+    Returns:
+        The part, or None.
+    """
+    return next((part for part in path.split("/") if SENSITIVE.search(part)), None)
+
+
 # The repository routes as rules for may_be_route (the kind is unused there)
 DENY_RULES: tuple[tuple[re.Pattern[str], frozenset[str], Kind], ...] = tuple(
     (p, ms, "push") for p, ms, _ in DENIED_REPO_ROUTES
@@ -497,7 +693,13 @@ def api_denial(endpoint: str, method: str) -> str | None:
         for pattern, methods, what in DENIED_REPO_ROUTES:
             if method in methods and pattern.match(m[1] or ""):
                 return what
-    return None
+    # With an unexpanded part, sensitive_doubt asks instead
+    if method not in WRITES or mark_unexpanded(endpoint) != endpoint:
+        return None
+    if OWN_ROUTE.match(endpoint):
+        return "settings"
+    part = sensitive_part(endpoint)
+    return part and f"{part!r}, which the gate takes for settings, secrets, access or merges"
 
 
 def check_denied_expanded(options: Mapping[str, list[str]], positionals: Sequence[str]) -> None:
@@ -545,6 +747,47 @@ def check_denied_expanded(options: Mapping[str, list[str]], positionals: Sequenc
         ):
             word = next((w for w in every if "$" in w or "`" in w), positionals[0])
             raise GateError(f"cannot tell what gh does: {word!r} isn't expanded")
+
+
+def _may_be_own_route(endpoint: str) -> bool:
+    """Tell whether an endpoint with unexpanded parts ends in a repository's or owner's name.
+
+    Args:
+        endpoint: The normalised endpoint, unexpanded parts marked.
+
+    Returns:
+        Whether it is ``OWN_ROUTE`` with an unexpanded last part, or
+        ``repos/$R``; not ``repos/$R/issues``, an everyday call.
+    """
+    name = endpoint.rpartition("/")[2]
+    own = OWN_ROUTE.match(endpoint) or re.fullmatch(r"repos/[^/]+", endpoint, re.IGNORECASE)
+    return UNEXPANDED in name and own is not None
+
+
+def sensitive_doubt(endpoint: str, methods: frozenset[str] | None) -> str | None:
+    """Say why a write with unexpanded parts beside a sensitive one asks.
+
+    A doubt only: the caller goes on checking, so that it hides no denial.
+
+    Args:
+        endpoint: The endpoint as given.
+        methods: The methods the call may use, or None for any.
+
+    Returns:
+        The reason, or None if ``sensitive_part`` finds nothing and the
+        endpoint can't be a repository or organisation itself, if it has no
+        unexpanded part or if the call is a read.
+    """
+    if methods is not None and not methods & WRITES:
+        return None
+    readings = [e for e in gh_endpoints(mark_unexpanded(endpoint)) if UNEXPANDED in e]
+    if any(map(_may_be_own_route, readings)):
+        return f"cannot tell what gh does: {endpoint!r} isn't expanded, and may be settings"
+    part = next(filter(None, map(sensitive_part, readings)), None)
+    return part and (
+        f"cannot tell what gh does: {endpoint!r} isn't expanded, and {part!r} may stand"
+        " for settings, secrets, access or merges"
+    )
 
 
 # First parts of endpoints outside repositories that have denied routes

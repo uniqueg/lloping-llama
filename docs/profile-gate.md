@@ -5,14 +5,14 @@ overlay's `profiles.yaml` (see [Profiles](profiles.md)) to `gh`, `glab` and `git
 command runs, it finds the actions that change a GitHub or GitLab repository, works out which
 repository each one targets and answers `deny` or `ask` where the profile doesn't allow the action,
 or where a merge touches [guarded paths](#guarded-paths). In every profile it also denies the `gh
-api` calls agents never make: merges, deletes, and writes of settings, secrets, access, keys and
-webhooks, GraphQL mutations outside an allow-list, and body files outside a few folders (see [Hard
-denies](#hard-denies)), and it denies or asks before git options that run a program, change
-configuration that applies elsewhere, force a push or write outside the allowed folders (see [Git
-options](#git-options)). Three [guards](#guards) deny slips that cost other sessions their work or
-reach the wrong cluster: deletes of the shared temporary folder as a whole, cluster tools in
-subagents without a kubeconfig of their own, and `gh` writes whose body file is missing or blank.
-See [GitLab](#gitlab) for `glab` and GitLab remotes.
+api` calls agents never make: merges, deletes, writes of settings, secrets, access, keys and
+webhooks, new and published releases, deployment approvals, GraphQL mutations outside an allow-list,
+and body files outside a few folders (see [Hard denies](#hard-denies)), and it denies or asks before
+git options that run a program, change configuration that applies elsewhere, force a push or write
+outside the allowed folders (see [Git options](#git-options)). Three [guards](#guards) deny slips
+that cost other sessions their work or reach the wrong cluster: deletes of the shared temporary
+folder as a whole, cluster tools in subagents without a kubeconfig of their own, and `gh` writes
+whose body file is missing or blank. See [GitLab](#gitlab) for `glab` and GitLab remotes.
 
 It never reads an entry's `workflow` ([workflow tiers](profiles.md#workflow-tiers)): that setting
 changes no verdict, whatever its value.
@@ -135,8 +135,8 @@ cut off.
 Action  Commands
 ------  -------------------------------------------------------------------------------
 push    git push (and git aliases that run it); gh api calls that create or update
-        refs (git/refs), rename branches, update a PR branch, create a release (and
-        its tag), or write contents;
+        refs (git/refs), rename branches, update a PR branch, edit a release, or write
+        contents;
         glab mr create with --push, --fill (unless --push=false) or
         --create-source-branch; glab mr rebase; glab mr for; glab release create;
         glab stack sync; glab api calls that create or delete branches or tags, write
@@ -145,8 +145,10 @@ merge   gh pr merge (also --auto);
         glab mr merge (and its alias accept); glab mr create --auto-merge;
         glab api PUT merge_requests/<n>/merge and POST merge_trains/merge_requests/<n>
 deny    gh api merges, deletes, and writes of settings, secrets, access, keys and
-        webhooks; GraphQL mutations outside an allow-list; body files outside the
-        allowed folders (see Hard denies)
+        webhooks, of routes with such a word that the gate doesn't know, of new or
+        published releases and their files, and of deployment approvals; GraphQL
+        mutations outside an allow-list; body files outside the allowed folders
+        (see Hard denies)
 git     git options that run a program, change configuration elsewhere, force a push
         or write outside the allowed folders (see Git options)
 guard   rm, find -delete and xargs rm of the shared temporary folder as a whole;
@@ -182,8 +184,11 @@ endpoint may be a gated route: each unexpanded part counts as one path part of a
 (`repos/$R/issues/$N/comments` can't be one, `repos/$R/pulls/$N/merge` can), one in the repository
 part or at the start of the endpoint may also stand for the whole repository part (`repos/$R/...`
 with `R=owner/repo`, `$R/pulls/1/merge` with `R=repos/owner/repo`), and a write whose whole endpoint
-is unexpanded asks. An unquoted `$(...)` or backquotes inside a word (`gh api repos/o/r/pulls/$(gh
-pr view --json number -q .number)/merge -X PUT`) hide the rest of the call from the gate, the method
+is unexpanded asks. Unexpanded parts before a known start of a route (`$API/repos/o/r/...`) may be
+the server's address, so the endpoint is checked without them, too, and the strictest answer counts.
+A call that names several methods is checked for each of them. An unquoted `$(...)` or backquotes
+inside a word (`gh api repos/o/r/pulls/$(gh pr view --json number -q .number)/merge -X PUT`) hide
+the rest of the call from the gate, the method
 included: such a call counts as a write of unknown method whose endpoint may go on after the
 substitution, so it asks where a gated route may start there (`pulls/...`, `git/refs/...`) and
 passes elsewhere (`issues/$(cat n)/comments`). The same holds for a substitution in a field value
@@ -226,8 +231,9 @@ spelling: `graphql`, `/graphql/`, `api/graphql` (GitHub Enterprise Server) and f
 checks still apply to an endpoint that ends in `graphql`, e.g. a file of that name. Such a call's
 fields and `--input` body are checked as a GraphQL query too, so a write to a file named
 `graphql` whose body names a gated mutation, or comes from stdin or a missing file, asks.
-`gh release create` isn't gated, although it may create a tag; `gh api POST releases` and
-`PATCH releases/<id>` (publishing a draft creates its tag) are.
+`gh release create` isn't gated, although it may create a tag; through `gh api`, creating or
+publishing a release is denied (see [Hard denies](#hard-denies)), and other edits of one
+(`PATCH releases/<id>`, e.g. its notes) go by the profile.
 
 Changed in 0.6.5: before, `gh api` endpoints with a trailing or repeated slash
 (`repos/o/r/pulls/1/merge/`), a fragment, `.`/`..` parts, percent escapes or another case, and
@@ -271,20 +277,28 @@ could make it a write; a denial found in the same line still wins:
 
 Some `gh api` calls are denied in every profile, whatever `profiles.yaml` says: agents never make
 them through `gh api`. Merges go through `gh pr merge`, which the profile and [guarded
-paths](#guarded-paths) check; settings, secrets, access, keys, webhooks and deletes stay with the
-user. The reason names the call and what it changes.
+paths](#guarded-paths) check; settings, secrets, access, keys, webhooks, releases, deployment
+approvals and deletes stay with the user. The reason names the call and what it changes.
 
 ```text
 Calls                                           Denied
 ----------------------------------------------  ----------------------------------------------
 -X DELETE (any endpoint)                        every delete: refs, contents, releases, ...
-repos/<o>/<r>/pulls/<n>/merge (PUT),            merges and fork syncs
-  merges, merge-upstream (POST)
-repos/<o>/<r> (PATCH), transfer (POST)          repository settings, transfers
+repos/<o>/<r>/pulls/<n>/merge, merge-async      merges and fork syncs
+  (PUT), merges, merge-upstream (POST);
+  agents/repos/<o>/<r>/pulls/<n>/agent-merge
+repos/<o>/<r>, transfer (POST)                  repository settings, transfers
 branches/<b>/protection/..., tags/protection,   branch and tag protection, rulesets
   rulesets
 environments/<e>/...                            environments with their secrets and policies
-actions|dependabot|codespaces/secrets|variables secrets and variables
+actions|agents|dependabot|codespaces/           secrets and variables
+  secrets|variables
+actions/runs/<n>/pending_deployments,           approvals of waiting deployments
+  deployment_protection_rule (POST)
+app-manifests/<c>/conversions (POST)            an app's credentials
+releases (POST); releases/<n> with              new and published releases, and their files
+  draft or make_latest; releases/<n>/assets
+  (POST), releases/assets/<n>
 actions/permissions/...,                        Actions permissions, runner tokens, OIDC
   actions/runners/registration-token,             claims
   actions/runners/remove-token,
@@ -293,8 +307,12 @@ collaborators/<u>, invitations/<id>             repository access
 hooks/...                                       webhooks (create, edit, test, redeliver)
 keys (POST)                                     deploy keys
 vulnerability-alerts, automated-security-fixes, security settings
-  private-vulnerability-reporting
-orgs/<o> (PATCH); orgs/<o>/hooks, rulesets,     organisation settings, access, secrets and
+  private-vulnerability-reporting,
+  code-scanning/default-setup,
+  code-quality/setup, immutable-releases,
+  secret-scanning/push-protection-bypasses,
+  actions/workflows/<w>/enable, disable
+orgs/<o>; orgs/<o>/hooks, rulesets,             organisation settings, access, secrets and
   members, memberships, teams, invitations,       webhooks
   outside_collaborators, secrets, variables
   (and their repository grants), Actions
@@ -304,6 +322,8 @@ orgs/<o> (PATCH); orgs/<o>/hooks, rulesets,     organisation settings, access, s
 teams/<id>/...                                  team access
 user/keys, user/gpg_keys, user/ssh_signing_keys your keys and Codespaces secrets
   user/codespaces/secrets
+user/memberships/orgs/<o>,                      invitations you would accept
+  user/repository_invitations/<n>
 ```
 
 The `orgs/<o>` routes count below `organizations/<id>` and `enterprises/<e>`, too, and branch names
@@ -311,9 +331,26 @@ may hold slashes (`branches/feat/x/protection`).
 
 Repository routes count below `repos/<owner>/<repo>/` and `repositories/<id>/`, in every spelling
 listed under [What it checks](#what-it-checks); reads of all of them pass (body files are checked
-on reads too, see below). An endpoint the gate
-can't expand asks where it may be one of these routes (`gh api -X PUT orgs/o/hooks/$(cat n)`,
-`gh api user/$(cat n)`), and so does a method it can't expand (`-X "$M"`).
+on reads too, see below).
+
+A write (`POST`, `PUT` or `PATCH`) to a route that isn't in the table is denied, too, if a part of
+the route has a word that stands for a merge, protection, secrets, variables, access, policies,
+properties, webhooks, keys, settings or deletes (`merge`, `protect`, `secret`, `hook`, `collaborat`,
+`polic`, ...), so that routes GitHub adds later don't pass unseen; where the endpoint has unexpanded
+parts, it asks. Names that users choose don't count: the owner and repository, files below
+`contents`, labels, refs, the branch of a rename and the workflow's name (`PUT
+repos/o/r/contents/hooks/x.py`, `POST repos/o/merge-tool/issues`), except where a variable hides the
+start of the repository part (`$API/o/merge-tool/issues` asks). Resolving a secret-scanning alert is
+denied, too. If such a denial hits everyday work, open an issue; in the kit, `NAMED` in
+`hooks/profile_gate_api.py` holds the routes that end in a chosen name.
+
+An edit of a release (`releases/<n>`) asks where it may publish the release: an unexpanded field
+name, or an `--input` body that sets `draft` or `make_latest`, that the gate can't read, or that an
+earlier command of the line may write.
+
+An endpoint the gate can't expand asks where it may be one of these routes
+(`gh api -X PUT orgs/o/hooks/$(cat n)`, `gh api user/$(cat n)`), and so does a method it can't
+expand (`-X "$M"`).
 
 GraphQL mutations pass only from this allow-list, the everyday work on issues, PRs, reviews and
 boards:
@@ -372,19 +409,30 @@ Readers such as `cat`, `head`, `tail` and `base64` count, and so do filters such
 `--input /dev/null` pass. For `glab api`, files aren't checked.
 
 These deny lines of the [base settings](rules.md#base-settings) (and of an overlay built on them)
-are covered by the gate from 0.15.0 on and can go once it is installed: `gh api` with `merge`,
-`Merge`, `delete`, `Delete`, `DELETE`, `protection`, `Protection`, `ruleset`, `Ruleset`, `collaborators`, `secrets`,
-`hooks`, `environments`, `--input`, `query=@`, and the `=@` body-file paths. Set
-`PROFILE_GATE_FILE_ROOTS` first if agents send body files from their clones. These stay, because
-the gate doesn't cover them: `force`, `visibility`, `archived`, `/keys` and `_keys` outside
-`user/` and deploy keys, `$(` and backticks in `gh api`, `gh` body files of other commands
-(`--body-file`, `gh issue ... -F`), and all non-`gh api` lines.
+are covered by the gate from the first release after 0.17.1 on and can go once it is installed: `gh
+api` with `merge`, `Merge`, `delete`, `Delete`, `DELETE`, `protection`, `Protection`, `ruleset`,
+`Ruleset`, `collaborators`, `secrets`, `hooks` and `environments`.
+
+These stay:
+
+- `--input`, `query=@` and the `=@` body-file paths: the gate checks the files a call names, but it
+  can't follow every way in which a line puts another file's content into them;
+- `force`, `visibility`, `archived`, `/keys` and `_keys`, which the gate doesn't cover, or only for
+  writes with a known route;
+- `$(` and backticks in `gh api`, `gh` body files of other commands (`--body-file`, `gh issue ...
+  -F`), and all non-`gh api` lines.
 
 Changed in 0.15.0: before, these calls passed the gate (the overlay's permission rules denied
 some of them by substring, e.g. `gh api *merge*`, `gh api *--input*`, `gh api *=@~*`); merges
 through `gh api` asked like `gh pr merge`, a `DELETE` of a feature branch or a file passed, and
 GraphQL mutations other than the merging and ref-changing ones passed. A body file passed
 wherever it was, and `--input` was never checked as a path.
+
+Changed after 0.17.1 ([#198](https://github.com/uniqueg/lloping-llama/issues/198)): writes to routes
+the gate doesn't know are denied if they name settings, access or merges; new and published releases,
+their files and deployment approvals are denied in every profile; a call with several methods or
+behind an unknown server address is checked for each reading. The `--input`, `query=@` and `=@` lines
+of the base settings, which this page said could go from 0.15.0 on, stay.
 
 ## Git options
 
@@ -1216,7 +1264,10 @@ first three):
 - a value built by a shell feature it doesn't follow (`${V:-x}`, `read`, `printf -v`);
 - an unquoted variable inside an endpoint whose value it can't know, if that value holds options;
 - files that other programs print (Python, `git show`), files copied into a root first, and files
-  changed between the check and the call.
+  changed between the check and the call;
+- `gh api` writes to routes without a word the gate takes for settings or access (see [Hard
+  denies](#hard-denies)), e.g. the approval of a workflow run from a fork: the gate applies no
+  profile to them, so only your permission rules and GitHub's own permissions hold there.
 
 The gate reads files, the current branch and git settings when the hook runs, before any command of
 the line; `git push` and `gh api` branch writes ask after a command that may switch the branch or

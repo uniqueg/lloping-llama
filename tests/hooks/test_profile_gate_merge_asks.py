@@ -444,6 +444,8 @@ def test_who_defaults_to_the_entry_people(
         "gh pr edit https://github.com/you/kit/pull/12 -B main",
         "gh pr edit 12 --repo=you/kit --base=main --title x",
         "gh api -X PATCH repos/you/kit/pulls/12 -f base=main",
+        # Without -X, gh sends a POST
+        "gh api repos/you/kit/pulls/12 -f base=main",
     ],
 )
 def test_base_change_in_the_same_command_asks(
