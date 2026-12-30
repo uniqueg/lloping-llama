@@ -36,7 +36,8 @@ Missing test levels or docs                 skills/software-engineer/SKILL.md, s
 Release steps                               Releases (docs/releases.md)
 GitHub API pitfalls                         Gotchas (docs/gotchas.md), "gh and GitHub"
 Agent counts, requests to other sessions,   the sections below
-board sweeps
+board sweeps, broken scripts, what a to-do
+asks for
 ```
 
 When the file goes over its budget, move a procedure out the same way rather than raising the
@@ -132,6 +133,53 @@ per board:
 
 Agents read and draft; the main session reviews and runs the changes. Recurring sweeps run on a
 scheduled job outside the session (the overlay names it), not on a session timer.
+
+## Broken scripts
+
+When a script on the user's to-do list turns out to be broken and the user is waiting for it, its
+fix may be handed over before its PR is merged. It is for that case only: new scripts, and fixes
+nobody waits for, take the normal way.
+
+What may be handed over:
+
+- a self-contained one-off script, where no runbook holds the step (see `K-RUNBOOK`), or
+- a runbook script at a pinned commit that is pushed: the to-do names the full commit hash, never a
+  branch.
+
+What never qualifies, however long the user waits, because a mistake is hard to undo or widens
+access. These fixes are reviewed first, by the `adversarial-reviewer` at least, and merged first if
+they have a PR:
+
+- scripts whose effect is hard to undo: they delete or overwrite data, push tags, publish releases
+  or packages, or send messages;
+- scripts that handle secrets (read, ask for, write or pass on);
+- scripts that change permissions, hooks, settings or access.
+
+If in doubt whether a script falls under one of these, or whether its effect can be undone, it
+doesn't qualify.
+
+Steps:
+
+1. Test the fix before handing it over: lint it, and do a dry run or run it against a scratch copy
+   where that is possible.
+2. Say in the to-do that the script isn't reviewed yet, and what you tested.
+3. Start the review at once, without waiting for the user to run the script. Give the script to the
+   `adversarial-reviewer`, also where the light lane or `workflow: light` would skip it. If the
+   script belongs in a repository, open its PR at once too; its other review and merge conditions
+   stay the same. A one-off script that stays out of version control has no PR.
+4. If the review finds a problem, tell the user at once, whether or not they have run the script,
+   and replace the script in the to-do.
+
+## What a to-do asks for
+
+A to-do, for a broken script or not, asks only for what is still missing. Start from what is
+already known: don't ask the user to test again what an earlier run proved, or for a value that is
+known or never changes. Three things stay:
+
+- the pre-checks and "already done?" checks of a script (`K-RUNBOOK`);
+- tests of what a fix changed;
+- questions about who may run, read or administer what: the owner decides these, never recorded
+  data.
 
 ## Rights: profiles
 
