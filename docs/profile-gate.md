@@ -336,12 +336,13 @@ on reads too, see below).
 A write (`POST`, `PUT` or `PATCH`) to a route that isn't in the table is denied, too, if a part of
 the route has a word that stands for a merge, protection, secrets, variables, access, policies,
 properties, webhooks, keys, settings or deletes (`merge`, `protect`, `secret`, `hook`, `collaborat`,
-`polic`, ...), so that routes GitHub adds later don't pass unseen; where the endpoint has unexpanded parts, it
-asks. Names that users choose don't count: the owner and repository, files below `contents`, labels,
-refs, the branch of a rename and the workflow's name (`PUT repos/o/r/contents/hooks/x.py`,
-`POST repos/o/merge-tool/issues`), except where a variable hides the start of the repository part
-(`$API/o/merge-tool/issues` asks). Resolving a secret-scanning alert is denied, too. If such a denial hits everyday work, open an issue; in the kit,
-`NAMED` in `hooks/profile_gate_api.py` holds the routes that end in a chosen name.
+`polic`, ...), so that routes GitHub adds later don't pass unseen; where the endpoint has unexpanded
+parts, it asks. Names that users choose don't count: the owner and repository, files below
+`contents`, labels, refs, the branch of a rename and the workflow's name (`PUT
+repos/o/r/contents/hooks/x.py`, `POST repos/o/merge-tool/issues`), except where a variable hides the
+start of the repository part (`$API/o/merge-tool/issues` asks). Resolving a secret-scanning alert is
+denied, too. If such a denial hits everyday work, open an issue; in the kit, `NAMED` in
+`hooks/profile_gate_api.py` holds the routes that end in a chosen name.
 
 An edit of a release (`releases/<n>`) asks where it may publish the release: an unexpanded field
 name, or an `--input` body that sets `draft` or `make_latest`, that the gate can't read, or that an
