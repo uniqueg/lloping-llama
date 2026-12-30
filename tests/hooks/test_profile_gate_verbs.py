@@ -88,6 +88,10 @@ def verdict(make_repo: Callable[..., Path], tmp_path: Path) -> Callable[[str], s
         'f() { git "$@"; }; f push up main',
         'x="$(gh pr $V 5 -R upstream-org/x)"',
         'gh api graphql -f query="$A$B"',
+        # A substitution is judged where it runs
+        'x="$(git $V up main)"; V=log',
+        "V=$(cat f); cat <<EOF\n$(git $V up main)\nEOF",
+        'for c in log status; do git $c; done; while read -r c; do x="$(git $c up)"; done',
         # The program
         "V='gh pr' && ${V} merge 5 -R upstream-org/x",
         "V='git push' && $V up main",
@@ -106,6 +110,7 @@ def verdict(make_repo: Callable[..., Path], tmp_path: Path) -> Callable[[str], s
         "ssh h git push up main",
         "W=flock && $W l gh pr merge 5 -R upstream-org/x",
         "V=sudo && $V git push up main",
+        "setsid " + "git " * 100 + "log",
     ],
 )
 def test_unknown_commands_ask(verdict: Callable[[str], str | None], command: str) -> None:
@@ -122,6 +127,9 @@ def test_unknown_commands_ask(verdict: Callable[[str], str | None], command: str
         "V='sh -c'; $V 'git push up main'",
         "V='sh -c'; $V -c 'git push up main'",
         "bash -c -x 'git push up main'",
+        "bash -euo pipefail -c 'git push up main'",
+        "bash -c -o pipefail -- 'git push up main'",
+        "V=merge; cat <<EOF\n$(gh pr $V 5 -R upstream-org/x)\nEOF",
         "A=pu; V=${A}sh; git $V up main",
     ],
 )
@@ -151,6 +159,9 @@ LOOP = " ".join(f"d{i}" for i in range(20))
         "PY=python3; [ -x v ] && PY=v/bin/python; $PY -m pytest; git status",
         'B="$(git rev-parse --show-toplevel)/bin"; $B/tool push',
         "cp $W/bin/gh $W/bin/glab",
+        "cp $W/bin/gh $D; ln -s /usr/bin/git $T; chmod +x stubs/git $F",
+        "V=view; cat <<EOF\n$(gh pr $V 5 -R upstream-org/x)\nEOF",
+        "bash -euo pipefail -c 'git status'",
         "echo git push up main; grep -rn git push docs; which git gh",
         "git status  # then setsid git push up main",
         "git ${V} --help",
@@ -177,7 +188,13 @@ def test_harmless_commands_pass(verdict: Callable[[str], str | None], command: s
     ],
 )
 @pytest.mark.parametrize(
-    "denied", ["git push up main", "git push --force origin feat", "gh api -X DELETE repos/you/r"]
+    "denied",
+    [
+        "git push up main",
+        "git push --force origin feat",
+        "gh api -X DELETE repos/you/r",
+        "gh api graphql -f query=\"$A$B\" -f query='mutation{deleteRef(input:{})}'",
+    ],
 )
 def test_doubts_hide_no_denial(
     verdict: Callable[[str], str | None], command: str, denied: str
@@ -212,11 +229,11 @@ def test_long_lines_are_checked_in_time(verdict: Callable[[str], str | None]) ->
     """Many tools and values in a line don't make the check slow."""
     line = "setsid " + "git " * 3000 + "; " + "V='git log' && $V; " * 300
     started = time.monotonic()
-    assert verdict(line) is None
+    assert verdict(line) == "ask"
     assert time.monotonic() - started < 10
 
 
 def test_gated_groups_match_the_gate() -> None:
-    """Every glab command that the gate checks is in the groups."""
+    """The glab commands that count as pushes are in the groups."""
     groups = pgv.GATED_GROUPS["glab"]
     assert all(command in groups[group] for group, command in pg.GLAB_PUSH_COMMANDS)

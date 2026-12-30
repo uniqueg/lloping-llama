@@ -385,6 +385,8 @@ SSH_HOST = re.compile(r"[A-Za-z0-9_.][A-Za-z0-9_.-]*")
 VARIABLE = re.compile(r"\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))")
 # An argument of a function or script, which bash splits if it isn't quoted
 FUNCTION_ARGUMENT = re.compile(r"\$(?:[1-9]|\{[1-9]\d*\})")
+# A field that gives a GraphQL query as several variables ("$A$B")
+UNKNOWN_QUERY = re.compile(r"query=\s*(?:\$\{?\w+\}?\s*){2,}$")
 # Any expansion in a field ($1, ${x:0:9}, ${x[0]}), and what xargs fills in
 FIELD_EXPANSION = re.compile(rf"\$[\w{{@*]|{XARGS_INPUT}")
 # The same as VARIABLE with the marks after the name, which go with it
@@ -3320,8 +3322,11 @@ def api_actions(
     several = len(positionals) > 1
     unread += [p for p in positionals if FUNCTION_ARGUMENT.fullmatch(p)]
     unread += [p for p in positionals if several and p.startswith(("$", "`"))]
+    # A GraphQL query of variables alone; one that is a single variable asks
+    # where the query is read
+    unread += [f for f in option_values(options, *GH_API_FIELD_OPTIONS) if UNKNOWN_QUERY.match(f)]
     if unread:
-        reason = f"cannot tell what the api call does: {unread[0]!r} may hold a method"
+        reason = f"cannot tell what the api call does: {unread[0]!r} isn't expanded"
         actions.append(Asked("push", (), "an api call", reason=reason))
     bare = filter(None, map(without_leading_variables, positionals))
     endpoints = dict.fromkeys([*positionals, *bare])
@@ -4298,7 +4303,7 @@ def graphql_queries(fields: Sequence[str], ctx: Context) -> list[str]:
             or CUT in text
             or "$(" in text
             or "`" in text
-            or re.fullmatch(r"\s*(?:\$\{?\w+\}?\s*)+", text)
+            or re.fullmatch(r"\s*\$\{?\w+\}?\s*", text)
         ):
             raise GateError("cannot read the GraphQL query: it isn't expanded")
         if text.startswith("@"):
@@ -5386,13 +5391,13 @@ def scan_line(
     # Command and process substitutions, also inside double quotes, where the
     # tokenizer keeps them in one word; not inside single quotes
     inners = substitutions(masked, text)
-    unrolled = unroll_loops(commands)
-    nested = Nested((inner for inner, _ in inners), line_names(commands, unrolled))
     for doc in heredocs:
         inners += substitutions(doc.body, doc.body) if doc.expands else []
+    unrolled = unroll_loops(commands)
+    nested = Nested((inner for inner, _ in inners), command, line_names(commands, unrolled))
     for inner, own_shell in inners:
         if own_shell:
-            actions += nested.settled(actions_in(inner, cwd, depth + 1, shell), shell)
+            actions += nested.settled(inner, actions_in(inner, cwd, depth + 1, shell), shell)
         else:
             # ${ cmd; } runs in the line's own shell, like eval
             line = eval_string(inner, cwd, True, False, depth, shell)
@@ -5788,16 +5793,19 @@ class Nested:
     Attributes:
         checked: The values that each substitution was checked with.
         assigned: The variables that the line's commands assign.
-        looped: The variables of its unrolled loops.
+        looped: The variables that only its unrolled loops set.
+        text: The line.
     """
 
-    def __init__(self, inners: Iterable[str], names: tuple[set[str], set[str]]) -> None:
+    def __init__(self, inners: Iterable[str], text: str, names: tuple[set[str], set[str]]) -> None:
         """Start with a line's substitutions.
 
         Args:
             inners: Their commands.
+            text: The line.
             names: The variables the line sets (see ``line_names``).
         """
+        self.text = text
         self.assigned, self.looped = names
         self.checked: dict[str, set[tuple[str, ...]]] = {i: set() for i in inners if "$" in i}
 
@@ -5825,26 +5833,29 @@ class Nested:
                 return [*actions, Asked("push", (), "a substitution", reason=reason)]
             try:
                 found = actions_in(inner, cwd, depth + 1, copy.deepcopy(shell))
-                actions += self.settled(found, shell)
+                actions += self.settled(inner, found, shell)
             except GateError as error:
                 actions.append(Asked("push", (), "a substitution", reason=str(error)))
         return actions
 
-    def settled(self, actions: list[Action], shell: Shell) -> list[Action]:
-        """Leave out doubts about a value that the line sets where the substitution runs.
+    def settled(self, inner: str, actions: list[Action], shell: Shell) -> list[Action]:
+        """Leave out doubts about a value that the line sets before the substitution runs.
 
-        Before the line assigns ``V``, ``V=log; x="$(git $V)"`` has no value
-        for it yet, and after a loop none any more. The check with the value
+        ``V=log; x="$(git $V)"`` is first checked before the line assigns
+        ``V``, and one in a loop also after it. The check with the value
         counts then.
 
         Args:
+            inner: The substitution's command.
             actions: What a check of a substitution found.
             shell: The shell state it was checked with.
 
         Returns:
             The actions without those doubts.
         """
-        waiting = (self.assigned - shell.variables.keys()) | self.looped
+        before = self.text[: max(self.text.find(inner), 0)]
+        waiting = {n for n in self.assigned - shell.variables.keys() if f"{n}=" in before}
+        waiting |= self.looped
         return [
             action
             for action in actions
@@ -5864,7 +5875,7 @@ def line_names(
 
     Returns:
         The variables that an assignment sets for the commands after it, and
-        those that only unrolled loops set.
+        those that only unrolled loops set (not ``read`` or another loop).
     """
 
     def names(listed: Sequence[Command]) -> set[str]:
@@ -5877,7 +5888,9 @@ def line_names(
         return found
 
     assigned = names(unrolled)
-    return assigned, assigned - names(commands)
+    setters = {"for", "select", "read"} | ARRAY_READERS
+    others = {w for words, _, _ in unrolled if setters & set(words) for w in words}
+    return assigned, assigned - names(commands) - others
 
 
 def unescape(text: str) -> str:
@@ -6416,11 +6429,16 @@ def shell_script(args: Sequence[str]) -> str | None:
         The script, or None if the shell doesn't run one given by ``-c``:
         the first word after it that isn't an option (``-c -x <script>``).
     """
-    for i, arg in enumerate(args):
-        if arg.startswith("-") and not arg.startswith("--") and "c" in arg[1:]:
-            return next((a for a in args[i + 1 :] if not a.startswith("-")), None)
-        if not arg.startswith("-"):
-            return None
+    runs = skip = False
+    for arg in args:
+        if skip:
+            skip = False
+        elif not arg.startswith(("-", "+")):
+            return arg if runs else None
+        elif not arg.startswith("--"):
+            runs = runs or "c" in arg[1:]
+            # -o and -O take a name: bash -euo pipefail -c <script>
+            skip = "o" in arg.lower()
     return None
 
 

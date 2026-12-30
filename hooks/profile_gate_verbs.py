@@ -24,11 +24,15 @@ GATED_GROUPS: dict[str, dict[str, frozenset[str]]] = {
         "stack": frozenset({"sync"}),
     },
 }
-# Commands whose arguments are text or a list of words, never a command
-TEXT_COMMANDS = frozenset(
+# Commands that never run their arguments: they are text, files or a list of words
+DATA_COMMANDS = frozenset(
     {"[", "[[", "awk", "case", "echo", "egrep", "fgrep", "for", "grep", "man", "print", "printf"}
     | {"rg", "sed", "select", "test", "type", "ugrep", "which"}
+    | {"basename", "cat", "chmod", "cp", "diff", "dirname", "head", "install", "jq", "ln", "ls"}
+    | {"mkdir", "mv", "rm", "shellcheck", "stat", "tail", "tee", "touch", "wc"}
 )
+# How many words that name a tool are read as a command behind another program
+MAX_CALLS = 20
 SUBSTITUTED = re.compile(r"\$\([^)]*\)|`[^`]*`")
 
 
@@ -123,10 +127,14 @@ def verb_doubt(words: Sequence[str], tools: Iterable[tuple[str, str]]) -> tuple[
         )
         if gated or any(deciding_word([*call, *args]) for call in calls):
             return f"cannot tell which command {words[0]!r} runs", words[0]
-    if program in SHELLS | TEXT_COMMANDS or program.startswith("-"):
+    if program in SHELLS | DATA_COMMANDS or program.startswith("-"):
         return "", ""
-    for i, arg in enumerate(args):
+    calls_at = [i for i, arg in enumerate(args) if command_name(arg) in TOOLS]
+    for i in calls_at[:MAX_CALLS]:
         # A subcommand holds no slash: $D/gh $D/x are paths
-        if command_name(arg) in TOOLS and (word := deciding_word(args[i:])) and "/" not in word:
-            return f"cannot tell whether {words[0]!r} runs `{command_name(arg)} {word}`", word
+        if (word := deciding_word(args[i:])) and "/" not in word:
+            tool = command_name(args[i])
+            return f"cannot tell whether {words[0]!r} runs `{tool} {word}`", word
+    if len(calls_at) > MAX_CALLS:
+        return f"cannot tell what {words[0]!r} runs", words[0]
     return "", ""

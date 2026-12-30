@@ -215,7 +215,8 @@ aren't strict JSON too, so escapes don't hide a name. `updatePullRequest` asks w
 `baseRefName`, a change of the PR's base. So does a `query` the gate can't read: `query="$(cat f)"`
 (also in backquotes, quoted or not, or as `${ cat f; }`), `query="$Q"` with a `Q` it doesn't know,
 `-F query=@-`, a file that doesn't exist, isn't a regular file (`/dev/stdin`, a FIFO) or is larger
-than 1 MB, a field whose name isn't expanded such as `-f "$F"` (for `glab api graphql` too), and a
+than 1 MB, a query of unknown variables alone (`-f query="$A$B"`), a field whose name isn't expanded
+such as `-f "$F"` (for `glab api graphql` too), and a
 GraphQL URL with a query string (`graphql?query=...`), which may carry the query itself; GraphQL
 variables such as `$id` are fine. A `PATCH pulls/<n>` with a field whose name isn't expanded, or
 with an `--input` body that sets `base` or isn't a JSON object in a regular file the gate can read
@@ -279,8 +280,9 @@ could make it a write; a denial found in the same line still wins:
 
 ### Commands it can't tell
 
-If a value that the gate doesn't know decides what a `git`, `gh` or `glab` command does, it asks. A
-value is known if the line surely sets it; one set after `&&` or `||`, in an `if`, a `case` or a loop
+If a value that the gate doesn't know decides what a `git`, `gh` or `glab` command does, it asks (in a
+line that names one of the three). A value is known if the line surely sets it; one set after `&&` or `||`,
+in an `if`, a `case` or a loop
 over an unknown list, by `read`, `printf -v`, `V+=...` or a command substitution, or never, isn't, and
 neither is an expansion such as `${V:-x}` or a function's or script's `$1` and `$@`:
 
@@ -296,13 +298,21 @@ $V 5                        the line may give V a value with git, gh or glab tha
                             merge' && $V 5); $RUN tests and G="git -C $D"; $G log pass
 setsid git push up main     the gate doesn't know the program before the command, and
                             the command is a gated or an unknown one; not after commands
-                            that only take text (echo, grep, sed, man, ...)
+                            that only take text or files (echo, grep, cp, ln, ...)
 ```
+
+`gh api` and `glab api` count as gated here, reads too (`setsid gh api user` asks).
 
 The question only adds to the other checks: a denial in the same line still wins. A variable with a
 known value is read, also one that holds a wrapper or a shell (`V='timeout 60'; $V git push up main`).
-`--help` passes. In a quoted substitution (`x="$(git $V)"`), a variable that the line sets first, or
-that is the variable of an unrolled loop, is checked with those values only.
+`--help` passes. A quoted substitution (`x="$(git $V)"`) is checked with the values that the line sets
+before it. The script of a shell is read after further options, too (`bash -c -x '...'`, `bash -euo
+pipefail -c '...'`).
+
+Changed in the first release after 0.17.1: before, such commands weren't recognised as gated ones and
+passed, also those behind other programs (`setsid`, `flock`, `ssh host git push`, `mise run <task> --
+gh api ...`); wrappers and shells in a variable weren't read; and `PUT pulls/$N`, writes to
+`branches/$B` and GraphQL queries made of several unknown variables passed.
 
 ## Hard denies
 
@@ -789,8 +799,8 @@ Variables assigned or exported earlier in the same command
 environment, where the shell expands them: outside quotes and in double quotes, not in single quotes
 or `$'...'` nor after a backslash (`'$B'`, `\$B`). A quote also ends a name (`$B"x"` is `$B` and
 `x`). A `$` that the shell keeps counts as a variable the gate doesn't know: `git push origin '$B'`
-asks whatever `B` holds, and a command or subcommand named literally `$x` (`'$G' push`, `git '$V'`)
-isn't a gated one, since the shell doesn't put a value in. A script that a second shell reads (`bash -c`,
+asks whatever `B` holds, and so does a subcommand (`git '$V'`); a command named literally `$x`
+(`'$G' push`) isn't a gated one, since the shell doesn't put a value in. A script that a second shell reads (`bash -c`,
 `eval`, `trap`, a here-document for a shell) is judged as that shell expands it, with the script's
 own assignments (`bash -c 'B=main; git push origin $B'`), and once more with every known value put
 in whatever its quotes, since that shell also splits a value into words (`C='git push origin main';
@@ -1270,8 +1280,8 @@ function bodies, coprocesses, `trap` strings, `VAR=value` prefixes, wrappers suc
 `timeout` and `command`, `bash -c`, `eval`, `source` (as unknown), quotes and escapes in names,
 redirections and git aliases. It does not see through scripts in files, functions defined elsewhere
 (a call of `f` alone), `xargs` input or gh and glab aliases (`gh alias set`, `glab alias set`),
-command names from unquoted command substitutions (`$(echo git) push`), unknown variables in lines
-that name none of the three tools (`$CMD push`), and shell aliases defined earlier in the line (`alias g=git; g push`, see
+unknown command names in lines that name none of the three tools (`$CMD push`), and shell aliases
+defined earlier in the line (`alias g=git; g push`, see
 [#98](https://github.com/uniqueg/lloping-llama/issues/98)); variables assigned in a `{ ...; }` group
 count as set. A `trap` set in an `eval` string is checked again where that string ends, not where
 the line ends. A function body is read where it is defined, with the variables unknown and the
@@ -1289,7 +1299,9 @@ The gate doesn't read these either:
 - commands in the quoted string of a program other than a shell (`watch '...'`, `ssh host '...'`,
   `script -c '...'`) or of a shell in a variable it doesn't know, in a here-string (`bash <<<
   '...'`), and text piped into a shell (`echo '...' | bash`);
-- a command in an array (`"${CMD[@]}"`);
+- a shell or a variable behind a program it doesn't know (`setsid sh -c '...'`, `setsid $V push`);
+- a command in an array that the line doesn't fill (`"${CMD[@]}"`), and the values of a loop whose
+  list is only partly known (`for V in 'gh pr merge' $L; do $V 5; done`);
 - an unquoted variable inside an endpoint whose value it can't know, if that value holds options;
 - files that other programs print (Python, `git show`), files copied into a root first, and files
   changed between the check and the call;
