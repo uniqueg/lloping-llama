@@ -298,20 +298,19 @@ $V 5                        the line may give V a value with git, gh or glab tha
                             merge' && $V 5); $RUN tests and G="git -C $D"; $G log pass
 setsid git push up main     the gate doesn't know the program before the command, and
                             the command is a gated or an unknown one; not after commands
-                            that only take text or files (echo, grep, cp, ln, ...)
+                            listed as taking only text or files (echo, grep, cp, ...)
 ```
 
 `gh api` and `glab api` count as gated here, reads too (`setsid gh api user` asks).
 
 The question only adds to the other checks: a denial in the same line still wins. A variable with a
-known value is read, also one that holds a wrapper or a shell (`V='timeout 60'; $V git push up main`).
-`--help` passes. A quoted substitution (`x="$(git $V)"`) is checked with the values that the line sets
-before it. The script of a shell is read after further options, too (`bash -c -x '...'`, `bash -euo
-pipefail -c '...'`).
+known value is read, also one that holds a wrapper (`V='timeout 60'; $V git push up main`). `--help`
+passes. A command in a substitution (`V=log; x="$(git $V)"`) asks even if the line sets the value
+first, because substitutions are checked before the line's values are known: write the subcommand out.
 
 Changed in the first release after 0.17.1: before, such commands weren't recognised as gated ones and
 passed, also those behind other programs (`setsid`, `flock`, `ssh host git push`, `mise run <task> --
-gh api ...`); wrappers and shells in a variable weren't read; and `PUT pulls/$N`, writes to
+gh api ...`); wrappers in a variable weren't read; and `PUT pulls/$N`, writes to
 `branches/$B` and GraphQL queries made of several unknown variables passed.
 
 ## Hard denies
@@ -1297,7 +1296,7 @@ before a push; shells, interpreters, `make` and scripts named by their path do.
 The gate doesn't read these either:
 
 - commands in the quoted string of a program other than a shell (`watch '...'`, `ssh host '...'`,
-  `script -c '...'`) or of a shell in a variable it doesn't know, in a here-string (`bash <<<
+  `script -c '...'`) or of a shell in a variable (`V='sh -c'; $V '...'`), in a here-string (`bash <<<
   '...'`), and text piped into a shell (`echo '...' | bash`);
 - a shell or a variable behind a program it doesn't know (`setsid sh -c '...'`, `setsid $V push`);
 - a command in an array that the line doesn't fill (`"${CMD[@]}"`), and the values of a loop whose

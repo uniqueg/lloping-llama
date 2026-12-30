@@ -30,6 +30,8 @@ DATA_COMMANDS = frozenset(
     | {"rg", "sed", "select", "test", "type", "ugrep", "which"}
     | {"basename", "cat", "chmod", "cp", "diff", "dirname", "head", "install", "jq", "ln", "ls"}
     | {"mkdir", "mv", "rm", "shellcheck", "stat", "tail", "tee", "touch", "wc"}
+    | {"cd", "chgrp", "chown", "cmp", "comm", "cut", "du", "file", "pushd", "readlink", "realpath"}
+    | {"rsync", "set", "sha256sum", "sort", "tar", "true"}
 )
 # How many words that name a tool are read as a command behind another program
 MAX_CALLS = 20
@@ -95,7 +97,7 @@ def tool_calls(assignments: Iterable[tuple[str, str]]) -> set[tuple[str, str]]:
     return found
 
 
-def verb_doubt(words: Sequence[str], tools: Iterable[tuple[str, str]]) -> tuple[str, str]:
+def verb_doubt(words: Sequence[str], tools: Iterable[tuple[str, str]]) -> str:
     """Tell why the gate can't know whether a command is a gated one.
 
     Args:
@@ -104,8 +106,7 @@ def verb_doubt(words: Sequence[str], tools: Iterable[tuple[str, str]]) -> tuple[
         tools: The values of the line that name a tool (see ``tool_calls``).
 
     Returns:
-        The reason and the word that decides, or two empty strings. The word
-        is
+        The reason, or an empty string. In doubt is
 
         - an unknown subcommand of ``git``, ``gh`` or ``glab``
           (``git $V``, ``gh pr $V``);
@@ -118,23 +119,22 @@ def verb_doubt(words: Sequence[str], tools: Iterable[tuple[str, str]]) -> tuple[
     program, args = command_name(SUBSTITUTED.sub("$", words[0])), words[1:]
     if program in TOOLS:
         word = deciding_word(words)
-        reason = f"cannot tell which {program} command {word!r} runs"
-        return (reason, word) if is_unknown(word) else ("", "")
+        return f"cannot tell which {program} command {word!r} runs" if is_unknown(word) else ""
     if is_unknown(program):
         calls = [value.split() for name, value in tools if name in re.findall(r"\w+", program)]
         gated = args[:1] == ["merge"] or any(
             (word := deciding_word([tool, *args])) and not is_unknown(word) for tool in TOOLS
         )
         if gated or any(deciding_word([*call, *args]) for call in calls):
-            return f"cannot tell which command {words[0]!r} runs", words[0]
+            return f"cannot tell which command {words[0]!r} runs"
     if program in SHELLS | DATA_COMMANDS or program.startswith("-"):
-        return "", ""
+        return ""
     calls_at = [i for i, arg in enumerate(args) if command_name(arg) in TOOLS]
     for i in calls_at[:MAX_CALLS]:
         # A subcommand holds no slash: $D/gh $D/x are paths
         if (word := deciding_word(args[i:])) and "/" not in word:
             tool = command_name(args[i])
-            return f"cannot tell whether {words[0]!r} runs `{tool} {word}`", word
+            return f"cannot tell whether {words[0]!r} runs `{tool} {word}`"
     if len(calls_at) > MAX_CALLS:
-        return f"cannot tell what {words[0]!r} runs", words[0]
-    return "", ""
+        return f"cannot tell what {words[0]!r} runs"
+    return ""

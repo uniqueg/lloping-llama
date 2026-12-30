@@ -88,7 +88,11 @@ def verdict(make_repo: Callable[..., Path], tmp_path: Path) -> Callable[[str], s
         'f() { git "$@"; }; f push up main',
         'x="$(gh pr $V 5 -R upstream-org/x)"',
         'gh api graphql -f query="$A$B"',
-        # A substitution is judged where it runs
+        # A substitution is first checked before the line's values are known
+        'V=view; x="$(gh pr $V 5 -R upstream-org/x)"',
+        'MYV=1; x="$(gh pr $V 5 -R upstream-org/x)"; V=view',
+        'printf -v V push; x="$(git $V up main)"; for V in log; do :; done',
+        "V=merge; cat <<EOF\n$(gh pr $V 5 -R upstream-org/x)\nEOF",
         'x="$(git $V up main)"; V=log',
         "V=$(cat f); cat <<EOF\n$(git $V up main)\nEOF",
         'for c in log status; do git $c; done; while read -r c; do x="$(git $c up)"; done',
@@ -124,12 +128,13 @@ def test_unknown_commands_ask(verdict: Callable[[str], str | None], command: str
         "V='timeout 60'; $V gh api -X DELETE repos/you/r",
         "V='command git'; $V push up main",
         "V=sudo; $V git push up main",
-        "V='sh -c'; $V 'git push up main'",
         "V='sh -c'; $V -c 'git push up main'",
-        "bash -c -x 'git push up main'",
-        "bash -euo pipefail -c 'git push up main'",
-        "bash -c -o pipefail -- 'git push up main'",
-        "V=merge; cat <<EOF\n$(gh pr $V 5 -R upstream-org/x)\nEOF",
+        # Shells with options that read their script from a here-document
+        "bash -euo pipefail -c \"$(cat)\" <<'EOF'\ngit push up main\nEOF",
+        "bash -o pipefail -c 'bash' <<'EOF'\ngit push up main\nEOF",
+        "bash -o pipefail -c 'bash -s' <<'EOF'\ngit push up main\nEOF",
+        "bash -o pipefail -c 'source /dev/stdin' <<'EOF'\ngit push up main\nEOF",
+        "zsh -opipefail -c 'git push up main'",
         "A=pu; V=${A}sh; git $V up main",
     ],
 )
@@ -147,10 +152,10 @@ LOOP = " ".join(f"d{i}" for i in range(20))
         f'for d in {LOOP}; do git -C $d status; git -C "$d" log -1; done',
         f'for d in {LOOP}; do x="$(git -C $d rev-parse HEAD)"; gh pr list -R up/$d; done',
         "for n in $(seq 20); do gh pr view $n -R upstream-org/x --json state; done",
-        'for c in status log diff; do git $c; x="$(git $c)"; done',
+        "for c in status log diff; do git $c; done",
+        'gh api search/code -X GET -f query="$A$B"',
+        "rsync -a $W/bin/git $D; tar cf x.tar stubs/gh $F",
         "V=status; git $V",
-        'V=view; x="$(gh pr $V 5 -R upstream-org/x)"',
-        'export V=status; x="$(git $V)"; y=$(git $V)',
         'if x; then V=log; echo "$(git -C "$V" status)"; fi',
         "$RUN something; git status",
         "$RUN git status",
@@ -160,7 +165,6 @@ LOOP = " ".join(f"d{i}" for i in range(20))
         'B="$(git rev-parse --show-toplevel)/bin"; $B/tool push',
         "cp $W/bin/gh $W/bin/glab",
         "cp $W/bin/gh $D; ln -s /usr/bin/git $T; chmod +x stubs/git $F",
-        "V=view; cat <<EOF\n$(gh pr $V 5 -R upstream-org/x)\nEOF",
         "bash -euo pipefail -c 'git status'",
         "echo git push up main; grep -rn git push docs; which git gh",
         "git status  # then setsid git push up main",
@@ -230,6 +234,14 @@ def test_long_lines_are_checked_in_time(verdict: Callable[[str], str | None]) ->
     line = "setsid " + "git " * 3000 + "; " + "V='git log' && $V; " * 300
     started = time.monotonic()
     assert verdict(line) == "ask"
+    assert time.monotonic() - started < 10
+
+
+def test_long_scripts_with_substitutions(verdict: Callable[[str], str | None]) -> None:
+    """A long script of substitutions is checked in time and hides no denial."""
+    lines = [f'V{i}=a{i}; x{i}="$(git -C $V{i} status)"' for i in range(300)]
+    started = time.monotonic()
+    assert verdict("\n".join([*lines, "git push --force origin feat"])) == "deny"
     assert time.monotonic() - started < 10
 
 

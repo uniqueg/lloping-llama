@@ -252,8 +252,6 @@ ANSI_C_LETTERS = {
     '"': '"',
     "?": "?",
 }
-# Builtins that assign variables given as NAME=value
-DECLARERS = frozenset({"export", "declare", "typeset", "local", "readonly"})
 # Builtins that assign the variables named in their arguments, besides read
 # and unset
 ARRAY_READERS = frozenset({"mapfile", "readarray", "getopts"})
@@ -670,12 +668,9 @@ class Asked(Action):
 
     Attributes:
         reason: Why, shown to the user and the agent.
-        unknown: The word that decides what the command does, if the gate
-            can't tell its value (see ``verb_doubt``).
     """
 
     reason: str = ""
-    unknown: str = ""
 
 
 @dataclass(frozen=True)
@@ -3324,7 +3319,9 @@ def api_actions(
     unread += [p for p in positionals if several and p.startswith(("$", "`"))]
     # A GraphQL query of variables alone; one that is a single variable asks
     # where the query is read
-    unread += [f for f in option_values(options, *GH_API_FIELD_OPTIONS) if UNKNOWN_QUERY.match(f)]
+    if any(p.lower().rstrip("/").endswith("graphql") for p in positionals):
+        fields = option_values(options, *GH_API_FIELD_OPTIONS)
+        unread += [f for f in fields if UNKNOWN_QUERY.match(f)]
     if unread:
         reason = f"cannot tell what the api call does: {unread[0]!r} isn't expanded"
         actions.append(Asked("push", (), "an api call", reason=reason))
@@ -5391,13 +5388,12 @@ def scan_line(
     # Command and process substitutions, also inside double quotes, where the
     # tokenizer keeps them in one word; not inside single quotes
     inners = substitutions(masked, text)
+    nested = Nested(inner for inner, _ in inners)
     for doc in heredocs:
         inners += substitutions(doc.body, doc.body) if doc.expands else []
-    unrolled = unroll_loops(commands)
-    nested = Nested((inner for inner, _ in inners), command, line_names(commands, unrolled))
     for inner, own_shell in inners:
         if own_shell:
-            actions += nested.settled(inner, actions_in(inner, cwd, depth + 1, shell), shell)
+            actions += actions_in(inner, cwd, depth + 1, shell)
         else:
             # ${ cmd; } runs in the line's own shell, like eval
             line = eval_string(inner, cwd, True, False, depth, shell)
@@ -5407,6 +5403,7 @@ def scan_line(
             inner = unescape(doc.body) if doc.expands else doc.body
             actions += scan_script(inner, cwd, depth + 1, shell, doc.body).actions
     stack: list[Path | None] = []
+    unrolled = unroll_loops(commands)
     shell.unrolled += len(unrolled) - len(commands)
     if shell.unrolled > MAX_LOOP_COMMANDS:
         raise GateError("the command's loops unroll into too many commands to check")
@@ -5468,9 +5465,9 @@ def scan_line(
         ctx = Context(cwd, shell=shell)
         words = strip_wrappers(words, ctx)
         if words and "$" in words[0]:
-            # V='timeout 60'; $V git push: the value may be a wrapper or a shell
+            # V='timeout 60'; $V git push: the value may be a wrapper
             program = expand_words(words[:1], shell)
-            if program and command_name(program[0]) in WRAPPERS.keys() | SHELLS:
+            if program and command_name(program[0]) in WRAPPERS:
                 words = strip_wrappers([*program, *words[1:]], ctx)
         raw, words = words, expand_words(words, shell)
         if not words:
@@ -5487,7 +5484,7 @@ def scan_line(
         if hidden_command(words):
             raise GateError(f"cannot tell which command {words[0]!r} runs")
         name = command_name(words[0])
-        if name in DECLARERS:
+        if name in ("export", "declare", "typeset", "local", "readonly"):
             assigned = {
                 n: expand_tilde(v, cwd)
                 for n, v in filter(None, (assignment(substitute(w, shell)) for w in raw[1:]))
@@ -5545,9 +5542,8 @@ def scan_line(
             actions.append(Asked("push", (), name, reason=doubt))
         # A comment's words run nothing, and '$G' in single quotes is a name
         known = commented or "$" + LITERAL in raw[0]
-        reason, unknown = ("", "") if known else verb_doubt(words, shell.tools)
-        if reason:
-            actions.append(Asked("push", (), name, reason=reason, unknown=unknown))
+        if not known and (reason := verb_doubt(words, shell.tools)):
+            actions.append(Asked("push", (), name, reason=reason))
         if name == "git":
             actions += in_both_places(functools.partial(git_actions, words, depth=depth), ctx, cwd)
         elif name in ("gh", "glab"):
@@ -5792,21 +5788,14 @@ class Nested:
 
     Attributes:
         checked: The values that each substitution was checked with.
-        assigned: The variables that the line's commands assign.
-        looped: The variables that only its unrolled loops set.
-        text: The line.
     """
 
-    def __init__(self, inners: Iterable[str], text: str, names: tuple[set[str], set[str]]) -> None:
+    def __init__(self, inners: Iterable[str]) -> None:
         """Start with a line's substitutions.
 
         Args:
             inners: Their commands.
-            text: The line.
-            names: The variables the line sets (see ``line_names``).
         """
-        self.text = text
-        self.assigned, self.looped = names
         self.checked: dict[str, set[tuple[str, ...]]] = {i: set() for i in inners if "$" in i}
 
     def actions(self, cwd: Path | None, depth: int, shell: Shell) -> list[Action]:
@@ -5832,65 +5821,10 @@ class Nested:
                 reason = "the command sets the variables of its substitutions too often to check"
                 return [*actions, Asked("push", (), "a substitution", reason=reason)]
             try:
-                found = actions_in(inner, cwd, depth + 1, copy.deepcopy(shell))
-                actions += self.settled(inner, found, shell)
+                actions += actions_in(inner, cwd, depth + 1, copy.deepcopy(shell))
             except GateError as error:
                 actions.append(Asked("push", (), "a substitution", reason=str(error)))
         return actions
-
-    def settled(self, inner: str, actions: list[Action], shell: Shell) -> list[Action]:
-        """Leave out doubts about a value that the line sets before the substitution runs.
-
-        ``V=log; x="$(git $V)"`` is first checked before the line assigns
-        ``V``, and one in a loop also after it. The check with the value
-        counts then.
-
-        Args:
-            inner: The substitution's command.
-            actions: What a check of a substitution found.
-            shell: The shell state it was checked with.
-
-        Returns:
-            The actions without those doubts.
-        """
-        before = self.text[: max(self.text.find(inner), 0)]
-        waiting = {n for n in self.assigned - shell.variables.keys() if f"{n}=" in before}
-        waiting |= self.looped
-        return [
-            action
-            for action in actions
-            if not isinstance(action, Asked)
-            or waiting.isdisjoint(m[1] or m[2] for m in VARIABLE.finditer(action.unknown))
-        ]
-
-
-def line_names(
-    commands: Sequence[Command], unrolled: Sequence[Command]
-) -> tuple[set[str], set[str]]:
-    """List the variables that a line's commands set (see ``Nested.settled``).
-
-    Args:
-        commands: The line's commands.
-        unrolled: The same with its loops unrolled (see ``unroll_loops``).
-
-    Returns:
-        The variables that an assignment sets for the commands after it, and
-        those that only unrolled loops set (not ``read`` or another loop).
-    """
-
-    def names(listed: Sequence[Command]) -> set[str]:
-        found: set[str] = set()
-        for words, _, _ in listed:
-            rest = words[leading(words, KEYWORDS) :]
-            read = [assignment(word) for word in rest]
-            if rest[:1] and (rest[0] in DECLARERS or all(read)):
-                found.update(a[0] for a in read if a)
-        return found
-
-    assigned = names(unrolled)
-    setters = {"for", "select", "read"} | ARRAY_READERS
-    others = {w for words, _, _ in unrolled if setters & set(words) for w in words}
-    return assigned, assigned - names(commands) - others
 
 
 def unescape(text: str) -> str:
@@ -6426,19 +6360,13 @@ def shell_script(args: Sequence[str]) -> str | None:
         args: The arguments of the shell.
 
     Returns:
-        The script, or None if the shell doesn't run one given by ``-c``:
-        the first word after it that isn't an option (``-c -x <script>``).
+        The script, or None if the shell doesn't run one given by ``-c``.
     """
-    runs = skip = False
-    for arg in args:
-        if skip:
-            skip = False
-        elif not arg.startswith(("-", "+")):
-            return arg if runs else None
-        elif not arg.startswith("--"):
-            runs = runs or "c" in arg[1:]
-            # -o and -O take a name: bash -euo pipefail -c <script>
-            skip = "o" in arg.lower()
+    for i, arg in enumerate(args):
+        if arg.startswith("-") and not arg.startswith("--") and "c" in arg[1:]:
+            return args[i + 1] if i + 1 < len(args) else None
+        if not arg.startswith("-"):
+            return None
     return None
 
 
