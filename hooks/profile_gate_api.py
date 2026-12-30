@@ -749,6 +749,21 @@ def check_denied_expanded(options: Mapping[str, list[str]], positionals: Sequenc
             raise GateError(f"cannot tell what gh does: {word!r} isn't expanded")
 
 
+def _may_be_own_route(endpoint: str) -> bool:
+    """Tell whether an endpoint with unexpanded parts ends in a repository's or owner's name.
+
+    Args:
+        endpoint: The normalised endpoint, unexpanded parts marked.
+
+    Returns:
+        Whether it is ``OWN_ROUTE`` with an unexpanded last part, or
+        ``repos/$R``; not ``repos/$R/issues``, an everyday call.
+    """
+    name = endpoint.rpartition("/")[2]
+    own = OWN_ROUTE.match(endpoint) or re.fullmatch(r"repos/[^/]+", endpoint, re.IGNORECASE)
+    return UNEXPANDED in name and own is not None
+
+
 def sensitive_doubt(endpoint: str, methods: frozenset[str] | None) -> str | None:
     """Say why a write with unexpanded parts beside a sensitive one asks.
 
@@ -759,12 +774,15 @@ def sensitive_doubt(endpoint: str, methods: frozenset[str] | None) -> str | None
         methods: The methods the call may use, or None for any.
 
     Returns:
-        The reason, or None if ``sensitive_part`` finds nothing, the endpoint
-        has no unexpanded part or the call is a read.
+        The reason, or None if ``sensitive_part`` finds nothing and the
+        endpoint can't be a repository or organisation itself, if it has no
+        unexpanded part or if the call is a read.
     """
     if methods is not None and not methods & WRITES:
         return None
     readings = [e for e in gh_endpoints(mark_unexpanded(endpoint)) if UNEXPANDED in e]
+    if any(map(_may_be_own_route, readings)):
+        return f"cannot tell what gh does: {endpoint!r} isn't expanded, and may be settings"
     part = next(filter(None, map(sensitive_part, readings)), None)
     return part and (
         f"cannot tell what gh does: {endpoint!r} isn't expanded, and {part!r} may stand"

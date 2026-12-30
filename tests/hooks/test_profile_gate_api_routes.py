@@ -123,6 +123,8 @@ def test_sensitive_writes_are_denied(tmp_path: Path, profiles_list: Path, args: 
         # Unknown parts
         "repos/$R/labels -f name=secrets",
         "repos/$R/issues -f title=x",
+        '"repos/$(cat r)/issues" -f title=x',
+        "repos/$R",
         "repos/$R/pulls -f base=main -f head=x",
         "$X/labels -f name=x",
         "-X PATCH repos/$R/labels/secrets-docs -f color=x",
@@ -147,6 +149,10 @@ def test_names_and_everyday_calls_pass(tmp_path: Path, profiles_list: Path, args
 @pytest.mark.parametrize(
     "args",
     [
+        '"repos/$R" -f visibility=public',
+        '"repos/you/$R" -f visibility=public',
+        '"repositories/$I" -f visibility=public',
+        '"orgs/$O" -f default_repository_permission=write',
         "-X POST repos/$O/$R/new/secrets-x -f x=y",
         "-X POST repos/$R/secrets-x -f x=y",
         "-X POST repos/you/r/new/$X/secrets-x -f x=y",
