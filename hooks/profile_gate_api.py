@@ -105,14 +105,13 @@ def api_methods(
         body_options: The options that make a call without ``-X`` a POST.
 
     Returns:
-        Every ``-X``/``--method`` value, upper case, since the options don't
-        tell which one comes last and counts; else POST with a body option
-        and GET without one; None if a method isn't expanded.
+        The last ``-X``/``--method`` value, upper case; else POST with a
+        body option and GET without one; None if the method isn't expanded.
     """
     methods = option_values(options, "-X", "--method")
     if methods:
-        unknown = any("$" in method or "`" in method for method in methods)
-        return None if unknown else frozenset(method.upper() for method in methods)
+        method = methods[-1]
+        return None if "$" in method or "`" in method else frozenset({method.upper()})
     return frozenset({"POST" if body_options & options.keys() else "GET"})
 
 
@@ -543,8 +542,6 @@ DENIED_REPO_ROUTES: tuple[tuple[re.Pattern[str], frozenset[str], str], ...] = (
     (_route(r"immutable-releases"), PUT_DELETE, "security settings"),
     (_route(r"actions/workflows/[^/]+/(?:en|dis)able"), PUT_DELETE, "whether a workflow runs"),
 )
-# GraphQL's endpoint, on GitHub.com and GitHub Enterprise Server
-GRAPHQL_ROUTE = re.compile(r"(?:^|/)graphql$", re.IGNORECASE)
 # An edit of a release, and its keys that publish it or make it the latest one
 RELEASE_ROUTE = _route(r"(?:repos/[^/]+|repositories)/[^/]+/releases/\d+")
 PUBLISHING_KEYS = frozenset({"draft", "make_latest"})
@@ -691,7 +688,7 @@ def api_denial(endpoint: str, method: str) -> str | None:
         for pattern, methods, what in DENIED_REPO_ROUTES:
             if method in methods and pattern.match(m[1] or ""):
                 return what
-    # With an unexpanded part, check_denied_expanded asks instead
+    # With an unexpanded part, sensitive_doubt asks instead
     known = mark_unexpanded(endpoint) == endpoint
     part = sensitive_part(endpoint) if known and method in WRITES else None
     return part and f"{part!r}, which the gate takes for settings, secrets, access or merges"
@@ -703,8 +700,7 @@ def check_denied_expanded(options: Mapping[str, list[str]], positionals: Sequenc
     Routes below a repository are checked by ``check_api_expanded`` with
     ``DENY_RULES``. This check covers the rest: an unexpanded method may be
     DELETE on any endpoint, and an unexpanded part of an organisation, team
-    or user endpoint may name a denied route. So may one beside a part that
-    ``sensitive_part`` finds.
+    or user endpoint may name a denied route.
 
     Args:
         options: The call's options.
@@ -717,8 +713,7 @@ def check_denied_expanded(options: Mapping[str, list[str]], positionals: Sequenc
     every = [*positionals, *options, *(v for vs in options.values() for v in vs)]
     known = api_methods(options, GH_API_BODY_OPTIONS)
     if known is None:
-        given = option_values(options, "-X", "--method")
-        method = next(m for m in given if "$" in m or "`" in m)
+        method = option_values(options, "-X", "--method")[-1]
         raise GateError(f"cannot tell what gh does: {method!r} isn't expanded")
     cut = any(cut_at_substitution([w]) for w in every)
     methods = None if cut else known
@@ -741,10 +736,32 @@ def check_denied_expanded(options: Mapping[str, list[str]], positionals: Sequenc
                 parts[0].lower() in ADMIN_ROOTS
                 and may_be_top_route(endpoint, methods, rules, open_end)
             )
-            or ((methods is None or methods & WRITES) and sensitive_part(endpoint))
         ):
             word = next((w for w in every if "$" in w or "`" in w), positionals[0])
             raise GateError(f"cannot tell what gh does: {word!r} isn't expanded")
+
+
+def sensitive_doubt(endpoint: str, methods: frozenset[str] | None) -> str | None:
+    """Say why a write with unexpanded parts beside a sensitive one asks.
+
+    A doubt only: the caller goes on checking, so that it hides no denial.
+
+    Args:
+        endpoint: The endpoint as given.
+        methods: The methods the call may use, or None for any.
+
+    Returns:
+        The reason, or None if ``sensitive_part`` finds nothing, the endpoint
+        has no unexpanded part or the call is a read.
+    """
+    if methods is not None and not methods & WRITES:
+        return None
+    readings = [e for e in gh_endpoints(mark_unexpanded(endpoint)) if UNEXPANDED in e]
+    part = next(filter(None, map(sensitive_part, readings)), None)
+    return part and (
+        f"cannot tell what gh does: {endpoint!r} isn't expanded, and {part!r} may stand"
+        " for settings, secrets, access or merges"
+    )
 
 
 # First parts of endpoints outside repositories that have denied routes

@@ -201,9 +201,9 @@ Rights don't change between sessions. Pick the permission mode in your user sett
 
     The gate covers pushes, merges and the `gh api` calls it hard-denies (merges, deletes,
     settings, secrets, access, keys, webhooks, releases, deployment approvals, GraphQL
-    mutations outside an allow-list, body files outside a few folders; see [Hard denies](profile-gate.md#hard-denies)). Before you
-    allow `Bash(gh api *)` or switch to the mode `auto`, add the [base settings](#base-settings)
-    below to your user settings.
+    mutations outside an allow-list, body files outside a few folders; see [Hard
+    denies](profile-gate.md#hard-denies)). Before you allow `Bash(gh api *)` or switch to the mode
+    `auto`, add the [base settings](#base-settings) below to your user settings.
 
 ## Base settings
 
@@ -222,8 +222,10 @@ generic rules. It denies:
   `$HOME`, relative paths starting with `.`, or `.env` files; `gh` body files (`--body-file`,
   `-F`) from the same folders. These lines leave `=@/tmp/…`, `=@$TMPDIR/…` and plain relative
   paths open; the profile gate (0.15.0 and later) lets `gh api` body files come only from
-  Claude Code's temporary folder `/tmp/claude-<uid>` and `PROFILE_GATE_FILE_ROOTS`, and, from
-  the first release after 0.17.1 on, covers most of the `gh api` lines (see [Hard denies](profile-gate.md#hard-denies));
+  Claude Code's temporary folder `/tmp/claude-<uid>` and `PROFILE_GATE_FILE_ROOTS`. From the
+  first release after 0.17.1 on, it covers most of the `gh api` lines (see [Hard
+  denies](profile-gate.md#hard-denies)), but keep `--input`, `query=@` and the `=@` file paths: the
+  gate can't follow every way in which a line puts another file's content into a body file;
 - force-pushes (`--force` and its abbreviations, `-f` alone or in common bundles such as
   `-uf` and `-vf`, `+refspec`, also quoted, `--mirror` and its abbreviations) and remote branch
   deletions (`--delete`, `-d`), also behind `git -C <dir>`;

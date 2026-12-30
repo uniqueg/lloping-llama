@@ -57,7 +57,6 @@ from profile_gate_api import (
     DENY_RULES,
     GH_API_BODY_OPTIONS,
     GLAB_API_BODY_OPTIONS,
-    GRAPHQL_ROUTE,
     PUBLISHING_KEYS,
     RELEASE_ROUTE,
     api_denial,
@@ -69,8 +68,8 @@ from profile_gate_api import (
     graphql_mutations,
     graphql_tokens,
     holds_arguments,
-    mark_unexpanded,
     overrides_method,
+    sensitive_doubt,
     without_leading_variables,
 )
 from profile_gate_common import (
@@ -95,16 +94,12 @@ from profile_gate_guards import (
     temp_denial,
 )
 from profile_gate_input import (
-    PLAIN,
     PROCESS,
-    feeders,
     file_names,
     has_substitution,
     join_substitutions,
     printed_files,
-    program,
     substituted_files,
-    written_files,
 )
 from profile_gate_switch import branch_doubt, may_switch
 from profile_gate_syntax import (
@@ -453,8 +448,6 @@ GH_REMOTE_ORDER = ("upstream", "github", "origin")
 # absolute or ~/)
 FILE_ROOTS_ENV = "PROFILE_GATE_FILE_ROOTS"
 _UID = os.getuid() if hasattr(os, "getuid") else 0
-# Claude Code's own folder there, with copies of files that any session edits
-CLAUDE_OWN = "bash-edit-diff"
 CLAUDE_TMP = Path("/tmp") / f"claude-{_UID}"  # noqa: S108 (the fixed folder Claude Code uses)
 # Paths that name the standard input, which the hook can't read
 STDIN_PATHS = frozenset({"-", "/dev/stdin", "/dev/fd/0", "/proc/self/fd/0"})
@@ -762,14 +755,8 @@ class Shell:
             which may run after any command of the line, so that
             ``any_switches`` counts for it too.
         printed: Files that the line prints or reads with ``<``, as written
-            (see ``printed_files``): a ``gh api`` call that sends a file, its
+            (see ``printed_files``): a ``gh api`` call that sends its
             standard input or a substitution's output may send any of them.
-        read_in: The directories in which the line's commands may read files.
-        fed: Programs whose output may reach a ``gh api`` call's standard
-            input, but whose output the gate can't tell (see ``feeders``).
-        written: Words that may name a file that the line writes, each with
-            whether the gate can't tell what goes into it (see
-            ``written_files`` and ``written_words``).
         spaced: Variables that some assignment of the line gives a value with
             spaces, or one the gate doesn't follow (``A+=...``).
         rechecks: The number of repeated checks of substitutions (see
@@ -797,9 +784,6 @@ class Shell:
     later: bool = False
     anywhere: bool = False
     printed: set[str] = field(default_factory=set)
-    fed: set[str] = field(default_factory=set)
-    read_in: set[Path | None] = field(default_factory=set)
-    written: set[tuple[str, bool]] = field(default_factory=set)
     spaced: set[str] = field(default_factory=set)
     rechecks: Rechecks = field(default_factory=lambda: Rechecks())
 
@@ -3315,12 +3299,12 @@ def api_actions(
         The actions for every positional argument as the endpoint: a call
         takes one, so another may be the rest of a word that a substitution
         cut, or an unexpanded variable. One that starts with an unknown
-        variable is also read without it (``without_leading_variables``).
-        Where one can't be told, an action that asks stands for it, which
-        hides no denial.
+        variable is also read without it (``without_leading_variables``),
+        and a call with several methods once for each. Where one can't be
+        told, an action that asks stands for it, which hides no denial.
     """
     options, positionals = split_cobra(args, value_options)
-    actions: list[Action] = body_file_asks(options, positionals, ctx) if read is gh_api else []
+    actions: list[Action] = []
     unread = [a for a in args if holds_arguments(a) or OPEN_EXPANSION.search(a)]
     unread += [p for p in positionals if HIDDEN_OPTION.search(p)]
     # The endpoint is one word: another that isn't known may be an option
@@ -3331,12 +3315,34 @@ def api_actions(
         reason = f"cannot tell what the api call does: {unread[0]!r} may hold a method"
         actions.append(Asked("push", (), "an api call", reason=reason))
     bare = filter(None, map(without_leading_variables, positionals))
-    for endpoint in dict.fromkeys([*positionals, *bare]):
+    endpoints = dict.fromkeys([*positionals, *bare])
+    # Each reading on its own: a doubt about one hides no denial of another
+    for endpoint, given in itertools.product(endpoints, one_method_each(options)):
         try:
-            actions += read(options, endpoint, ctx)
+            actions += read(given, endpoint, ctx)
         except GateError as error:
             actions.append(Asked("push", (), "an api call", reason=str(error)))
     return list(dict.fromkeys(actions))
+
+
+def one_method_each(options: dict[str, list[str]]) -> list[dict[str, list[str]]]:
+    """Split a call that names several methods into one call for each.
+
+    The options don't tell which of ``-X`` and ``--method`` comes last and
+    counts.
+
+    Args:
+        options: The call's options.
+
+    Returns:
+        The options with each of the methods as the only one, or as they are
+        if the call names at most one.
+    """
+    methods = list(dict.fromkeys(option_values(options, "-X", "--method")))
+    if len(methods) < 2:
+        return [options]
+    rest = {name: values for name, values in options.items() if name not in ("-X", "--method")}
+    return [{**rest, "-X": [method]} for method in methods]
 
 
 def gh_api(options: dict[str, list[str]], endpoint: str, ctx: Context) -> list[Action]:
@@ -3366,9 +3372,7 @@ def gh_api(options: dict[str, list[str]], endpoint: str, ctx: Context) -> list[A
     given = api_methods(options, GH_API_BODY_OPTIONS)
     # A DELETE given literally is denied, even where a substitution may add
     # another -X later (agents don't write that)
-    methods = option_values(options, "-X", "--method")
-    literal = {m.upper() for m in methods}
-    if "DELETE" in literal:
+    if given == frozenset({"DELETE"}):
         what = f"gh api DELETE {endpoint}"
         return [Denied("push", (), what, reason=never(what, "a resource (DELETE)"))]
     known = None if cut_at_substitution(call_words(options, endpoint)) else given
@@ -3379,25 +3383,24 @@ def gh_api(options: dict[str, list[str]], endpoint: str, ctx: Context) -> list[A
     rules = API_RULES + DENY_RULES
     if any(k == "base" or "$" in k or "`" in k for k in keys) or "--input" in options:
         rules += (PULL_BASE_RULE,)
-    # Reads returned above: without -X, fields or --input make it a POST. Of
-    # several methods, each counts
-    verbs = sorted(literal or {"POST"})
-    endpoints = gh_endpoints(endpoint)
-    denied = route_denials(endpoints, verbs)
-    if denied and len(methods) > 1 and mark_unexpanded(endpoint) == endpoint:
-        # An unknown method beside a known one hides no denial
-        return denied
     check_api_expanded(options, [endpoint], GH_API_TEXT_OPTIONS, "gh", rules)
     check_denied_expanded(options, [endpoint])
+    methods = option_values(options, "-X", "--method")
     check_shell_expanded(options, [endpoint], methods)
-    if denied:
-        return denied
     fields = option_values(options, "-f", "--raw-field", "-F", "--field")
+    # Reads returned above: without -X, fields or --input make it a POST
+    method = methods[-1].upper() if methods else "POST"
+    endpoints = gh_endpoints(endpoint)
+    for route in endpoints:
+        change = api_denial(route, method)
+        if change:
+            call = f"gh api {method} {route}"
+            return [Denied("push", (), call, reason=never(call, change))]
     inputs = options.get("--input", [])
     # GitHub.com serves GraphQL at graphql, GitHub Enterprise Server at
     # api/graphql, and gh sends the fields as the body at any spelling. The
     # REST rules below still apply, e.g. to a file named graphql
-    if any(GRAPHQL_ROUTE.search(e) for e in endpoints):
+    if any(re.search(r"(?:^|/)graphql$", e, re.IGNORECASE) for e in endpoints):
         check_graphql_url(endpoint)
         denied = graphql_actions(fields + [f"query=@{i}" for i in inputs], ctx)
         if denied:
@@ -3416,31 +3419,15 @@ def gh_api(options: dict[str, list[str]], endpoint: str, ctx: Context) -> list[A
     actions: list[Action] = []
     release = next(filter(RELEASE_ROUTE.search, endpoints), None)
     # GitHub may take a POST for a PATCH, and gh sends one without -X
-    if release and not {"PATCH", "POST"}.isdisjoint(verbs):
-        actions = publish_actions(f"gh api {'/'.join(verbs)} {release}", body, ctx)
+    if release and method in ("PATCH", "POST"):
+        actions = publish_actions(f"gh api {method} {release}", body, ctx)
         if any(isinstance(action, Denied) for action in actions):
             return actions
-    for route, method in itertools.product(endpoints, verbs):
-        actions += gh_rest_actions(route, method, sets_base, ctx, body)
+    actions += [a for e in endpoints for a in gh_rest_actions(e, method, sets_base, ctx, body)]
+    doubt = sensitive_doubt(endpoint, known)
+    if doubt:
+        actions.append(Asked("push", (), "an api call", reason=doubt))
     return list(dict.fromkeys(actions))
-
-
-def route_denials(endpoints: Sequence[str], verbs: Sequence[str]) -> list[Action]:
-    """Deny a ``gh api`` write that no profile allows.
-
-    Args:
-        endpoints: The readings of the endpoint (see ``gh_endpoints``).
-        verbs: The methods the call names, upper case.
-
-    Returns:
-        A ``Denied`` action for the first denied route, or nothing.
-    """
-    for route, method in itertools.product(endpoints, verbs):
-        change = api_denial(route, method)
-        if change:
-            call = f"gh api {method} {route}"
-            return [Denied("push", (), call, reason=never(call, change))]
-    return []
 
 
 def publish_actions(what: str, body: ApiBody, ctx: Context) -> list[Action]:
@@ -3454,14 +3441,17 @@ def publish_actions(what: str, body: ApiBody, ctx: Context) -> list[Action]:
     Returns:
         A ``Denied`` action if the call sets one of ``PUBLISHING_KEYS``, an
         ``Asked`` one if a field's name isn't expanded or an ``--input`` body
-        may set one, or nothing: other edits (the notes) go by the profile.
+        may set one or may change before the call runs, or nothing: other
+        edits (the notes) go by the profile.
     """
     names = [item.partition("=")[0] for item, _ in body.fields] + [key for key, _ in body.query]
     keys = {name.partition("[")[0].strip().lower() for name in names}
     if keys & PUBLISHING_KEYS:
         return [Denied("push", (), what, reason=never(what, "whether a release is published"))]
     unknown = any("$" in name or "`" in name for name in names)
-    if unknown or any(input_sets(i, PUBLISHING_KEYS, ctx) for i in body.inputs):
+    # An earlier command of the line may write the file after the gate reads it
+    late = ctx.shell.compound and bool(body.inputs)
+    if unknown or late or any(input_sets(i, PUBLISHING_KEYS, ctx) for i in body.inputs):
         reason = f"cannot tell whether {what} publishes the release (draft, make_latest)"
         return [Asked("push", (), what, reason=reason)]
     return []
@@ -3536,128 +3526,14 @@ def file_roots() -> list[Path]:
     return roots
 
 
-def body_files(options: Mapping[str, list[str]]) -> list[str]:
-    """List the files that a ``gh api`` call names (``-F key=@file``, ``--input file``).
-
-    Args:
-        options: The call's options.
-
-    Returns:
-        The paths as given.
-    """
-    fields = (value.partition("=")[2] for value in option_values(options, "-F", "--field"))
-    named = [value[1:] for value in fields if value.startswith("@")]
-    return named + option_values(options, "--input")
-
-
-def printed_paths(options: Mapping[str, list[str]], ctx: Context) -> list[tuple[str, Path | None]]:
-    """List the files whose content the line's commands may pass on to a ``gh api`` call.
-
-    Args:
-        options: The call's options.
-        ctx: The command's context.
-
-    Returns:
-        If the call sends a file, its standard input or a field with a
-        substitution, an unknown variable or what ``xargs`` fills in: every
-        file that the line prints (``Shell.printed``), with each directory
-        that it may be relative to.
-    """
-    fields = option_values(options, *GH_API_FIELD_OPTIONS)
-    # An expansion the gate can't tell may hold what a substitution printed
-    unknown = any(FIELD_EXPANSION.search(value) for value in fields)
-    if not (ctx.substituted or unknown or body_files(options)):
-        return []
-    names = [expand(word, ctx.shell) for word in sorted(ctx.shell.printed)]
-    # An unknown directory comes last: a denial counts more
-    folders = sorted({ctx.cwd, *ctx.shell.read_in}, key=lambda folder: (folder is None, folder))
-    return [(name, folder) for folder in folders for name in file_names(names, folder)]
-
-
-def written_words(ctx: Context) -> tuple[str, str]:
-    """Expand the words that may name a file the line writes (``Shell.written``).
-
-    Args:
-        ctx: The call's context.
-
-    Returns:
-        The words of commands whose output the gate can't tell, and those of
-        commands that write the line's own text or files that count as
-        printed, one per line; empty if nothing may run before the call.
-    """
-    words = sorted(ctx.shell.written) if ctx.shell.compound else []
-    unknown, known = (
-        "\n".join(expand(word, ctx.shell) for word, doubt in words if doubt is wanted)
-        for wanted in (True, False)
-    )
-    return unknown, known
-
-
-def names_word(path: str, words: str) -> bool:
-    """Tell whether words hold a file's name.
-
-    Args:
-        path: The file.
-        words: The words (see ``written_words``).
-
-    Returns:
-        Whether they do, whatever the folder (``--output=n.md``, ``-on.md``,
-        ``open('n.md', 'w')``); never for standard input or a folder.
-    """
-    name = os.path.basename(path)
-    pattern = rf"(?:(?<![\w.-])|(?<!\S)-\w*){re.escape(name)}(?![\w-])"
-    return path not in STDIN_PATHS and bool(name.strip(".") and re.search(pattern, words))
-
-
-def body_file_asks(
-    options: Mapping[str, list[str]], endpoints: Sequence[str], ctx: Context
-) -> list[Action]:
-    """Ask where the gate can't tell what the files or the input of a ``gh api`` call hold.
-
-    Args:
-        options: The call's options.
-        endpoints: The endpoints that the call may have.
-        ctx: The command's context.
-
-    Returns:
-        An action that asks if an earlier command of the line writes a file
-        that the call may send (see ``printed_paths``) and either the gate
-        can't tell what (``written_words``) or the file may hold a GraphQL
-        query, or if a program feeds the call's standard input
-        (``Shell.fed``); else nothing.
-    """
-    paths = body_files(options)
-    queries: list[str] = []
-    if any(GRAPHQL_ROUTE.search(e) for given in endpoints for e in gh_endpoints(given)):
-        fields = option_values(options, "-F", "--field")
-        queries = [f.removeprefix("query=@") for f in fields if f.startswith("query=@")]
-        queries += option_values(options, "--input")
-    reason = ""
-    unknown, known = written_words(ctx)
-    for path in sorted({*paths, *(name for name, _ in printed_paths(options, ctx))}):
-        if names_word(path, unknown) or (path in queries and names_word(path, known)):
-            reason = (
-                f"an earlier command in the same line may write {path!r}, which gh api sends:"
-                " write it in a command of its own"
-            )
-    # The name may come from a variable (C=cat; $C file | gh api ...)
-    names = (command_name(expand(name, ctx.shell)) for name in ctx.shell.fed)
-    fed = sorted(name for name in names if name not in PLAIN)
-    if fed and {*STDIN_PATHS, PROCESS.translate(MARKS)}.intersection(paths):
-        reason = (
-            f"cannot tell what {fed[0]} sends through gh api: write it to a file"
-            f" in {CLAUDE_TMP} in a command of its own, then name the file"
-        )
-    return [Asked("push", (), "gh api", reason=reason)] if reason else []
-
-
 def body_file_denials(options: Mapping[str, list[str]], ctx: Context) -> list[Action]:
     """Deny ``gh api`` body files outside the allowed folders.
 
     gh reads ``-F key=@file`` and ``--input file`` and sends their content,
     so a file elsewhere (``~/.ssh``, ``/etc``, a dotfile) may leak a secret.
-    The same holds for the files whose content other commands of the line
-    may pass on to the call (``printed_paths``).
+    The same holds for every file that the line prints (``Shell.printed``)
+    if the call reads its standard input or a field holds a substitution, an
+    unknown variable or what ``xargs`` fills in.
     A file name the gate can't expand (``$D/$i.md`` in a loop) passes in an
     allowed folder named literally; a folder it can't expand is denied.
 
@@ -3673,7 +3549,18 @@ def body_file_denials(options: Mapping[str, list[str]], ctx: Context) -> list[Ac
         GateError: If the shell may expand a file's path to several words, or
             a relative path has no working directory.
     """
-    paths = [(path, ctx.cwd) for path in body_files(options)] + printed_paths(options, ctx)
+    paths = [
+        value.partition("=")[2][1:]
+        for value in option_values(options, "-F", "--field")
+        if value.partition("=")[2].startswith("@")
+    ]
+    paths += option_values(options, "--input")
+    fields = option_values(options, *GH_API_FIELD_OPTIONS)
+    # An expansion the gate can't tell may hold what a substitution printed
+    unknown = any(FIELD_EXPANSION.search(value) for value in fields)
+    if ctx.substituted or unknown or STDIN_PATHS.intersection(paths):
+        printed = (expand(f, ctx.shell) for f in sorted(ctx.shell.printed))
+        paths += file_names(printed, ctx.cwd)
     for value in option_values(options, "-F", "--field"):
         if "=" not in value and value.startswith(("$", "`")):
             what = f"gh api with the field {value}"
@@ -3682,8 +3569,7 @@ def body_file_denials(options: Mapping[str, list[str]], ctx: Context) -> list[Ac
                 f"and the file's folder out (-F body=@{CLAUDE_TMP}/<name>)"
             )
             return [Denied("push", (), what, reason=reason)]
-    roots = file_roots()
-    for path, cwd in dict.fromkeys(paths):
+    for path in paths:
         if path in STDIN_PATHS or path == "/dev/null" or path == PROCESS.translate(MARKS):
             continue
         folder, _, base = path.rpartition("/")
@@ -3704,13 +3590,13 @@ def body_file_denials(options: Mapping[str, list[str]], ctx: Context) -> list[Ac
             raise GateError(f"cannot tell what gh does: the shell may expand {path!r}")
         name = os.path.expanduser(path) if path.startswith("~") else path
         if not os.path.isabs(name):
-            if cwd is None:
+            if ctx.cwd is None:
                 raise GateError(f"cannot tell which file gh api sends: {path!r} is relative")
-            name = str(cwd / name)
+            name = str(ctx.cwd / name)
+        roots = file_roots()
         for candidate in (Path(os.path.abspath(name)), Path(os.path.realpath(name))):
             hidden = {p for p in candidate.parts[:-1] if p.startswith(".")} - BODY_HIDDEN_ALLOWED
             inside = any(candidate.is_relative_to(root) for root in roots)
-            inside = inside and not candidate.is_relative_to(CLAUDE_TMP / CLAUDE_OWN)
             if hidden or candidate.name.startswith(".") or not inside:
                 what = f"gh api with the file {path}"
                 return [
@@ -3786,19 +3672,14 @@ def input_sets(path: str, keys: frozenset[str], ctx: Context) -> bool:
         ctx: The command's context.
 
     Returns:
-        False only for a JSON object without the keys, in a file that no
-        earlier command of the line may write; True if the body has one or
-        can't be read.
+        False only for a JSON object without the keys; True if the body has
+        one or can't be read.
     """
     try:
         body = json.loads(read_body(path, ctx))
     except (GateError, ValueError):
         return True
-    return (
-        not isinstance(body, dict)
-        or not keys.isdisjoint(body)
-        or any(names_word(path, words) for words in written_words(ctx))
-    )
+    return not isinstance(body, dict) or not keys.isdisjoint(body)
 
 
 def read_body(path: str, ctx: Context) -> str:
@@ -4765,8 +4646,7 @@ def glab_api(options: dict[str, list[str]], endpoint: str, ctx: Context) -> list
     fields = option_values(options, "-f", "--raw-field", "-F", "--field")
     methods = option_values(options, "-X", "--method")
     # Reads returned above: without -X, fields, --form or --input make it a POST
-    # Of several methods, each counts
-    verbs = {m.upper() for m in methods} or {"POST"}
+    method = methods[-1].upper() if methods else "POST"
     given = endpoint
     hostnames = options.get("--hostname", [])
     url = re.match(r"^https?://([^/]+)/(.*)$", endpoint, re.IGNORECASE)
@@ -4790,10 +4670,10 @@ def glab_api(options: dict[str, list[str]], endpoint: str, ctx: Context) -> list
     m = re.match(r"^projects/([^/]+)/(.+)$", endpoint)
     if m is None:
         return []
-    kinds = [k for p, ms, k in GITLAB_API_RULES if verbs & ms and p.match(m[2])]
+    kinds = [k for p, ms, k in GITLAB_API_RULES if method in ms and p.match(m[2])]
     if not kinds:
         return []
-    what = f"glab api {'/'.join(sorted(verbs))} {endpoint}"
+    what = f"glab api {method} {endpoint}"
     project = urllib.parse.unquote(m[1])
     repos: tuple[str, ...] = ()
     if ":" in project:
@@ -5087,23 +4967,6 @@ def body_is_code(line: str) -> bool:
         if name in SHELLS and shell_script(words[1:]) is None:
             return True
     return False
-
-
-def is_script(line: str) -> bool:
-    """Tell whether a here-document may be a program's script (``python3 - <<EOF``).
-
-    Args:
-        line: The command text of the operator's line (see ``Heredoc``).
-
-    Returns:
-        Whether another program than those in ``PLAIN`` reads the body, so
-        that it may write the files that the body names.
-    """
-    try:
-        readers = heredoc_readers(tokenize(line))
-    except ValueError:
-        return True
-    return any(program(words) not in PLAIN for words in readers)
 
 
 def expand_tilde(word: str, base: Path | None) -> str:
@@ -5493,19 +5356,10 @@ def scan_line(
             raise GateError("cannot parse the command") from None
         return Line([], None)
     actions: list[Action] = []
-    parts = split_operators(tokens)
-    shell.printed.update(printed_files(parts))
-    shell.fed.update(feeders(parts))
-    shell.written.update(written_files(parts))
+    shell.printed.update(printed_files(split_operators(tokens)))
     for doc in heredocs:
         if doc.expands:
             shell.printed.update(substituted_files(doc.body))
-        if is_script(doc.line):
-            shell.written.add((doc.body, True))
-    # The first directory counts if the line may read a file before its last cd
-    last = max((i for i, part in enumerate(parts) if part in ("cd", "pushd")), default=0)
-    if last and (printed_files(parts[:last]) or any(doc.expands for doc in heredocs)):
-        shell.read_in.add(cwd)
     tokens = join_substitutions(tokens)
     commands = command_list(tokens)
     whole_line(commands, tokens, masked, heredocs, shell)
@@ -5626,7 +5480,6 @@ def scan_line(
         elif name in ("cd", "pushd"):
             # A change that may not run leaves the directory unknown
             cwd = None if uncertain else change_dir(cwd, words[1:])
-            shell.read_in.add(cwd)
         elif name == "popd":
             cwd = None
         elif name in ("source", "."):
@@ -5641,18 +5494,18 @@ def scan_line(
             if script is not None:
                 actions += in_both_places(functools.partial(shell_string, script, depth), ctx, cwd)
         elif name == "trap":
-            handler = trap_parts(raw[1:])
-            if handler is not None:
+            parts = trap_parts(raw[1:])
+            if parts is not None:
                 # It runs later: on a signal, or where the line ends
                 shell.compound = shell.compound or counts
                 shell.later = shell.later or counts
                 shell.anywhere = shell.anywhere or counts
-                unexpanded = script_text(handler[0])
+                unexpanded = script_text(parts[0])
                 trap = PendingTrap(unexpanded, expand(unexpanded, shell), cwd)
                 traps.append(trap)
-                expanded = expand_script(handler[0], shell)
+                expanded = expand_script(parts[0], shell)
                 actions += scan_script(expanded, cwd, depth + 1, copy.deepcopy(shell)).actions
-                trap_effects(trap, handler[1], shell)
+                trap_effects(trap, parts[1], shell)
         if (
             name in ("git", "gh", "glab")
             and not GATED_VERB_WORDS.isdisjoint(words)

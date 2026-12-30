@@ -392,8 +392,7 @@ profile-gate  PreToolUse (Bash)   bash; python3 with PyYAML  denies or asks befo
                                                              releases, deployment approvals,
                                                              GraphQL mutations outside an
                                                              allow-list and body files outside
-                                                             allowed folders, and asks where it
-                                                             can't tell what a call sends; denies or
+                                                             allowed folders; denies or
                                                              asks before git options that run a
                                                              program, change config elsewhere,
                                                              force a push or write outside the
