@@ -593,7 +593,7 @@ GITLAB_API_RULES: tuple[tuple[re.Pattern[str], frozenset[str], Kind], ...] = (
 # A PATCH of a PR, gated where it may set the base (see gh_api)
 PULL_BASE_RULE: tuple[re.Pattern[str], frozenset[str], Kind] = (
     re.compile(r"^pulls/\d+$", re.I),
-    frozenset({"PATCH"}),
+    frozenset({"PATCH", "POST"}),
     "push",
 )
 # Options whose values only carry text (titles, bodies): an unexpanded value
@@ -3448,7 +3448,7 @@ def publish_actions(what: str, body: ApiBody, ctx: Context) -> list[Action]:
     keys = {name.partition("[")[0].strip().lower() for name in names}
     if keys & PUBLISHING_KEYS:
         return [Denied("push", (), what, reason=never(what, "whether a release is published"))]
-    unknown = any("$" in name or "`" in name for name in names)
+    unknown = any("$" in name or "`" in name or may_expand(name) for name in names)
     # An earlier command of the line may write the file after the gate reads it
     late = ctx.shell.compound and bool(body.inputs)
     if unknown or late or any(input_sets(i, PUBLISHING_KEYS, ctx) for i in body.inputs):
@@ -3785,7 +3785,7 @@ def gh_rest_actions(
         return []
     kinds = [k for p, ms, k in API_RULES if method in ms and p.match(rest)]
     pr = re.match(r"^pulls/\d+$", rest, re.IGNORECASE)
-    base_change = method == "PATCH" and sets_base and pr is not None
+    base_change = method in ("PATCH", "POST") and sets_base and pr is not None
     if not kinds and not base_change:
         return []
     kind = kinds[0] if kinds else "push"

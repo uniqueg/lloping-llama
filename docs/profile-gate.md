@@ -287,7 +287,7 @@ Calls                                           Denied
 repos/<o>/<r>/pulls/<n>/merge, merge-async      merges and fork syncs
   (PUT), merges, merge-upstream (POST);
   agents/repos/<o>/<r>/pulls/<n>/agent-merge
-repos/<o>/<r> (PATCH), transfer (POST)          repository settings, transfers
+repos/<o>/<r>, transfer (POST)                  repository settings, transfers
 branches/<b>/protection/..., tags/protection,   branch and tag protection, rulesets
   rulesets
 environments/<e>/...                            environments with their secrets and policies
@@ -295,9 +295,10 @@ actions|agents|dependabot|codespaces/           secrets and variables
   secrets|variables
 actions/runs/<n>/pending_deployments,           approvals of waiting deployments
   deployment_protection_rule (POST)
+app-manifests/<c>/conversions (POST)            an app's credentials
 releases (POST); releases/<n> with              new and published releases, and their files
   draft or make_latest; releases/<n>/assets
-  (POST), releases/assets/<n> (PATCH)
+  (POST), releases/assets/<n>
 actions/permissions/...,                        Actions permissions, runner tokens, OIDC
   actions/runners/registration-token,             claims
   actions/runners/remove-token,
@@ -311,7 +312,7 @@ vulnerability-alerts, automated-security-fixes, security settings
   code-quality/setup, immutable-releases,
   secret-scanning/push-protection-bypasses,
   actions/workflows/<w>/enable, disable
-orgs/<o> (PATCH); orgs/<o>/hooks, rulesets,     organisation settings, access, secrets and
+orgs/<o>; orgs/<o>/hooks, rulesets,             organisation settings, access, secrets and
   members, memberships, teams, invitations,       webhooks
   outside_collaborators, secrets, variables
   (and their repository grants), Actions
@@ -338,7 +339,8 @@ properties, webhooks, keys, settings or deletes (`merge`, `protect`, `secret`, `
 `polic`, ...), so that routes GitHub adds later don't pass unseen; where the endpoint has unexpanded parts, it
 asks. Names that users choose don't count: the owner and repository, files below `contents`, labels,
 refs, the branch of a rename and the workflow's name (`PUT repos/o/r/contents/hooks/x.py`,
-`POST repos/o/merge-tool/issues`). If such a denial hits everyday work, open an issue; in the kit,
+`POST repos/o/merge-tool/issues`), except where a variable hides the start of the repository part
+(`$API/o/merge-tool/issues` asks). Resolving a secret-scanning alert is denied, too. If such a denial hits everyday work, open an issue; in the kit,
 `NAMED` in `hooks/profile_gate_api.py` holds the routes that end in a chosen name.
 
 An edit of a release (`releases/<n>`) asks where it may publish the release: an unexpanded field
@@ -1263,8 +1265,8 @@ first three):
 - files that other programs print (Python, `git show`), files copied into a root first, and files
   changed between the check and the call;
 - `gh api` writes to routes without a word the gate takes for settings or access (see [Hard
-  denies](#hard-denies)): the gate applies no profile to them, so only your permission rules and
-  GitHub's own permissions hold there.
+  denies](#hard-denies)), e.g. the approval of a workflow run from a fork: the gate applies no
+  profile to them, so only your permission rules and GitHub's own permissions hold there.
 
 The gate reads files, the current branch and git settings when the hook runs, before any command of
 the line; `git push` and `gh api` branch writes ask after a command that may switch the branch or

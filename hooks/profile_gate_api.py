@@ -531,7 +531,7 @@ DENIED_REPO_ROUTES: tuple[tuple[re.Pattern[str], frozenset[str], str], ...] = (
     # Publishing through PATCH releases/<id>: see profile_gate.publish_actions
     (_route(r"releases"), POST, "a release"),
     (_route(r"releases/[^/]+/assets"), POST, "a release's files"),
-    (_route(r"releases/assets/[^/]+"), PATCH_DELETE, "a release's files"),
+    (_route(r"releases/assets/[^/]+"), WRITES, "a release's files"),
     (
         _route(r"actions/runs/[^/]+/(?:pending_deployments|deployment_protection_rule)"),
         POST,
@@ -568,6 +568,7 @@ DENIED_ROUTES: tuple[tuple[re.Pattern[str], frozenset[str], str], ...] = (
     (_route(r"user/(?:keys|gpg_keys|ssh_signing_keys)(?:/[^/]+)?"), WRITES, "a key"),
     (_route(r"user/installations/[^/]+/repositories/[^/]+"), WRITES, "app access"),
     (_route(r"agents/repos/[^/]+/[^/]+/pulls/[^/]+/agent-merge"), WRITES, "a merge"),
+    (_route(r"app-manifests/[^/]+/conversions"), POST, "an app's credentials"),
     (_route(r"user/memberships/orgs/[^/]+"), WRITES, "organisation access"),
     (_route(r"user/repository_invitations/[^/]+"), WRITES, "repository access"),
     (
@@ -576,14 +577,18 @@ DENIED_ROUTES: tuple[tuple[re.Pattern[str], frozenset[str], str], ...] = (
         "a secret",
     ),
 )
+# A repository, organisation or enterprise itself. PATCH and DELETE are in the tables;
+# gh sends a POST without -X, which GitHub may take for a PATCH. Not in the tables,
+# since there "repos/$R/issues" may be one, with $R as the owner
+OWN_ROUTE = _route(rf"repos/[^/]+/[^/]+|repositories/[^/]+|{ADMIN_OWNER}")
 # Words of a route that changes merges, protection, secrets, access or settings:
 # a write to such a route is denied even if the tables above don't list it, since
 # GitHub adds routes
 SENSITIVE = re.compile(
     r"merge|protect|secret|variable|hook|ruleset|collaborat|environment|delet|transfer"
-    r"|token|credential|permission|access|invit|member|bypass|suspend|interaction-limit"
+    r"|token|credential|permission|access|invit|member|bypass|suspend|(?:interaction|retention|storage)-limit"
     r"|polic(?:y|ies)|configuration|customization|billing|registr|immutable|visibility|able_all|setup|propert(?:y|ies)$"
-    r"|pending_deployments"
+    r"|pending_deployments|preferences|content_exclusion|ai-scan|hosted-runner|^runner$"
     r"|(?:setting|role)s?$|(?:^|[_-])keys?$",
     re.IGNORECASE,
 )
@@ -689,8 +694,11 @@ def api_denial(endpoint: str, method: str) -> str | None:
             if method in methods and pattern.match(m[1] or ""):
                 return what
     # With an unexpanded part, sensitive_doubt asks instead
-    known = mark_unexpanded(endpoint) == endpoint
-    part = sensitive_part(endpoint) if known and method in WRITES else None
+    if method not in WRITES or mark_unexpanded(endpoint) != endpoint:
+        return None
+    if OWN_ROUTE.match(endpoint):
+        return "settings"
+    part = sensitive_part(endpoint)
     return part and f"{part!r}, which the gate takes for settings, secrets, access or merges"
 
 
