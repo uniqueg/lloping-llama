@@ -121,7 +121,8 @@ def verb_doubt(words: Sequence[str], tools: Iterable[tuple[str, str]]) -> str:
         word = deciding_word(words)
         return f"cannot tell which {program} command {word!r} runs" if is_unknown(word) else ""
     if is_unknown(program):
-        calls = [value.split() for name, value in tools if name in re.findall(r"\w+", program)]
+        names = set(re.findall(r"\w+", program))
+        calls = [value.split() for name, value in tools if name in names]
         gated = args[:1] == ["merge"] or any(
             (word := deciding_word([tool, *args])) and not is_unknown(word) for tool in TOOLS
         )

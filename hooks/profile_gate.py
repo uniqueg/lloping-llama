@@ -5464,11 +5464,6 @@ def scan_line(
         shell.env_change = shell.env_change or changes_env(words)
         ctx = Context(cwd, shell=shell)
         words = strip_wrappers(words, ctx)
-        if words and "$" in words[0]:
-            # V='timeout 60'; $V git push: the value may be a wrapper
-            program = expand_words(words[:1], shell)
-            if program and command_name(program[0]) in WRAPPERS:
-                words = strip_wrappers([*program, *words[1:]], ctx)
         raw, words = words, expand_words(words, shell)
         if not words:
             # Assignments on their own stay set for later commands, if they

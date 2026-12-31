@@ -114,6 +114,10 @@ def verdict(make_repo: Callable[..., Path], tmp_path: Path) -> Callable[[str], s
         "ssh h git push up main",
         "W=flock && $W l gh pr merge 5 -R upstream-org/x",
         "V=sudo && $V git push up main",
+        # A wrapper in a variable isn't taken off, even if the value is known
+        "V=sudo; $V git push up main",
+        "V='command git'; $V push up main",
+        "V='timeout 60'; $V gh api -X DELETE repos/you/r",
         "setsid " + "git " * 100 + "log",
     ],
 )
@@ -125,9 +129,6 @@ def test_unknown_commands_ask(verdict: Callable[[str], str | None], command: str
 @pytest.mark.parametrize(
     "command",
     [
-        "V='timeout 60'; $V gh api -X DELETE repos/you/r",
-        "V='command git'; $V push up main",
-        "V=sudo; $V git push up main",
         "V='sh -c'; $V -c 'git push up main'",
         # Shells with options that read their script from a here-document
         "bash -euo pipefail -c \"$(cat)\" <<'EOF'\ngit push up main\nEOF",
@@ -139,7 +140,7 @@ def test_unknown_commands_ask(verdict: Callable[[str], str | None], command: str
     ],
 )
 def test_known_values_are_read(verdict: Callable[[str], str | None], command: str) -> None:
-    """A value that the line surely sets is read, a wrapper or shell in it too."""
+    """A value that the line surely sets is read, a shell in it too."""
     assert verdict(command) == "deny"
 
 
@@ -243,6 +244,21 @@ def test_long_scripts_with_substitutions(verdict: Callable[[str], str | None]) -
     started = time.monotonic()
     assert verdict("\n".join([*lines, "git push --force origin feat"])) == "deny"
     assert time.monotonic() - started < 10
+
+
+@pytest.mark.parametrize(
+    ("command", "expected"),
+    [
+        ("V='timeout 60'; $V git push origin \"$B\"; git push up main", "deny"),
+        ("V=sudo; $V git push up $X; gh api -X DELETE repos/you/r", "deny"),
+        ("V=env; $V B=feat; git push origin $B", "ask"),
+    ],
+)
+def test_wrappers_in_variables_hide_no_verdict(
+    verdict: Callable[[str], str | None], command: str, expected: str
+) -> None:
+    """A wrapper from a variable neither hides a denial nor makes a value known."""
+    assert verdict(command) == expected
 
 
 def test_gated_groups_match_the_gate() -> None:

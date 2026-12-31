@@ -303,15 +303,16 @@ setsid git push up main     the gate doesn't know the program before the command
 
 `gh api` and `glab api` count as gated here, reads too (`setsid gh api user` asks).
 
-The question only adds to the other checks: a denial in the same line still wins. A variable with a
-known value is read, also one that holds a wrapper (`V='timeout 60'; $V git push up main`). `--help`
-passes. A command in a substitution (`V=log; x="$(git $V)"`) asks even if the line sets the value
-first, because substitutions are checked before the line's values are known: write the subcommand out.
+The question only adds to the other checks, so it never replaces a denial. A variable with a known
+value is read, but a wrapper in one isn't taken off: the command behind it counts as behind a program
+the gate doesn't know (`V='timeout 60'; $V git push up main` asks). `--help` passes. A command in a
+substitution (`V=log; x="$(git $V)"`) asks even if the line sets the value first, because
+substitutions are checked before the line's values are known: write the subcommand out.
 
 Changed in the first release after 0.17.1: before, such commands weren't recognised as gated ones and
 passed, also those behind other programs (`setsid`, `flock`, `ssh host git push`, `mise run <task> --
-gh api ...`); wrappers in a variable weren't read; and `PUT pulls/$N`, writes to
-`branches/$B` and GraphQL queries made of several unknown variables passed.
+gh api ...`) or a wrapper in a variable; and `PUT pulls/$N`, writes to `branches/$B` and
+GraphQL queries made of several unknown variables passed.
 
 ## Hard denies
 
@@ -1298,9 +1299,10 @@ The gate doesn't read these either:
 - commands in the quoted string of a program other than a shell (`watch '...'`, `ssh host '...'`,
   `script -c '...'`) or of a shell in a variable (`V='sh -c'; $V '...'`), in a here-string (`bash <<<
   '...'`), and text piped into a shell (`echo '...' | bash`);
-- a shell or a variable behind a program it doesn't know (`setsid sh -c '...'`, `setsid $V push`);
-- a command in an array that the line doesn't fill (`"${CMD[@]}"`), and the values of a loop whose
-  list is only partly known (`for V in 'gh pr merge' $L; do $V 5; done`);
+- a shell or a variable behind a program it doesn't know (`setsid sh -c '...'`, `setsid $V push`) or
+  behind a wrapper in a variable;
+- a command in an array (`"${CMD[@]}"`), and the values of a loop whose list is only partly known
+  (`for V in 'gh pr merge' $L; do $V 5; done`);
 - an unquoted variable inside an endpoint whose value it can't know, if that value holds options;
 - files that other programs print (Python, `git show`), files copied into a root first, and files
   changed between the check and the call;
