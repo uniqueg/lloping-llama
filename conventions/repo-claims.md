@@ -11,9 +11,12 @@ the code does, what was released, what was decided in public.
 
 - Never present internal goals, plans or wishes as agreed, decided or planned, unless a public
   record says so; then link it.
+- What a product, UI, API or tool shows or can do, unless the change itself implements it, has a
+  source (a link, its docs, a command's output) or is marked "unconfirmed".
 - A feature that is only partly available says what works now and what's missing.
 
 Check: every statement about plans, agreements or status has a public source or is phrased as
-fact about the code.
+fact about the code; every claim about what another product, UI, API or tool shows or can do has a
+source or says "unconfirmed".
 
 Source: a reviewed learning (2026-11) about an internal goal presented as agreed.
