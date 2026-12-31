@@ -14,7 +14,8 @@ adversarial-reviewer  inherit  How does this change break or get        reposito
 quality-reviewer      sonnet   Is this change easy to maintain, tested  repository path, base ref
                                and documented?
 contract-reviewer     inherit  Does this change keep the promises the   repository path, base ref,
-                               repository already makes?                PR number or draft PR body
+                               repository already makes?                PR number or draft PR body,
+                                                                        decision records (optional)
 ```
 
 All three have the tools `Read`, `Grep`, `Glob` and `Bash` (for `git diff` and for running checks
@@ -77,24 +78,25 @@ invalid entries, that is a low finding, and it reviews against the entries that 
 #### Cited decisions
 
 A decision is easily cited from memory for more than it says. The contract reviewer therefore reads
-each decision ID that the PR body or an added line (e.g. a policy exception, an audit file) cites,
-in the project's decision records: at the path you give it, else in the repository, in `projects/`
-of your [overlay](overlay.md), or where the instructions that its session loads (your memory file)
-say they are kept.
+each decision ID that the PR body or an added line (e.g. a policy exception, an audit file) cites in
+the decision records of the repository's project: at the path you give it (the most reliable way),
+else where the policy spec's `decisions` key, the repository, `projects/` of your
+[overlay](overlay.md) or the instructions its session loads (your memory file) keep them.
 
 ```text
 Result                                                                  Finding
 ----------------------------------------------------------------------  -------------------------
-the decision's wording, or its newest amendment, doesn't cover the      medium
-claim; the decision is superseded; its ID is missing from the records
+the decision doesn't cover the claim (its fullest wording and newest    medium
+amendment count) or is superseded; its ID is missing from the records;
+the branch changes the decision to fit its claim
 a newer decision waives or changes the merge gate that the body names   medium
-no records, an ID of an unknown series, or one above the newest record  one low finding for all
-(your local copy may be old)
+not checked: no records, an unknown series, an ID above the newest      one low finding for all
+record, a decision that the branch adds, a source it can't open
 ```
 
-Records that the branch itself adds or edits are no evidence. Findings give the ID and what
-is wrong with the claim, never what the record says: the records may be private while the PR is
-public.
+The records may be private while the PR is public, so findings give the ID and what is wrong with
+the claim, never what the record says. They end with the date of the records' last commit: a stale
+local copy can miss a newer decision.
 
 ## Docs elsewhere that pin a release
 
