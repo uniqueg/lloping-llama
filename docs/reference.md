@@ -13,7 +13,8 @@ quality-reviewer      sonnet   Read, Grep, Glob, Bash   duplication, dead code, 
                                                         docs, simplicity, commit hygiene
 contract-reviewer     inherit  Read, Grep, Glob, Bash   conventions library (via
                                                         conventions-for), breaking changes,
-                                                        docs coverage, PR-body claims vs diff
+                                                        docs coverage, PR-body claims vs diff,
+                                                        cited decisions vs decision records
 ```
 
 All three take a repository path and a base ref (e.g. `origin/main`); the adversarial and contract

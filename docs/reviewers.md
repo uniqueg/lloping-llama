@@ -61,6 +61,9 @@ Pinned docs elsewhere  when the diff changes a version, an upgrade path or deplo
                        and have no docs issue or PR (see below)
 PR-body claims         title and body match the diff: what changed, how it was verified (and
                        on which commit), Closes #<n>, findings declined earlier, scope
+Cited decisions        each decision ID cited in the PR body or an added line covers the claim
+                       by its literal wording and newest amendment; no newer decision waives
+                       the merge gate the body names (see Cited decisions)
 ```
 
 Give it the PR number (it reads the body with `gh pr view`, read-only) or, before the PR exists,
@@ -70,6 +73,28 @@ It reads only the convention files that
 [`conventions-for <repo> <base> --artefact commit --artefact pull-request`](conventions.md#conventions-for)
 lists, so its context stays small however large the library grows. If the command fails or reports
 invalid entries, that is a low finding, and it reviews against the entries that were listed.
+
+#### Cited decisions
+
+A decision is easily cited from memory for more than it says. The contract reviewer therefore reads
+each decision ID that the PR body or an added line (e.g. a policy exception, an audit file) cites,
+in the project's decision records: at the path you give it, else in the repository, in `projects/`
+of your [overlay](overlay.md), or where the instructions that its session loads (your memory file)
+say they are kept.
+
+```text
+Result                                                                  Finding
+----------------------------------------------------------------------  -------------------------
+the decision's wording, or its newest amendment, doesn't cover the      medium
+claim; the decision is superseded; its ID is missing from the records
+a newer decision waives or changes the merge gate that the body names   medium
+no records, an ID of an unknown series, or one above the newest record  one low finding for all
+(your local copy may be old)
+```
+
+Records that the branch itself adds or edits are no evidence. Findings give the ID and what
+is wrong with the claim, never what the record says: the records may be private while the PR is
+public.
 
 ## Docs elsewhere that pin a release
 
