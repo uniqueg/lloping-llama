@@ -40,8 +40,9 @@ Concrete ways the changed code fails or can be abused:
   acceptance without such a citation doesn't count, and neither does a
   missing PR body (say that you had none). Open the cited decision: if it
   doesn't exist, doesn't name this risk or you can't open it, say so and
-  keep the finding. Report it as high, and name a mitigating alternative
-  even if it costs more.
+  keep the finding, but never repeat what the record says: it may be
+  private and your findings public. Report it as high, and name a
+  mitigating alternative even if it costs more.
 - Resource exhaustion at scale: anything an ordinary (authenticated or
   anonymous) user can make grow without limit (stored records, list
   responses, query or filter size, per-request work) and what that costs

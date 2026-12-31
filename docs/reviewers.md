@@ -14,7 +14,8 @@ adversarial-reviewer  inherit  How does this change break or get        reposito
 quality-reviewer      sonnet   Is this change easy to maintain, tested  repository path, base ref
                                and documented?
 contract-reviewer     inherit  Does this change keep the promises the   repository path, base ref,
-                               repository already makes?                PR number or draft PR body
+                               repository already makes?                PR number or draft PR body,
+                                                                        decision records (optional)
 ```
 
 All three have the tools `Read`, `Grep`, `Glob` and `Bash` (for `git diff` and for running checks
@@ -61,6 +62,9 @@ Pinned docs elsewhere  when the diff changes a version, an upgrade path or deplo
                        and have no docs issue or PR (see below)
 PR-body claims         title and body match the diff: what changed, how it was verified (and
                        on which commit), Closes #<n>, findings declined earlier, scope
+Cited decisions        each decision ID cited in the PR body or an added line covers the claim
+                       by its literal wording and newest amendment; no newer decision waives
+                       the merge gate the body names (see Cited decisions)
 ```
 
 Give it the PR number (it reads the body with `gh pr view`, read-only) or, before the PR exists,
@@ -70,6 +74,29 @@ It reads only the convention files that
 [`conventions-for <repo> <base> --artefact commit --artefact pull-request`](conventions.md#conventions-for)
 lists, so its context stays small however large the library grows. If the command fails or reports
 invalid entries, that is a low finding, and it reviews against the entries that were listed.
+
+#### Cited decisions
+
+A decision is easily cited from memory for more than it says. The contract reviewer therefore reads
+each decision ID that the PR body or an added line (e.g. a policy exception, an audit file) cites in
+the decision records of the repository's project: at the path you give it (the most reliable way),
+else where the policy spec's `decisions` key, the repository, `projects/` of your
+[overlay](overlay.md) or the instructions its session loads (your memory file) keep them.
+
+```text
+Result                                                                  Finding
+----------------------------------------------------------------------  -------------------------
+the decision doesn't cover the claim (its fullest wording and newest    medium
+amendment count) or is superseded; its ID is missing from the records;
+the branch changes the decision to fit its claim
+a newer decision waives or changes the merge gate that the body names   medium
+not checked: no records, an unknown series, an ID above the newest      one low finding for all
+record, a decision that the branch adds, a source it can't open
+```
+
+The records may be private while the PR is public, so findings give the ID and what is wrong with
+the claim, never what the record says. They end with the date of the records' last commit: a stale
+local copy can miss a newer decision.
 
 ## Docs elsewhere that pin a release
 

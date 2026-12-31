@@ -107,7 +107,8 @@ Once, before you mark the PR ready, ask Claude (work-in-progress pushes to a dra
 ```text
 Review this branch against origin/main: run the adversarial-reviewer, the quality-reviewer and
 the contract-reviewer in parallel, giving the adversarial and contract reviewers the PR number or
-the draft PR body. Then fix confirmed high and medium findings.
+the draft PR body, and the contract-reviewer the path of the decision records, if the project has
+any. Then fix confirmed high and medium findings.
 ```
 
 The reviewers only read, apart from scratch clones of docs repositories: they never edit,
