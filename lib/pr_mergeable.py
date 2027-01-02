@@ -14,7 +14,11 @@ requirement:
 - ``reviews``: the review decision, with the approvals and code-owner reviews the rules require;
 - ``checks``: each required check of the base branch's rules (``rules/branches/<base>``) and
   classic branch protection, with its state; checks that aren't required block too while they
-  fail or run, because the coding workflow merges only on green CI;
+  fail or run, because the coding workflow merges only on green CI. All pages of checks are read;
+  if a later page can't be, what it may hold is ``UNKNOWN``;
+- ``runs``: the head commit's unfinished workflow runs (e.g. a queued duplicate run, or one that
+  needs an approval), read only if a required check is missing or GitHub says ``BLOCKED``, while
+  no listed check runs; a ``note`` if the login may not read them;
 - ``signatures``: the PR's commits are signed (``verification.verified``) where the rules require
   signed commits (where they are required, ``UNKNOWN`` beyond the 250 commits the REST API
   lists: check the rest on GitHub, a rerun won't help);
@@ -83,9 +87,22 @@ HANDLED_RULES = frozenset(
         "merge_queue",
     }
 )
-# Most status contexts read; a required check beyond them is reported as missing (a false
-# block, never a false ok)
-MAX_CONTEXTS = 100
+# A page of the head commit's checks (100 is the most GitHub gives at once)
+CONTEXTS = """
+                totalCount
+                pageInfo { hasNextPage endCursor }
+                nodes {
+                  __typename
+                  ... on CheckRun {
+                    id name status conclusion startedAt completedAt
+                    isRequired(pullRequestNumber: $number)
+                    checkSuite { app { databaseId slug } }
+                  }
+                  ... on StatusContext {
+                    id context state createdAt isRequired(pullRequestNumber: $number)
+                  }
+                }
+"""
 
 PULL_TEMPLATE = """
 query($owner: String!, $name: String!, $number: Int!) {
@@ -96,21 +113,9 @@ query($owner: String!, $name: String!, $number: Int!) {
         totalCount
         nodes {
           commit {
+            oid
             statusCheckRollup {
-              contexts(first: MAX_CONTEXTS) {
-                pageInfo { hasNextPage }
-                nodes {
-                  __typename
-                  ... on CheckRun {
-                    name status conclusion startedAt completedAt
-                    isRequired(pullRequestNumber: $number)
-                    checkSuite { app { databaseId slug } }
-                  }
-                  ... on StatusContext {
-                    context state createdAt isRequired(pullRequestNumber: $number)
-                  }
-                }
-              }
+              contexts(first: 100) {CONTEXTS}
             }
           }
         }
@@ -118,8 +123,23 @@ query($owner: String!, $name: String!, $number: Int!) {
     }
   }
 }
-""".replace("MAX_CONTEXTS", str(MAX_CONTEXTS))
+""".replace("CONTEXTS", CONTEXTS)
 PULL_QUERY = PULL_TEMPLATE.replace(" EXTRA_FIELDS", "")
+
+# The later pages, of the commit the first page is about (the PR may get a new head meanwhile)
+CONTEXTS_QUERY = """
+query($owner: String!, $name: String!, $number: Int!, $oid: GitObjectID!, $cursor: String!) {
+  repository(owner: $owner, name: $name) {
+    object(oid: $oid) {
+      ... on Commit {
+        statusCheckRollup {
+          contexts(first: 100, after: $cursor) {CONTEXTS}
+        }
+      }
+    }
+  }
+}
+""".replace("CONTEXTS", CONTEXTS)
 
 THREADS_QUERY = """
 query($owner: String!, $name: String!, $number: Int!, $cursor: String) {
@@ -140,8 +160,17 @@ MAX_COMMITS = 250
 # Most seconds one gh call may take while waiting, so that a hanging one doesn't break the limit
 CALL_TIMEOUT = 60.0
 
-# A function that runs one gh call: a label naming the call (pull, threads, commits, rules,
-# branch, repo, compare, history), then gh's arguments; it returns the parsed JSON
+# The state of a workflow run that starts only once a maintainer approves it
+APPROVAL = "needs approval to run"
+
+# gh's messages when the login may not read something (a rate limit is an HTTP 403 too)
+REFUSED_RE = re.compile(r"^(?!.*rate limit).*(HTTP 40[34]|not accessible)", re.I | re.S)
+
+# Why the pages of checks don't add up
+CHANGED = "the checks changed meanwhile"
+
+# A function that runs one gh call: a label naming the call (pull, contexts, threads, commits,
+# rules, branch, repo, compare, runs, history), then gh's arguments; it returns the parsed JSON
 Caller = Callable[[str, list[str]], Any]
 
 
@@ -231,6 +260,63 @@ class Rules:
 
 
 @dataclass(frozen=True)
+class Run:
+    """A workflow run of the head commit.
+
+    Attributes:
+        name: Its workflow.
+        number: Its ID (for ``gh run view``).
+        state: Its status, or `APPROVAL`.
+    """
+
+    name: str
+    number: int
+    state: str
+
+    @classmethod
+    def parse(cls, run: Any) -> Run:  # noqa: ANN401 (parsed JSON)
+        """Read a workflow run.
+
+        Args:
+            run: The run (REST).
+
+        Returns:
+            The run.
+        """
+        # A run that needs "Approve and run" (e.g. of a fork) is "completed" for GitHub
+        state = APPROVAL if run["conclusion"] == "action_required" else run["status"]
+        return cls(run["name"] or "unnamed", run["id"], state.replace("_", " "))
+
+    @property
+    def needs_person(self) -> bool:
+        """Whether it goes on only when a person approves it."""
+        return self.state in (APPROVAL, "waiting")
+
+    def __str__(self) -> str:
+        """Name the run.
+
+        Returns:
+            Its workflow, ID and state.
+        """
+        return f"{self.name} (run {self.number}): {self.state}"
+
+
+@dataclass(frozen=True)
+class Runs:
+    """The head commit's unfinished workflow runs.
+
+    Attributes:
+        found: The runs; empty if they weren't needed.
+        refused: Whether the login may not read them.
+        unread: Why they couldn't be read for now, or an empty string.
+    """
+
+    found: list[Run] = field(default_factory=list)
+    refused: bool = False
+    unread: str = ""
+
+
+@dataclass(frozen=True)
 class Reading:
     """What GitHub answered about a PR.
 
@@ -241,6 +327,7 @@ class Reading:
         rules: What the base branch requires.
         settings: The repository's settings (REST).
         compare: The comparison of base and head (REST).
+        runs: The head commit's unfinished workflow runs if they were needed (see `read_runs`).
     """
 
     pr: Any
@@ -249,6 +336,7 @@ class Reading:
     rules: Rules = field(default_factory=Rules)
     settings: Any = None
     compare: Any = None
+    runs: Runs = field(default_factory=Runs)
 
 
 @contextmanager
@@ -468,7 +556,8 @@ def latest(contexts: list[Any]) -> list[Any]:
     """Keep only the newest run of each check run (name and app) on the head commit.
 
     A rerun, or a run that ``cancel-in-progress`` cancelled, leaves older runs of the same check
-    in the rollup; GitHub judges a check by its newest run. Status contexts come one per name.
+    in the rollup; GitHub judges a check by its newest run. A queued run without a start time is
+    newer than any that started. Status contexts come one per name.
 
     Args:
         contexts: The head commit's check runs and status contexts.
@@ -481,7 +570,8 @@ def latest(contexts: list[Any]) -> list[Any]:
         if node["__typename"] != "CheckRun":
             continue
         key = (context_name(node), context_app(node))
-        rank = (node.get("startedAt") or "", index)
+        unstarted = "" if node["status"] == "COMPLETED" else "queued"  # Sorts after any time
+        rank = (node.get("startedAt") or unstarted, index)
         if key not in newest or rank > newest[key]:
             newest[key] = rank
     return [
@@ -526,13 +616,13 @@ def check_results(rules: Rules, contexts: list[Any]) -> list[Check]:
     return checks
 
 
-def check_lines(rules: Rules, contexts: list[Any], truncated: bool) -> list[Line]:
+def check_lines(rules: Rules, contexts: list[Any], unread: str) -> list[Line]:
     """Report the required checks, then the checks that aren't required but fail or run.
 
     Args:
         rules: What the base branch requires.
         contexts: The head commit's check runs and status contexts.
-        truncated: Whether GitHub had more contexts than were read.
+        unread: Why not all contexts were read, or an empty string.
 
     Returns:
         One line per required check, then one per other check that isn't green.
@@ -541,7 +631,10 @@ def check_lines(rules: Rules, contexts: list[Any], truncated: bool) -> list[Line
     lines: list[Line] = []
     for check in (c for c in checks if c.required):
         if not check.states:
-            lines.append(Line(BLOCKS, "checks", f"{check.name}: not reported yet (required)"))
+            status, text = BLOCKS, "not reported yet"
+            if unread:
+                status, text = UNKNOWN, "not among the checks that were read"
+            lines.append(Line(status, "checks", f"{check.name}: {text} (required)"))
             continue
         status = BLOCKS if any(s == BLOCKS for s, _ in check.states) else OK
         text = ", ".join(sorted({t for _, t in check.states}))
@@ -553,10 +646,27 @@ def check_lines(rules: Rules, contexts: list[Any], truncated: bool) -> list[Line
         if status == BLOCKS:
             reason = f"{check.name}: {text} (not required; merge only on green CI)"
             lines.append(Line(BLOCKS, "checks", reason))
-    if truncated:
-        reason = f"only the first {MAX_CONTEXTS} checks were read; check the rest on GitHub"
+    if unread:
+        reason = f"not all were read ({unread}); run again shortly"
         lines.append(Line(UNKNOWN, "checks", reason))
     return lines
+
+
+def run_lines(runs: Runs) -> list[Line]:
+    """Report the unfinished workflow runs, read only while no listed check runs.
+
+    Args:
+        runs: The runs, or why they weren't read.
+
+    Returns:
+        One line per run, or one that says why they weren't read.
+    """
+    if runs.refused:
+        reason = "this login may not read workflow runs: look for a pending one on GitHub"
+        return [Line(NOTE, "runs", reason)]
+    if runs.unread:
+        return [Line(UNKNOWN, "runs", f"not read ({runs.unread}); run again shortly")]
+    return [Line(BLOCKS, "runs", f"{run}, no running check listed") for run in runs.found]
 
 
 def thread_line(threads: list[Any], required: bool) -> Line:
@@ -759,6 +869,73 @@ def read_threads(repo: str, number: int, call: Caller) -> list[Any]:
         cursor = connection["pageInfo"]["endCursor"]
 
 
+def read_contexts(repo: str, number: int, pr: Any, call: Caller) -> None:  # noqa: ANN401
+    """Read the later pages of the head commit's checks into the PR.
+
+    If one can't be read, or the pages don't add up to GitHub's total (its cursors are positions,
+    so a check may be skipped or come twice when the list changes between two calls), the
+    connection's ``unread`` says so: the report is then ``UNKNOWN``, and ``--wait`` tries again.
+
+    Args:
+        repo: The repository (``owner/name``).
+        number: The PR number.
+        pr: The pullRequest object with the first page; it gets the other nodes.
+        call: The function that runs one gh call.
+    """
+    heads = pr["commits"]["nodes"]
+    rollup = heads[0]["commit"]["statusCheckRollup"] if heads else None
+    if not rollup:
+        return
+    first = page = rollup["contexts"]
+    try:
+        with parsing():
+            while page["pageInfo"]["hasNextPage"]:
+                args = graphql(CONTEXTS_QUERY, repo, number, page["pageInfo"]["endCursor"])
+                answer = call("contexts", [*args, "-f", f"oid={heads[0]['commit']['oid']}"])
+                page = answer["data"]["repository"]["object"]["statusCheckRollup"]["contexts"]
+                first["nodes"] += page["nodes"]
+                # An empty page would never end the loop
+                if page["totalCount"] != first["totalCount"] or not page["nodes"]:
+                    raise Failed(CHANGED)
+            if page is not first and len({n["id"] for n in first["nodes"]}) != page["totalCount"]:
+                raise Failed(CHANGED)
+    except Failed as exc:
+        first["unread"] = " ".join(str(exc).split())
+
+
+def read_runs(repo: str, pr: Any, rules: Rules, call: Caller) -> Runs:  # noqa: ANN401
+    """Read the head commit's unfinished workflow runs, if they may explain what blocks.
+
+    That is when a required check is missing or GitHub says ``BLOCKED``, all checks were read and
+    none of them runs; otherwise the call is saved. Something else blocks in each of these cases,
+    so a failed call can't hide a block.
+
+    Args:
+        repo: The repository (``owner/name``).
+        pr: The pullRequest object.
+        rules: What the base branch requires.
+        call: The function that runs one gh call.
+
+    Returns:
+        The runs, or why they weren't read.
+    """
+    contexts, unread = head_contexts(pr)
+    checks = check_results(rules, contexts)
+    if unread or any(text == "pending" for check in checks for _, text in check.states):
+        return Runs()
+    if pr["mergeStateStatus"] != "BLOCKED" and all(check.states for check in checks):
+        return Runs()
+    path = f"repos/{repo}/actions/runs?head_sha={pr['headRefOid']}&per_page=100"
+    try:
+        with parsing():
+            pages = call("runs", ["api", "--paginate", "--slurp", path])
+            every = [Run.parse(run) for page in pages for run in page["workflow_runs"]]
+    except Failed as exc:
+        text = " ".join(str(exc).split())
+        return Runs(refused=True) if REFUSED_RE.search(text) else Runs(unread=text)
+    return Runs([run for run in every if run.state != "completed"])
+
+
 def conflict_line(mergeable: str) -> Line:
     """Report merge conflicts.
 
@@ -775,24 +952,24 @@ def conflict_line(mergeable: str) -> Line:
     return Line(UNKNOWN, "conflicts", "not computed yet; run again shortly")
 
 
-def head_contexts(pr: Any) -> tuple[list[Any], bool]:  # noqa: ANN401 (parsed JSON)
+def head_contexts(pr: Any) -> tuple[list[Any], str]:  # noqa: ANN401 (parsed JSON)
     """Give the check runs and status contexts of a PR's head commit.
 
     Args:
         pr: The pullRequest object.
 
     Returns:
-        The context nodes, and whether GitHub had more than were read.
+        The context nodes, and why not all were read (empty: all were, see `read_contexts`).
     """
     heads = pr["commits"]["nodes"]
     rollup = heads[0]["commit"]["statusCheckRollup"] if heads else None
     if not rollup:
-        return [], False
-    return rollup["contexts"]["nodes"], bool(rollup["contexts"]["pageInfo"]["hasNextPage"])
+        return [], ""
+    return rollup["contexts"]["nodes"], rollup["contexts"].get("unread", "")
 
 
 def read_pull(repo: str, number: int, call: Caller, query: str = PULL_QUERY) -> Any:  # noqa: ANN401
-    """Read the PR itself, with one call.
+    """Read the PR itself, with one call per 100 checks (one in all if it isn't open).
 
     Args:
         repo: The repository (``owner/name``).
@@ -810,6 +987,9 @@ def read_pull(repo: str, number: int, call: Caller, query: str = PULL_QUERY) -> 
         pr = call("pull", graphql(query, repo, number))["data"]["repository"]["pullRequest"]
     if pr is None:
         raise Failed(f"{repo}#{number} not found")
+    with parsing():
+        if pr["state"] == "OPEN":
+            read_contexts(repo, number, pr, call)
     return pr
 
 
@@ -844,7 +1024,8 @@ def read(repo: str, number: int, call: Caller, query: str = PULL_QUERY) -> Readi
         compare = call(
             "compare", ["api", f"repos/{repo}/compare/{base}...{pr['headRefOid']}?per_page=1"]
         )
-        return Reading(pr, threads, commits, rules, settings, compare)
+        runs = read_runs(repo, pr, rules, call)
+        return Reading(pr, threads, commits, rules, settings, compare, runs)
 
 
 def report(reading: Reading, method: str) -> list[Line]:
@@ -874,6 +1055,7 @@ def report(reading: Reading, method: str) -> list[Line]:
         lines.append(thread_line(reading.threads, rules.threads))
         lines.append(review_line(pr["reviewDecision"], rules))
         lines += check_lines(rules, *head_contexts(pr))
+        lines += run_lines(reading.runs)
         total = int(pr["commits"]["totalCount"])
         lines.append(signature_line(reading.commits, total, rules.signatures))
         lines.append(behind_line(reading.compare, rules.strict, pr["mergeStateStatus"]))

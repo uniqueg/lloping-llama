@@ -68,10 +68,11 @@ repository's profile add to them.
    required and other checks, signed commits, behind the base, merge method, draft, conflicts,
    GitHub's verdict). Merge only when it exits 0, and only the head commit its summary names
    (`gh pr merge <n> --squash --match-head-commit <sha>`). Otherwise fix what it names
-   (`BLOCKS`), or run it again shortly for `UNKNOWN` (except the `checks` and `signatures`
-   lines that say to check the rest on GitHub); a block only a person can clear (a review, a
-   code owner, a rule only bypass actors pass, those two `UNKNOWN` lines) is the PR's merge gate
-   in your report. Never
+   (`BLOCKS`), or run it again shortly for `UNKNOWN` (except the `signatures` line
+   that says to check the rest on GitHub); a block only a person can clear (a review, a
+   code owner, a rule only bypass actors pass, a run that is `waiting` or `needs approval to run`,
+   that `UNKNOWN` line) is the PR's merge gate in your report. A `runs` line names a workflow run
+   that isn't done (`gh run view <id>`): if it is queued or runs, wait with `--wait`. Never
    hand a merge over as a rights problem while a line blocks. When you don't
    merge, run `python3 ${CLAUDE_SKILL_DIR}/scripts/codeowners.py <base>` in the repository, with
    the base ref from step 3 written out, and report:
@@ -98,8 +99,8 @@ here for these procedures.
 background command, instead of `gh pr checks --watch`, `sleep` loops or polling by hand. It reports
 once: when no check runs any more, when waiting can't help (e.g. a required check failed) or when the
 time is up (exit 4: something still runs; run it again if that is expected). On a draft it exits 1
-even when CI is green: then no `checks` line blocks. `gh run view <run-id> --log-failed` shows
-failures. At most 3 iterations, and no more than one push per iteration.
+even when CI is green: then no `checks` or `runs` line blocks. `gh run view <run-id> --log-failed`
+shows failures. At most 3 iterations, and no more than one push per iteration.
 
 - First check whether the base branch's latest run (`gh run list --repo <owner>/<repo> --branch
   <base-branch>`) fails in the same job with the same error (compare `--log-failed` of both). If so,
