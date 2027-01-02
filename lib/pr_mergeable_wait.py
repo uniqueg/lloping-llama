@@ -4,10 +4,11 @@ Run as ``pr-mergeable --wait <minutes> <owner>/<repo> <n> [--reviewers <login>,.
 report is that of ``pr_mergeable.py`` plus one ``autoreview`` line per automated reviewer and a
 ``wait`` note that says why the wait ended:
 
-- **Done:** no check runs or is missing, no workflow run without a listed check is queued or runs,
-  GitHub has computed the merge state, every expected automated review is in, and nothing started
-  or finished in the last minute (checks register a few seconds after a push or after "ready for
-  review", some only after another one finished).
+- **Done:** no check runs or is missing (unless the workflow runs left need a person's approval),
+  no workflow run that the report names is queued or runs, GitHub has computed the merge state,
+  every expected automated review is in, and nothing started or finished in the last minute
+  (checks register a few seconds after a push or after "ready for review", some only after
+  another one finished).
 - **Waiting can't help:** the PR is closed or merged, a required check failed, or the PR needs a
   new commit (conflicts, unsigned commits, behind a base that requires up-to-date branches; a
   draft that is behind still waits for its CI). A failed check that isn't required ends the wait
@@ -65,7 +66,6 @@ from pr_mergeable import (
     read_pull,
     read_runs,
     report,
-    run_name,
     summary,
 )
 
@@ -428,15 +428,22 @@ def assess(job: Job, reading: Reading, expected: Expected, start: float) -> Stat
         return State(lines, ", ".join(stuck), "")
 
     awaited = []
-    pending = [c.name for c in checks if not c.states or any(t == "pending" for _, t in c.states)]
+    held = [str(run) for run in reading.runs.found if not run.needs_person]
+    # If only runs that need a person are left, the missing checks won't come by waiting
+    stalled = bool(reading.runs.found) and not held
+    pending = [
+        c.name
+        for c in checks
+        if (not c.states and not stalled) or any(t == "pending" for _, t in c.states)
+    ]
     if pending:
         awaited.append(f"checks: {some(pending)}")
     if unread:
         awaited.append("the checks that could not be read")
-    # A run that is "waiting" waits for a person
-    held = [run_name(run) for run in reading.runs or [] if run["status"] != "waiting"]
     if held:
         awaited.append(f"workflow runs: {some(held)}")
+    if reading.runs.unread:
+        awaited.append("the workflow runs, which could not be read")
     if any(line.status == UNKNOWN and line.name in ("conflicts", "github") for line in lines):
         awaited.append("GitHub's merge state")
     red = any(status == BLOCKS for c in checks for status, _ in c.states)
@@ -553,9 +560,10 @@ def watch(job: Job, start: float, out: Callable[[str], None], err: Callable[[str
                 fresh = read(job.repo, job.number, job.call, WAIT_QUERY)
             else:
                 pr = read_pull(job.repo, job.number, job.call, WAIT_QUERY)
-                # Don't ask again what the login may not read
-                known = reading.runs is None
-                runs = None if known else read_runs(job.repo, pr, reading.rules, job.call)
+                runs = reading.runs
+                if not runs.refused:  # Don't ask again what the login may not read
+                    with parsing():
+                        runs = read_runs(job.repo, pr, reading.rules, job.call)
                 fresh = replace(reading, pr=pr, runs=runs)
             with parsing():
                 if fresh.pr["isDraft"] != drafted:

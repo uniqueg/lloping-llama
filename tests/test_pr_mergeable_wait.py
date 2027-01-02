@@ -429,7 +429,7 @@ def test_later_page_stays_unreadable(go: Go) -> None:
     world = World(fx, failures={"contexts": [(0, 10000, "HTTP 502")]})
     status, out, _ = go(world, 5)
     assert status == 4
-    assert "UNKNOWN checks only the first 100 were read" in lines(out, "checks")[-1]
+    assert "UNKNOWN checks not all were read" in lines(out, "checks")[-1]
 
 
 def test_queued_run_awaited(go: Go) -> None:
@@ -459,6 +459,39 @@ def test_run_waiting_for_a_person(go: Go) -> None:
     assert status == 1
     assert not world.sleeps
     assert line(out, "runs") == "BLOCKS runs CI (run 2): waiting, no running check listed"
+
+
+def test_run_needs_approval(go: Go) -> None:
+    """Only a run that needs an approval is left: the missing required check isn't awaited."""
+    fx = base_pr()
+    contexts(fx).remove(check("CI passed")(fx))
+    needs = workflow_run(2, "completed", "action_required")
+    fx["answers"]["runs"] = [[{"workflow_runs": [needs]}]]
+    world = World(fx)
+    status, out, _ = go(world)
+    assert status == 1
+    assert not world.sleeps
+    # Another run that is queued may still report it
+    fx["answers"]["runs"][0][0]["workflow_runs"].append(workflow_run(3, "queued"))
+    status, out, _ = go(World(fx), 5)
+    assert status == 4
+    assert out[-1].endswith(
+        "still waiting for checks: CI passed; workflow runs: CI (run 3): queued"
+    )
+
+
+def test_runs_fail_for_a_while(go: Go) -> None:
+    """Workflow runs that can't be read for now are tried again."""
+    fx = base_pr()
+    pull(fx)["mergeStateStatus"] = "BLOCKED"
+    world = World(fx, failures={"runs": [(0, 50, "HTTP 502")]})
+    status, out, err = go(world)
+    assert status == 1
+    assert world.now == 60
+    assert not lines(out, "runs")
+    assert err == [
+        "pr-mergeable: waiting up to 15 min for the workflow runs, which could not be read"
+    ]
 
 
 def test_runs_refused_asked_once(go: Go) -> None:

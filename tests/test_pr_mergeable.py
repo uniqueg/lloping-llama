@@ -220,17 +220,18 @@ def check_run(name: str) -> dict[str, Any]:
     }
 
 
-def workflow_run(number: int, status: str) -> dict[str, Any]:
+def workflow_run(number: int, status: str, conclusion: str | None = None) -> dict[str, Any]:
     """Build a workflow run.
 
     Args:
         number: Its ID.
         status: Its status.
+        conclusion: Its conclusion.
 
     Returns:
         The run.
     """
-    return {"id": number, "name": "CI", "status": status}
+    return {"id": number, "name": "CI", "status": status, "conclusion": conclusion}
 
 
 def page_of(answer: dict[str, Any]) -> dict[str, Any]:
@@ -254,6 +255,8 @@ def spread(fx: dict[str, Any], nodes: list[dict[str, Any]]) -> None:
         nodes: The checks to add after the recorded ones.
     """
     every = contexts(fx) + nodes
+    for index, node in enumerate(every):
+        node["id"] = f"N{index}"
     pages = [
         {
             "totalCount": len(every),
@@ -862,11 +865,26 @@ def grown(answer: Any) -> object:  # noqa: ANN401 (parsed JSON)
     return answer
 
 
+def skipping(answer: Any) -> object:  # noqa: ANN401 (parsed JSON)
+    """Repeat a check in place of another one, with the same total.
+
+    Args:
+        answer: The later page.
+
+    Returns:
+        The changed page.
+    """
+    nodes = page_of(answer)["nodes"]
+    nodes[-1] = nodes[0]
+    return answer
+
+
 @pytest.mark.parametrize(
     ("spoil", "why"),
     [
         (refuse, "gh failed: HTTP 502: Bad gateway"),
         (grown, "the checks changed meanwhile"),
+        (skipping, "the checks changed meanwhile"),
         (lambda _: {"data": {"repository": {"object": None}}}, "unexpected answer from gh"),
     ],
 )
@@ -889,10 +907,10 @@ def test_later_page_unreadable(spoil: Callable[[Any], object], why: str) -> None
 
     out: list[str] = []
     assert pr_mergeable.main([fx["repo"], "174"], out=out.append, call=call) == 1
-    assert lines(out, "checks") == [
-        "UNKNOWN checks CI passed: not among the checks that were read (required)",
-        f"UNKNOWN checks only the first 100 were read ({why}); run again shortly",
-    ]
+    first, last = lines(out, "checks")
+    assert last == f"UNKNOWN checks not all were read ({why}); run again shortly"
+    if spoil is not grown:  # Here the page with the required check came all the same
+        assert first == "UNKNOWN checks CI passed: not among the checks that were read (required)"
     assert "runs" not in [label for label, _ in fake.calls]
 
 
@@ -927,6 +945,21 @@ def test_runs_read_for_missing_check() -> None:
     assert line(out, "runs") == "BLOCKS runs CI (run 2): waiting, no running check listed"
 
 
+def test_run_needs_approval() -> None:
+    """A fork's run that needs an approval is "completed" for GitHub, and named all the same."""
+    fx = green()
+    contexts(fx).remove(next(n for n in contexts(fx) if n.get("name") == "CI passed"))
+    runs = [
+        workflow_run(2, "completed", "action_required"),
+        workflow_run(1, "completed", "success"),
+    ]
+    fx["answers"]["runs"] = [[{"workflow_runs": runs}]]
+    _, out, _, _ = run(fx)
+    assert lines(out, "runs") == [
+        "BLOCKS runs CI (run 2): needs approval to run, no running check listed"
+    ]
+
+
 def test_runs_not_read_while_a_check_runs() -> None:
     """A listed check that runs explains BLOCKED: no further call."""
     fx = green()
@@ -937,20 +970,22 @@ def test_runs_not_read_while_a_check_runs() -> None:
 
 
 @pytest.mark.parametrize(
-    ("message", "status"),
+    ("message", "refused"),
     [
-        ("gh: Resource not accessible by personal access token (HTTP 403)", 1),
-        ("gh: Not Found (HTTP 404)", 1),
-        ("gh: API rate limit exceeded (HTTP 403)", 3),
-        ("gh: Bad gateway (HTTP 502)", 3),
+        ("gh: Resource not accessible by personal access token (HTTP 403)", True),
+        ("gh: Not Found (HTTP 404)", True),
+        ("gh: API rate limit exceeded (HTTP 403)", False),
+        ("gh: Bad gateway (HTTP 502)", False),
     ],
 )
-def test_runs_refused(message: str, status: int) -> None:
-    """A login that may not read workflow runs gets a note; GitHub's verdict still blocks.
+def test_runs_not_readable(message: str, refused: bool) -> None:
+    """A login that may not read workflow runs gets a note, a passing failure is UNKNOWN.
+
+    GitHub's verdict still blocks.
 
     Args:
         message: gh's message.
-        status: The expected exit status.
+        refused: Whether it says that the login may not read them.
     """
     fx = green()
     pull(fx)["mergeStateStatus"] = "BLOCKED"
@@ -962,11 +997,12 @@ def test_runs_refused(message: str, status: int) -> None:
         return fake(label, args)
 
     out: list[str] = []
-    err: list[str] = []
-    argv = [fx["repo"], "174"]
-    assert pr_mergeable.main(argv, out=out.append, err=err.append, call=call) == status
-    if status == 3:
-        assert err == [f"pr-mergeable: gh failed: {message}"]
+    assert pr_mergeable.main([fx["repo"], "174"], out=out.append, call=call) == 1
+    if not refused:
+        assert line(out, "runs") == (
+            f"UNKNOWN runs not read (gh failed: {message}); run again shortly"
+        )
+        assert line(out, "github") == "BLOCKS github BLOCKED"
         return
     assert line(out, "runs") == (
         "note runs this login may not read workflow runs: look for a pending one on GitHub"

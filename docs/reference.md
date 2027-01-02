@@ -210,10 +210,12 @@ pinned to an app counts only as a check run of that app, and only the newest run
 counts (a run that `cancel-in-progress` cancelled, or an older failed one, doesn't block). All checks
 are read, 100 per call; if a later page can't be read, or the checks change meanwhile, a `checks` line
 is `UNKNOWN` and says why: run it again. A workflow run can hold up the merge before any of its checks
-is listed (e.g. a queued duplicate run on the same commit): if a required check is missing or GitHub
+is listed (e.g. a queued duplicate run on the same commit, or a fork's run that `needs approval to
+run`): if a required check is missing or GitHub
 says `BLOCKED`, and no listed check runs, `runs` lines name the head commit's unfinished workflow
 runs, with the ID for `gh run view`. A login that may not read workflow runs (fine-grained tokens need
-"Actions: read") gets a `note` instead, and the other lines still block. The `methods` line checks the
+"Actions: read") gets a `note` instead, and the other lines still block; if the read fails for another
+reason, the line is `UNKNOWN`. The `methods` line checks the
 merge method (`--method`, default `squash`) against the rules (allowed merge methods, linear history)
 and the repository's settings; classic protection's linear-history setting needs admin rights to
 read, so with `--method merge` the line says so instead. Past 250 commits, which the REST API
@@ -267,7 +269,8 @@ was, and name bots that reviewed too few PRs to be expected.
 
 A workflow run without a listed check (e.g. in a concurrency group) is awaited only if a `runs` line
 names it; while GitHub doesn't say `BLOCKED` and no required check is missing, it isn't looked for. A
-run that waits for a person's approval (`waiting`) is named, not awaited.
+run that waits for a person (`waiting`, or `needs approval to run`) is named, not awaited; if only such
+runs are left, missing required checks aren't awaited either.
 
 ```text
 Exit  Meaning
