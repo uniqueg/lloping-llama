@@ -86,14 +86,22 @@ template and schema: `templates/overlay/me/people.md` of this plugin and the doc
 ## Clearing the ledger
 
 When you next read the DM or channel (e.g. while watching Slack, or when the user says a draft is
-sent), mark the draft `sent` once the user's message is there, or `dropped` if the user discarded
-the draft. Find its ID among the store's open drafts (the overlay's docs say where the store keeps
-them) by `where`, `threadTs` and `topic`; if several fit, take the oldest. Check the ID with
+sent), look for the user's message. Mark the draft `sent` only once you see it there, with its
+permalink in `sentLink`: Slack's "Copy link", i.e. `<channel_link>/p<the message's ts without the
+dot>`. The link of the chat alone is no proof, nor is the user saying that all drafts are sent: look
+for each one. If the message isn't there, the draft is still waiting, or `dropped` if the user
+discarded it. Find its ID among the store's open drafts (the overlay's docs say where the store
+keeps them) by `where`, `threadTs` and `topic`; if several fit, take the oldest. Check the ID with
 `todo-store get drafts <id>` first: `--merge` on an unknown ID creates a new, incomplete entry.
 
 ```sh
-echo '{"status": "sent"}' | todo-store put drafts <id> --merge
+echo '{"status": "sent", "sentLink": "https://<name>.slack.com/archives/<channel>/p<16 digits>"}' \
+  | todo-store put drafts <id> --merge
+echo '{"status": "dropped"}' | todo-store put drafts <id> --merge
 ```
+
+If the session start names drafts that have been open for long, look them up this way and close
+them.
 
 A draft blocked by an existing one (its `note` holds the text) stays open until the existing draft
 is gone: then create it (step 4) and keep the entry, or mark it `dropped` if the user doesn't want
