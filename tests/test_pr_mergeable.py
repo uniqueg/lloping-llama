@@ -49,6 +49,8 @@ with open(os.environ["GH_STUB_FIXTURE"]) as f:
 joined = " ".join(argv)
 if argv[:2] == ["api", "graphql"]:
     label = "threads" if "reviewThreads" in joined else "pull"
+elif "/actions/runs" in joined:
+    label = "runs"
 elif "/compare/" in joined:
     label = "compare"
 elif "/rules/" in joined:
@@ -74,6 +76,7 @@ def load(name: str) -> dict[str, Any]:
     """
     with (FIXTURES / f"{name}.json").open() as f:
         data: dict[str, Any] = json.load(f)
+    data["answers"]["runs"] = [[{"workflow_runs": []}]]
     return data
 
 
@@ -194,6 +197,77 @@ def threads_page(nodes: list[dict[str, Any]], cursor: str | None = None) -> dict
     info = {"hasNextPage": cursor is not None, "endCursor": cursor}
     connection = {"pageInfo": info, "nodes": nodes}
     return {"data": {"repository": {"pullRequest": {"reviewThreads": connection}}}}
+
+
+def check_run(name: str) -> dict[str, Any]:
+    """Build a check run that passed and isn't required.
+
+    Args:
+        name: Its name.
+
+    Returns:
+        The node.
+    """
+    return {
+        "__typename": "CheckRun",
+        "name": name,
+        "status": "COMPLETED",
+        "conclusion": "SUCCESS",
+        "startedAt": "2026-12-20T10:00:00Z",
+        "completedAt": "2026-12-20T10:01:00Z",
+        "isRequired": False,
+        "checkSuite": {"app": {"databaseId": 15368, "slug": "github-actions"}},
+    }
+
+
+def workflow_run(number: int, status: str) -> dict[str, Any]:
+    """Build a workflow run.
+
+    Args:
+        number: Its ID.
+        status: Its status.
+
+    Returns:
+        The run.
+    """
+    return {"id": number, "name": "CI", "status": status}
+
+
+def page_of(answer: dict[str, Any]) -> dict[str, Any]:
+    """Give the checks of a later page's answer.
+
+    Args:
+        answer: The answer.
+
+    Returns:
+        The contexts connection (changes go into the answer).
+    """
+    page: dict[str, Any] = answer["data"]["repository"]["object"]["statusCheckRollup"]["contexts"]
+    return page
+
+
+def spread(fx: dict[str, Any], nodes: list[dict[str, Any]]) -> None:
+    """Add checks to a fixture, in pages of 100 as GitHub gives them.
+
+    Args:
+        fx: The fixture.
+        nodes: The checks to add after the recorded ones.
+    """
+    every = contexts(fx) + nodes
+    pages = [
+        {
+            "totalCount": len(every),
+            "pageInfo": {"hasNextPage": start + 100 < len(every), "endCursor": f"C{index}"},
+            "nodes": every[start : start + 100],
+        }
+        for index, start in enumerate(range(0, len(every), 100), 1)
+    ]
+    commit = pull(fx)["commits"]["nodes"][0]["commit"]
+    commit.update(oid=SHA, statusCheckRollup={"contexts": pages[0]})
+    fx["answers"]["contexts"] = [
+        {"data": {"repository": {"object": {"statusCheckRollup": {"contexts": page}}}}}
+        for page in pages[1:]
+    ]
 
 
 class Fake:
@@ -711,15 +785,204 @@ def test_classic_protection_off() -> None:
     assert lines(out, "checks") == ["ok checks CI passed: success (required)"]
 
 
-def test_truncated_contexts() -> None:
-    """More than 100 contexts: say that only the first ones were read."""
+def test_many_checks_passed() -> None:
+    """More than 100 checks: all pages are read, the required check is on the last one."""
     fx = green()
-    rollup = pull(fx)["commits"]["nodes"][0]["commit"]["statusCheckRollup"]
-    rollup["contexts"]["pageInfo"]["hasNextPage"] = True
-    _, out, _, _ = run(fx)
-    assert "UNKNOWN checks only the first 100 checks were read; check the rest on GitHub" in lines(
+    gate = next(n for n in contexts(fx) if n.get("name") == "CI passed")
+    contexts(fx).remove(gate)
+    spread(fx, [check_run(f"test {n}") for n in range(230)] + [gate])
+    status, out, _, fake = run(fx)
+    assert status == 0
+    assert lines(out, "checks") == ["ok checks CI passed: success (required)"]
+    pages = [args for label, args in fake.calls if label == "contexts"]
+    assert [a for args in pages for a in args if a.startswith("cursor=")] == [
+        "cursor=C1",
+        "cursor=C2",
+    ]
+    for args in pages:
+        assert args[-2:] == ["-f", f"oid={SHA}"]
+        assert args[3].startswith("query=\nquery(")
+        assert "CONTEXTS" not in args[3]
+    assert len(fake.calls) == 9
+
+
+@pytest.mark.parametrize(
+    ("status", "conclusion", "text"),
+    [("COMPLETED", "FAILURE", "failure"), ("IN_PROGRESS", None, "pending")],
+)
+def test_many_checks_one_blocks(status: str, conclusion: str | None, text: str) -> None:
+    """A failed or pending check on a later page blocks.
+
+    Args:
+        status: The check's status.
+        conclusion: Its conclusion.
+        text: Its state in the report.
+    """
+    fx = green()
+    bad = {**check_run("late"), "status": status, "conclusion": conclusion}
+    spread(fx, [check_run(f"test {n}") for n in range(138)] + [bad])
+    code, out, _, _ = run(fx)
+    assert code == 1
+    assert f"BLOCKS checks late: {text} (not required; merge only on green CI)" in lines(
         out, "checks"
     )
+
+
+def test_superseded_by_later_page() -> None:
+    """A newer run of a check on a later page counts, not the older one on the first."""
+    fx = green()
+    gate = next(n for n in contexts(fx) if n.get("name") == "CI passed")
+    gate["startedAt"] = "2026-12-20T10:00:00Z"
+    newer = dict(gate, conclusion="FAILURE", startedAt="2026-12-20T11:00:00Z")
+    spread(fx, [check_run(f"test {n}") for n in range(120)] + [newer])
+    _, out, _, _ = run(fx)
+    assert lines(out, "checks") == ["BLOCKS checks CI passed: failure (required)"]
+
+
+def refuse(answer: object) -> object:
+    """Fail as gh does.
+
+    Args:
+        answer: The answer it would have given.
+    """
+    del answer
+    raise pr_mergeable.Failed("gh failed: HTTP 502:\nBad gateway")
+
+
+def grown(answer: Any) -> object:  # noqa: ANN401 (parsed JSON)
+    """Make the number of checks change between two pages.
+
+    Args:
+        answer: The later page.
+
+    Returns:
+        The changed page.
+    """
+    page_of(answer)["totalCount"] += 1
+    return answer
+
+
+@pytest.mark.parametrize(
+    ("spoil", "why"),
+    [
+        (refuse, "gh failed: HTTP 502: Bad gateway"),
+        (grown, "the checks changed meanwhile"),
+        (lambda _: {"data": {"repository": {"object": None}}}, "unexpected answer from gh"),
+    ],
+)
+def test_later_page_unreadable(spoil: Callable[[Any], object], why: str) -> None:
+    """A later page that can't be read: what it may hold is UNKNOWN, never ok.
+
+    Args:
+        spoil: Changes the later page's answer.
+        why: The reason in the report.
+    """
+    fx = green()
+    gate = next(n for n in contexts(fx) if n.get("name") == "CI passed")
+    contexts(fx).remove(gate)
+    spread(fx, [check_run(f"test {n}") for n in range(138)] + [gate])
+    fake = Fake(fx)
+
+    def call(label: str, args: list[str]) -> Any:  # noqa: ANN401 (parsed JSON)
+        answer = fake(label, args)
+        return spoil(answer) if label == "contexts" else answer
+
+    out: list[str] = []
+    assert pr_mergeable.main([fx["repo"], "174"], out=out.append, call=call) == 1
+    assert lines(out, "checks") == [
+        "UNKNOWN checks CI passed: not among the checks that were read (required)",
+        f"UNKNOWN checks only the first 100 were read ({why}); run again shortly",
+    ]
+    assert "runs" not in [label for label, _ in fake.calls]
+
+
+def test_queued_duplicate_run() -> None:
+    """A queued duplicate run without checks holds up the merge: it is named."""
+    fx = green()
+    pull(fx)["mergeStateStatus"] = "BLOCKED"
+    fx["answers"]["runs"] = [
+        [
+            {"workflow_runs": [workflow_run(1, "completed"), workflow_run(2, "queued")]},
+            {"workflow_runs": [{**workflow_run(3, "in_progress"), "name": None}]},
+        ]
+    ]
+    status, out, _, fake = run(fx)
+    assert status == 1
+    assert lines(out, "runs") == [
+        "BLOCKS runs CI (run 2): queued, no running check listed",
+        "BLOCKS runs unnamed (run 3): in progress, no running check listed",
+    ]
+    assert line(out, "github") == "BLOCKS github BLOCKED"
+    path = f"repos/uniqueg/lloping-llama/actions/runs?head_sha={SHA}&per_page=100"
+    assert fake.calls[-1] == ("runs", ["api", "--paginate", "--slurp", path])
+
+
+def test_runs_read_for_missing_check() -> None:
+    """A missing required check: the run that will report it is named."""
+    fx = green()
+    contexts(fx).remove(next(n for n in contexts(fx) if n.get("name") == "CI passed"))
+    fx["answers"]["runs"] = [[{"workflow_runs": [workflow_run(2, "waiting")]}]]
+    _, out, _, _ = run(fx)
+    assert line(out, "checks") == "BLOCKS checks CI passed: not reported yet (required)"
+    assert line(out, "runs") == "BLOCKS runs CI (run 2): waiting, no running check listed"
+
+
+def test_runs_not_read_while_a_check_runs() -> None:
+    """A listed check that runs explains BLOCKED: no further call."""
+    fx = green()
+    pull(fx)["mergeStateStatus"] = "BLOCKED"
+    next(n for n in contexts(fx) if n.get("name") == "Lint")["status"] = "QUEUED"
+    _, _, _, fake = run(fx)
+    assert len(fake.calls) == 7
+
+
+@pytest.mark.parametrize(
+    ("message", "status"),
+    [
+        ("gh: Resource not accessible by personal access token (HTTP 403)", 1),
+        ("gh: Not Found (HTTP 404)", 1),
+        ("gh: API rate limit exceeded (HTTP 403)", 3),
+        ("gh: Bad gateway (HTTP 502)", 3),
+    ],
+)
+def test_runs_refused(message: str, status: int) -> None:
+    """A login that may not read workflow runs gets a note; GitHub's verdict still blocks.
+
+    Args:
+        message: gh's message.
+        status: The expected exit status.
+    """
+    fx = green()
+    pull(fx)["mergeStateStatus"] = "BLOCKED"
+    fake = Fake(fx)
+
+    def call(label: str, args: list[str]) -> Any:  # noqa: ANN401 (parsed JSON)
+        if label == "runs":
+            raise pr_mergeable.Failed(f"gh failed: {message}")
+        return fake(label, args)
+
+    out: list[str] = []
+    err: list[str] = []
+    argv = [fx["repo"], "174"]
+    assert pr_mergeable.main(argv, out=out.append, err=err.append, call=call) == status
+    if status == 3:
+        assert err == [f"pr-mergeable: gh failed: {message}"]
+        return
+    assert line(out, "runs") == (
+        "note runs this login may not read workflow runs: look for a pending one on GitHub"
+    )
+    assert line(out, "github").startswith("BLOCKS github BLOCKED for a reason not checked above")
+    assert out[-1].endswith(": 1 blocking (github)")
+
+
+def test_queued_check_without_start_time() -> None:
+    """A queued duplicate of a passed check has no start time yet, and still is the newest."""
+    fx = green()
+    gate = next(n for n in contexts(fx) if n.get("name") == "CI passed")
+    gate["startedAt"] = "2026-12-20T10:00:00Z"
+    contexts(fx).insert(0, dict(gate, status="QUEUED", conclusion=None, startedAt=None))
+    _, out, _, _ = run(fx)
+    assert lines(out, "checks") == ["BLOCKS checks CI passed: pending (required)"]
 
 
 def test_superseded_runs() -> None:

@@ -131,9 +131,10 @@ pr-mergeable        python3    pr-mergeable <owner>/<repo> <n> [--method squash|
                     >= 3.10,   one line per merge requirement (state, draft, conflicts,
                     gh         unresolved review threads with their authors, reviews, each
                                required check of the base branch's rules and classic
-                               protection, other checks that fail or run, signed commits,
-                               behind the base, the merge method, GitHub's own verdict), each
-                               ok, BLOCKS or UNKNOWN with the reason, plus notes, and a summary
+                               protection, other checks that fail or run, pending workflow
+                               runs that may explain a block, signed commits, behind the base,
+                               the merge method, GitHub's own verdict), each ok, BLOCKS or
+                               UNKNOWN with the reason, plus notes, and a summary
                                naming the head commit checked; exit 1 if anything blocks or is
                                unknown, 2 on a usage error, 3 if gh fails; read-only gh api
                                calls (GET and GraphQL queries); see below the table; module in
@@ -206,13 +207,18 @@ computed mergeability yet: run it again a few seconds later. Open review threads
 fail or still run always block, required or not, because the coding workflow merges only without
 open threads and on green CI; the lines say whether the rules require them. A required check
 pinned to an app counts only as a check run of that app, and only the newest run of a check
-counts (a run that `cancel-in-progress` cancelled, or an older failed one, doesn't block). Past
-the first 100 checks, the `checks` line is `UNKNOWN`: check the rest on GitHub. The `methods` line checks the merge
-method (`--method`, default `squash`) against the rules (allowed merge methods, linear history)
+counts (a run that `cancel-in-progress` cancelled, or an older failed one, doesn't block). All checks
+are read, 100 per call; if a later page can't be read, or the checks change meanwhile, a `checks` line
+is `UNKNOWN` and says why: run it again. A workflow run can hold up the merge before any of its checks
+is listed (e.g. a queued duplicate run on the same commit): if a required check is missing or GitHub
+says `BLOCKED`, and no listed check runs, `runs` lines name the head commit's unfinished workflow
+runs, with the ID for `gh run view`. A login that may not read workflow runs (fine-grained tokens need
+"Actions: read") gets a `note` instead, and the other lines still block. The `methods` line checks the
+merge method (`--method`, default `squash`) against the rules (allowed merge methods, linear history)
 and the repository's settings; classic protection's linear-history setting needs admin rights to
 read, so with `--method merge` the line says so instead. Past 250 commits, which the REST API
-doesn't list, a required `signatures` line is `UNKNOWN`; these two `UNKNOWN` lines need a look
-on GitHub, not a rerun. The summary names the head commit it checked: merge only that
+doesn't list, a required `signatures` line is `UNKNOWN`; that one needs a look on GitHub, not a
+rerun. The summary names the head commit it checked: merge only that
 commit (`gh pr merge <n> --squash --match-head-commit <sha>`), so nothing pushed after the check
 gets merged unchecked.
 
@@ -239,8 +245,9 @@ github)
 same report once, with a line per automated reviewer and a note on why the wait ended. Run it as a
 background command instead of `gh pr checks --watch`, `sleep` loops or review polls. It ends:
 
-- when nothing is running any more: every check is done, the expected automated reviews are in, and
-  no check started or finished in the last minute (some register only then);
+- when nothing is running any more: every check is done, no workflow run named by a `runs` line is
+  queued or runs, the expected automated reviews are in, and no check started or finished in the last
+  minute (some register only then);
 - early, when waiting can't help: the PR is closed or merged, a required check failed, the head
   changed (check the new commits, then run it again), or the PR needs a new commit (conflicts,
   unsigned commits, behind a base that requires up-to-date branches; a draft that is behind still
@@ -258,8 +265,9 @@ expected bot that posts that it can't review (e.g. its quota is used up) blocks:
 another way, or run the command with `--reviewers none`. The `autoreview` lines say which case it
 was, and name bots that reviewed too few PRs to be expected.
 
-It sees only checks that GitHub lists for the head commit. A workflow run that waits for an approval
-or in a concurrency group may not be listed yet; if its check isn't required, it isn't awaited.
+A workflow run without a listed check (e.g. in a concurrency group) is awaited only if a `runs` line
+names it; while GitHub doesn't say `BLOCKED` and no required check is missing, it isn't looked for. A
+run that waits for a person's approval (`waiting`) is named, not awaited.
 
 ```text
 Exit  Meaning
@@ -283,8 +291,10 @@ example-org/example-repo#1 at 86833a3e413ffb2200126c86aad52ac15c777000: time up,
 reviews: review-bot
 ```
 
-A wait costs one GraphQL query every 30 seconds, plus 15 calls for the first and the last full
-report. stderr gets a line at the start, every 5 minutes and when a call fails.
+A report takes 7 calls, one more per further 100 checks and one more if it looks for workflow runs. A
+wait costs one GraphQL query every 30 seconds (with the same additions), plus the first and the last
+full report and one call to learn the reviewers. stderr gets a line at the start, every 5 minutes
+and when a call fails.
 
 `pr-mergeable` only reads, so you can allow it without a prompt (`"Bash(pr-mergeable *)"` in
 `permissions.allow`). It runs `gh` with `gh`'s login: if your Bash tool runs in a sandbox that

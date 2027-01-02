@@ -21,6 +21,7 @@ import pytest
 from test_pr_mergeable import (
     ENTRY,
     SHA,
+    check_run,
     contexts,
     green,
     line,
@@ -29,8 +30,10 @@ from test_pr_mergeable import (
     rule,
     rules,
     signed_open,
+    spread,
     thread_node,
     threads_page,
+    workflow_run,
 )
 
 import pr_mergeable
@@ -388,6 +391,86 @@ def test_pending_then_green(go: Go) -> None:
     # The first and the last full read (7 calls each), the history, and the polls between
     assert len(world.calls) <= 7 + 1 + polls + 7
     assert world.count("rules") == 2
+
+
+def test_many_checks(go: Go) -> None:
+    """A check on the second page is awaited; each poll then takes two calls."""
+    fx = base_pr()
+    late = {**check_run("late"), "startedAt": stamp(-30)}
+    spread(fx, [check_run(f"test {n}") for n in range(138)] + [late])
+    late.update(status="IN_PROGRESS", conclusion=None)
+    done = {"status": "COMPLETED", "conclusion": "SUCCESS", "completedAt": stamp(200)}
+    world = World(fx, [(200, lambda _: late.update(done))])
+    status, _, err = go(world)
+    assert status == 0
+    assert err == ["pr-mergeable: waiting up to 15 min for checks: late"]
+    assert world.count("contexts") == world.count("pull")
+    assert world.count("runs") == 0
+
+
+def test_later_page_fails_for_a_while(go: Go) -> None:
+    """A later page that can't be read is tried again; an old failure doesn't end the wait."""
+    fx = base_pr()
+    gate = check("CI passed")(fx)
+    newer = dict(gate, startedAt=stamp(-300))
+    gate["conclusion"] = "FAILURE"
+    spread(fx, [check_run(f"test {n}") for n in range(138)] + [newer])
+    world = World(fx, failures={"contexts": [(0, 100, "HTTP 502")]})
+    status, _, err = go(world)
+    assert status == 0
+    assert world.now == 120
+    assert err == ["pr-mergeable: waiting up to 15 min for the checks that could not be read"]
+
+
+def test_later_page_stays_unreadable(go: Go) -> None:
+    """A later page that never comes: time up, not ok."""
+    fx = base_pr()
+    spread(fx, [check_run(f"test {n}") for n in range(138)])
+    world = World(fx, failures={"contexts": [(0, 10000, "HTTP 502")]})
+    status, out, _ = go(world, 5)
+    assert status == 4
+    assert "UNKNOWN checks only the first 100 were read" in lines(out, "checks")[-1]
+
+
+def test_queued_run_awaited(go: Go) -> None:
+    """A queued duplicate run is awaited until it is done, then nothing blocks."""
+    fx = base_pr()
+    pull(fx)["mergeStateStatus"] = "BLOCKED"
+    fx["answers"]["runs"] = [[{"workflow_runs": [workflow_run(2, "queued")]}]]
+
+    def end(fx: dict[str, Any]) -> None:
+        fx["answers"]["runs"][0][0]["workflow_runs"][0]["status"] = "completed"
+        pull(fx)["mergeStateStatus"] = "CLEAN"
+
+    world = World(fx, [(100, end)])
+    status, _, err = go(world)
+    assert status == 0
+    assert world.now == 120
+    assert err == ["pr-mergeable: waiting up to 15 min for workflow runs: CI (run 2): queued"]
+
+
+def test_run_waiting_for_a_person(go: Go) -> None:
+    """A run that waits for an approval is named, not awaited."""
+    fx = base_pr()
+    pull(fx)["mergeStateStatus"] = "BLOCKED"
+    fx["answers"]["runs"] = [[{"workflow_runs": [workflow_run(2, "waiting")]}]]
+    world = World(fx)
+    status, out, _ = go(world)
+    assert status == 1
+    assert not world.sleeps
+    assert line(out, "runs") == "BLOCKS runs CI (run 2): waiting, no running check listed"
+
+
+def test_runs_refused_asked_once(go: Go) -> None:
+    """A login that may not read runs isn't asked again at every poll."""
+    fx = base_pr()
+    contexts(fx).remove(check("CI passed")(fx))
+    failures = {"runs": [(0.0, 10000.0, "Resource not accessible (HTTP 403)")]}
+    world = World(fx, failures=failures)
+    status, out, _ = go(world, 5)
+    assert status == 4
+    assert line(out, "runs").startswith("note runs this login may not read workflow runs")
+    assert world.count("runs") == 2  # The first and the last full report
 
 
 def test_required_failure_stops_early(go: Go) -> None:

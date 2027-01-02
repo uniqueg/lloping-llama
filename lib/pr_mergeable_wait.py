@@ -4,9 +4,10 @@ Run as ``pr-mergeable --wait <minutes> <owner>/<repo> <n> [--reviewers <login>,.
 report is that of ``pr_mergeable.py`` plus one ``autoreview`` line per automated reviewer and a
 ``wait`` note that says why the wait ended:
 
-- **Done:** no check runs or is missing, GitHub has computed the merge state, every expected
-  automated review is in, and nothing started or finished in the last minute (checks register a
-  few seconds after a push or after "ready for review", some only after another one finished).
+- **Done:** no check runs or is missing, no workflow run without a listed check is queued or runs,
+  GitHub has computed the merge state, every expected automated review is in, and nothing started
+  or finished in the last minute (checks register a few seconds after a push or after "ready for
+  review", some only after another one finished).
 - **Waiting can't help:** the PR is closed or merged, a required check failed, or the PR needs a
   new commit (conflicts, unsigned commits, behind a base that requires up-to-date branches; a
   draft that is behind still waits for its CI). A failed check that isn't required ends the wait
@@ -24,10 +25,11 @@ finished; a bot without one gets `REREVIEW` seconds to review again, and the rep
 which commit it reviewed. A bot that posts that it can't review (e.g. its quota is used up) blocks
 if its review was expected, but isn't awaited any longer.
 
-It polls with one GraphQL query every `INTERVAL` seconds; the full report (7 calls) is read at the
-start and at the end. After the first read, outages and rate limits are ridden out with growing
-pauses. Nothing is printed while it waits, except a line on stderr at the start, every 5 minutes
-and when a call fails.
+It polls with one GraphQL query (one per 100 checks) every `INTERVAL` seconds, plus one call for
+the workflow runs when they may explain what blocks (`read_runs`); the full report (7 calls or a
+few more) is read at the start and at the end. After the first read, outages and rate limits are
+ridden out with growing pauses. Nothing is printed while it waits, except a line on stderr at the
+start, every 5 minutes and when a call fails.
 """
 
 from __future__ import annotations
@@ -61,7 +63,9 @@ from pr_mergeable import (
     plural,
     read,
     read_pull,
+    read_runs,
     report,
+    run_name,
     summary,
 )
 
@@ -394,7 +398,7 @@ def assess(job: Job, reading: Reading, expected: Expected, start: float) -> Stat
     if pr["state"] != "OPEN":
         return State(lines, pr["state"].lower(), "")
 
-    contexts, _ = head_contexts(pr)
+    contexts, unread = head_contexts(pr)
     ready = newest(*(moment(n["createdAt"]) for n in pr["timelineItems"]["nodes"]))
     # GitHub doesn't tell when the head was pushed: the first check started right after it
     starts = [moment(n.get("startedAt") or n.get("createdAt")) for n in contexts]
@@ -408,6 +412,7 @@ def assess(job: Job, reading: Reading, expected: Expected, start: float) -> Stat
         c.name
         for c in checks
         if c.required
+        and not unread  # A newer run may be among the rest
         and any(s == BLOCKS and text not in REPLACEABLE | {"pending"} for s, text in c.states)
     ]
     if failed:
@@ -426,6 +431,12 @@ def assess(job: Job, reading: Reading, expected: Expected, start: float) -> Stat
     pending = [c.name for c in checks if not c.states or any(t == "pending" for _, t in c.states)]
     if pending:
         awaited.append(f"checks: {some(pending)}")
+    if unread:
+        awaited.append("the checks that could not be read")
+    # A run that is "waiting" waits for a person
+    held = [run_name(run) for run in reading.runs or [] if run["status"] != "waiting"]
+    if held:
+        awaited.append(f"workflow runs: {some(held)}")
     if any(line.status == UNKNOWN and line.name in ("conflicts", "github") for line in lines):
         awaited.append("GitHub's merge state")
     red = any(status == BLOCKS for c in checks for status, _ in c.states)
@@ -542,7 +553,10 @@ def watch(job: Job, start: float, out: Callable[[str], None], err: Callable[[str
                 fresh = read(job.repo, job.number, job.call, WAIT_QUERY)
             else:
                 pr = read_pull(job.repo, job.number, job.call, WAIT_QUERY)
-                fresh = replace(reading, pr=pr)
+                # Don't ask again what the login may not read
+                known = reading.runs is None
+                runs = None if known else read_runs(job.repo, pr, reading.rules, job.call)
+                fresh = replace(reading, pr=pr, runs=runs)
             with parsing():
                 if fresh.pr["isDraft"] != drafted:
                     # Marked ready: now the usual reviewers start. If this call fails, the old
