@@ -104,7 +104,8 @@ already attached to the conversation.
 ```
 
 Drafts neither `sent` nor `dropped` are the "N drafts waiting" count on the to-do board. Agents
-mark a draft `sent` once your message shows up in the conversation and `dropped` if you discard it.
+mark a draft `sent`, with the link of your message, once it shows up in the conversation, and
+`dropped` if you discard it.
 Without a to-do store there is no ledger: agents name each draft in their next report instead.
 The ledger lives in the store rather than in a file of the overlay repository, because every
 session writes it, while an overlay may reserve its repository for the session that maintains
